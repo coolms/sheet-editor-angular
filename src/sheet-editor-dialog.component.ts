@@ -1,9 +1,11 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, NgZone, computed, inject, signal } from '@angular/core';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
+import { CdkConnectedOverlay, type ConnectedPosition } from '@angular/cdk/overlay';
+import { CdkScrollable } from '@angular/cdk/scrolling';
 import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Store } from '@ngxs/store';
-import { AppConfigState, refusalWords } from '@coolms/core-angular';
+import { AppConfigState, FloatingMenus, refusalWords } from '@coolms/core-angular';
 import { evaluateSheet } from './formula/evaluate';
 import { displayValue, type CellValue } from './formula/values';
 import { functionsByCategory, type FormulaFunction } from './formula/functions';
@@ -135,7 +137,7 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
 @Component({
     selector: 'app-sheet-editor',
     standalone: true,
-    imports: [CmsLoaderComponent, NgStyle, NgTemplateOutlet],
+    imports: [CmsLoaderComponent, NgStyle, NgTemplateOutlet, CdkConnectedOverlay, CdkScrollable],
     changeDetection: ChangeDetectionStrategy.OnPush,
     // On the HOST, not the document: the shortcut belongs to this dialog while
     // it holds focus, and a document listener would keep firing after it
@@ -750,6 +752,7 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                  menu itself stops propagation, so a click INSIDE it survives —
                  the same guard the formula helper uses one cell over. -->
             <div class="sheet-editor__body"
+                 cdkScrollable
                  (scroll)="onGridScroll($event)"
                  (mousedown)="closeFilterMenu(); closeOptions(); closeContextMenu(); closeBorderMenu(); closeFunctionMenu()"
                  (copy)="onCopy($any($event), false)"
@@ -819,7 +822,7 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                                              one and hiding it with CSS would leave a focusable input
                                              inside a region that does not exist in the workbook. -->
                                         @if (!isCovered(col + row)) {
-                                        <td class="sheet-editor__cell"
+                                        <td class="sheet-editor__cell" #cellEl
                                             (contextmenu)="openContextMenu(col + row, $any($event))"
                                             [class.sheet-editor__cell--bold]="isBold(col + row)"
                                             [class.sheet-editor__cell--formula]="isFormula(col + row)"
@@ -905,7 +908,15 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                                                     <i class="bi bi-caret-down-fill"></i>
                                                 </button>
                                                 @if (openOptionsRef() === col + row) {
-                                                    <div class="sheet-editor__filter-menu"
+                                                    <!-- In the overlay layer, against the cell: below it,
+                                                         above it when there is no room below. -->
+                                                    <ng-template cdkConnectedOverlay
+                                                                 [cdkConnectedOverlayOrigin]="cellEl"
+                                                                 [cdkConnectedOverlayOpen]="true"
+                                                                 [cdkConnectedOverlayPositions]="cellMenuPositions"
+                                                                 [cdkConnectedOverlayPush]="true"
+                                                                 (detach)="closeOptions()">
+                                                    <div class="sheet-editor__filter-menu sheet-editor__popup--overlay"
                                                          role="listbox"
                                                          [attr.aria-label]="'Options for ' + col + row"
                                                          (mousedown)="$any($event).stopPropagation()">
@@ -919,14 +930,20 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                                                             }
                                                         </div>
                                                     </div>
+                                                    </ng-template>
                                                 }
                                             }
-                                            <!-- Anchored in the cell like the other two popups, so
-                                                 it travels with the grid instead of needing a
-                                                 bounding rect re-measured on every scroll. -->
+                                            <!-- In the overlay layer, against the cell: below it,
+                                                 above it when there is no room below, so the grid's
+                                                 scroll box never clips its last entries. -->
                                             @if (contextRef() === col + row) {
+                                                <ng-template cdkConnectedOverlay
+                                                             [cdkConnectedOverlayOrigin]="cellEl"
+                                                             [cdkConnectedOverlayOpen]="true"
+                                                             [cdkConnectedOverlayPositions]="cellMenuPositions"
+                                                             [cdkConnectedOverlayPush]="true"
+                                                             (detach)="closeContextMenu()">
                                                 <div class="sheet-editor__context"
-                                                     [class.sheet-editor__context--above]="contextAbove()"
                                                      role="menu"
                                                      [attr.aria-label]="'Actions for ' + col + row"
                                                      (mousedown)="$any($event).stopPropagation()">
@@ -997,6 +1014,7 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                                                         </button>
                                                     }
                                                 </div>
+                                                </ng-template>
                                             }
                                             <!-- The helper lives INSIDE the cell so it travels with it
                                                  when the grid scrolls. Positioning it from a bounding
@@ -1469,6 +1487,8 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
             box-shadow: 0 4px 14px rgb(0 0 0 / 18%);
             font-weight: 400; font-style: normal; text-align: left;
         }
+        /* A popup the overlay layer places: it drops the in-cell position. */
+        .sheet-editor__popup--overlay { position: static; top: auto; left: auto; z-index: auto; }
         .sheet-editor__filter-head,
         .sheet-editor__filter-foot {
             display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1516,12 +1536,9 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
             display: block; margin: 0 auto; width: 15px; height: 15px; cursor: pointer;
         }
         .sheet-editor__insert { width: auto; padding: 2px 6px; font-size: .8125rem; }
-        /* Opens rightward and downward from the cell, for the reason the filter
-           menu learned the hard way: anchored to the right edge it fell off the
-           left of the grid on column A, where the scroll container clipped it
-           with nothing to scroll to. */
+        /* Rendered in the overlay layer and placed by it against the cell, so
+           it carries no position of its own. */
         .sheet-editor__context {
-            position: absolute; top: 100%; left: 0; z-index: 40;
             min-width: 190px;
             padding: 4px 0;
             background: var(--cms-surface); color: var(--cms-text);
@@ -1529,10 +1546,6 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
             box-shadow: 0 4px 14px rgb(0 0 0 / 18%);
             font-weight: 400; font-style: normal; text-align: left; white-space: nowrap;
         }
-        /* Opens UPWARD when it would not fit below -- the grid body clips it
-           otherwise, and what gets cut is the bottom of the list. Decided by
-           measuring the rendered menu, not by counting its items. */
-        .sheet-editor__context--above { top: auto; bottom: 100%; }
         /* The glyphs sit in a fixed column so the LABELS line up whatever each
            icon's own width is -- a ragged left edge is what makes an icon menu
            look worse than a plain one. */
@@ -2226,6 +2239,7 @@ export class SheetEditorDialogComponent {
         this.viewportHeightPx.set(el.clientHeight);
         this.scrollLeftPx.set(el.scrollLeft);
         this.viewportWidthPx.set(el.clientWidth);
+        this.closeCellMenusScrolledAway(el);
 
         // Both axes grow on demand rather than starting at Excel's maximum.
         // Virtualisation makes the DOM cost of a bigger grid nothing, but the
@@ -3652,6 +3666,12 @@ export class SheetEditorDialogComponent {
     /** Whether the palette is open. */
     protected readonly borderMenuOpen = signal(false);
 
+    /** The palette holds the app's one floating menu while open. */
+    protected readonly floatingBorders = inject(FloatingMenus).track(
+        () => this.borderMenuOpen(),
+        () => this.closeBorderMenu(),
+    );
+
     /** What the NEXT gesture draws -- synced from the cells when the palette opens. */
     protected readonly borderStyle = signal('thin');
     protected readonly borderColour = signal(DEFAULT_BORDER_COLOUR);
@@ -3812,6 +3832,12 @@ export class SheetEditorDialogComponent {
     // different feature and not a nicer version of the same one.
 
     protected readonly functionMenuOpen = signal(false);
+
+    /** The function list holds the app's one floating menu while open. */
+    protected readonly floatingFunctions = inject(FloatingMenus).track(
+        () => this.functionMenuOpen(),
+        () => this.closeFunctionMenu(),
+    );
     protected readonly functionQuery = signal('');
 
     /**
@@ -3936,15 +3962,41 @@ export class SheetEditorDialogComponent {
     /** The cell whose menu is open, if any. */
     protected readonly contextRef = signal<string | null>(null);
 
-    /**
-     * Whether the menu opens UPWARD from the cell.
-     *
-     * The grid body is a scroll container with `overflow`, so a menu anchored
-     * below a cell near the bottom is CLIPPED by it -- and the entries that get
-     * cut are the ones furthest down the list, which is how "Clear contents"
-     * through "Checkbox" became unreachable on row 15 of a short sheet.
-     */
-    protected readonly contextAbove = signal(false);
+    /** Below the cell from its left edge; above it when there is no room below. */
+    protected readonly cellMenuPositions: ConnectedPosition[] = [
+        { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top' },
+        { originX: 'start', originY: 'top',    overlayX: 'start', overlayY: 'bottom' },
+    ];
+
+    /** The cell the open context menu or option list hangs from. */
+    private cellMenuOrigin: HTMLElement | null = null;
+
+    /** The context menu and the option list each hold the app's one floating menu while open. */
+    protected readonly floatingContext = inject(FloatingMenus).track(
+        () => null !== this.contextRef(),
+        () => this.closeContextMenu(),
+    );
+
+    protected readonly floatingOptions = inject(FloatingMenus).track(
+        () => null !== this.openOptionsRef(),
+        () => this.closeOptions(),
+    );
+
+    /** A cell popup whose cell has scrolled out of the grid closes, rather than float over the toolbar. */
+    private closeCellMenusScrolledAway(body: HTMLElement): void {
+        const origin = this.cellMenuOrigin;
+        if (null === origin || (null === this.contextRef() && null === this.openOptionsRef())) return;
+
+        const cell = origin.getBoundingClientRect();
+        const box = body.getBoundingClientRect();
+        const outside = !origin.isConnected
+            || cell.bottom <= box.top || cell.top >= box.bottom
+            || cell.right <= box.left || cell.left >= box.right;
+        if (outside) {
+            this.closeContextMenu();
+            this.closeOptions();
+        }
+    }
 
     protected openContextMenu(ref: string, event: MouseEvent): void {
         event.preventDefault();
@@ -3956,42 +4008,12 @@ export class SheetEditorDialogComponent {
         this.closeOptions();
         this.closeBorderMenu();
         this.closeFunctionMenu();
-        this.contextAbove.set(false);
+        this.cellMenuOrigin = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
         this.contextRef.set(ref);
-        this.placeContextMenu();
-    }
-
-    /**
-     * Flip the menu above the cell when it would not fit below.
-     *
-     * MEASURED on the next frame rather than estimated from an item count:
-     * the menu's height depends on which entries are present -- "Remove form
-     * element" appears only where a rule applies -- and on whatever the
-     * browser's own font metrics make of the labels. The same rule the rest of
-     * this component follows for row heights and the viewport: ask the
-     * element, do not model it.
-     *
-     * Flips only when flipping HELPS. A menu taller than the whole grid body
-     * clips either way, and turning it upside down would just move the
-     * unreachable half from the bottom to the top.
-     */
-    private placeContextMenu(): void {
-        requestAnimationFrame(() => {
-            const menu = this.host.nativeElement.querySelector('.sheet-editor__context');
-            const body = this.host.nativeElement.querySelector('.sheet-editor__body');
-            if (!(menu instanceof HTMLElement) || !(body instanceof HTMLElement)) return;
-
-            const menuBox = menu.getBoundingClientRect();
-            const bodyBox = body.getBoundingClientRect();
-            const roomAbove = menuBox.top - bodyBox.top;
-
-            this.contextAbove.set(menuBox.bottom > bodyBox.bottom && menuBox.height <= roomAbove);
-        });
     }
 
     protected closeContextMenu(): void {
         this.contextRef.set(null);
-        this.contextAbove.set(false);
     }
 
     /** The row and column the menu is acting on. */
@@ -4538,6 +4560,8 @@ export class SheetEditorDialogComponent {
     protected toggleOptions(ref: string, event: MouseEvent): void {
         event.preventDefault();
         event.stopPropagation();
+        const target = event.currentTarget;
+        this.cellMenuOrigin = target instanceof HTMLElement ? target.closest('td') : null;
         this.openOptionsRef.update(open => (open === ref ? null : ref));
     }
 
@@ -4685,6 +4709,12 @@ export class SheetEditorDialogComponent {
 
     /** Which column's dropdown is open, if one is. */
     protected readonly openFilterColumn = signal<string | null>(null);
+
+    /** The filter menu holds the app's one floating menu while open. */
+    protected readonly floatingFilter = inject(FloatingMenus).track(
+        () => null !== this.openFilterColumn(),
+        () => this.closeFilterMenu(),
+    );
 
     /**
      * Rows the current exclusions hide.
