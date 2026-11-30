@@ -994,7 +994,8 @@ describe('SheetEditorDialogComponent', () => {
         handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
         fixture.detectChanges();
 
-        const options: HTMLElement[] = Array.from(fixture.nativeElement.querySelectorAll('.sheet-editor__option'));
+        // The list renders in the overlay layer, outside the fixture.
+        const options: HTMLElement[] = Array.from(document.querySelectorAll('[role="listbox"] .sheet-editor__option'));
         expect(options.map(o => o.textContent!.trim())).toEqual(['New', 'Open', 'Closed']);
 
         options[1].click();
@@ -1201,8 +1202,9 @@ describe('SheetEditorDialogComponent', () => {
     }
 
     function menuItem(fixture: ReturnType<typeof makeFixture>, label: string): HTMLButtonElement {
+        // The menu renders in the overlay layer, outside the fixture.
         const items: HTMLButtonElement[] = Array.from(
-            fixture.nativeElement.querySelectorAll('.sheet-editor__context button'),
+            document.querySelectorAll('.sheet-editor__context button'),
         );
         const match = items.find(i => (i.textContent ?? '').trim() === label);
         if (!match) {
@@ -1229,7 +1231,7 @@ describe('SheetEditorDialogComponent', () => {
         expect(cellInput(fixture, 'A1')!.value).toBe('Item', 'above the line, untouched');
         expect(cellInput(fixture, 'A2')!.value).toBe('', 'the new row is blank');
         expect(cellInput(fixture, 'A3')!.value).toBe('Widget', 'pushed down');
-        expect(fixture.nativeElement.querySelector('.sheet-editor__context')).toBeNull('the menu closes');
+        expect(document.querySelector('.sheet-editor__context')).toBeNull('the menu closes');
     });
 
     it('deletes the row under the cursor and pulls the rest up', () => {
@@ -1298,75 +1300,22 @@ describe('SheetEditorDialogComponent', () => {
     });
 
     /**
-     * The grid body is a scroll container, so a menu anchored BELOW a cell near
-     * the bottom is clipped by it -- and what gets cut is the end of the list,
-     * which is how "Clear contents" through "Checkbox" became unreachable on a
-     * low row. Found in the browser; no spec could see it, because nothing here
-     * renders at a real size.
-     *
-     * The boxes are stubbed rather than laid out: karma gives the fixture a
-     * real but arbitrary viewport, so asserting on genuine geometry would pin
-     * the test to the runner's window instead of to the rule.
+     * The grid body is a scroll container, so a menu drawn INSIDE it is clipped
+     * by it. The menu renders in the overlay layer instead, placed against the
+     * cell, below it and above it when there is no room below.
      */
-    it('opens the context menu upward when it will not fit below', async () => {
+    it('renders the context menu in the overlay layer, not inside the grid', () => {
         const fixture = makeFixture();
         respondWith(SMALL);
         fixture.detectChanges();
 
-        const body: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
-        // A tall body whose BOTTOM sits just under the menu's top: no room
-        // below, plenty above.
-        body.getBoundingClientRect = () => ({ top: 0, bottom: 500, left: 0, right: 800 }) as DOMRect;
-
         rightClick(fixture, 'A2');
-        const menu: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__context');
-        menu.getBoundingClientRect = () => ({ top: 400, bottom: 740, left: 0, right: 200, height: 340 }) as DOMRect;
 
-        await new Promise(resolve => requestAnimationFrame(() => resolve(null)));
-        fixture.detectChanges();
-
-        expect(menu.classList).toContain('sheet-editor__context--above');
-    });
-
-    /** Below is the default, and it must stay so wherever there IS room. */
-    it('keeps the context menu below the cell when it fits', async () => {
-        const fixture = makeFixture();
-        respondWith(SMALL);
-        fixture.detectChanges();
-
-        const body: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
-        body.getBoundingClientRect = () => ({ top: 0, bottom: 900, left: 0, right: 800 }) as DOMRect;
-
-        rightClick(fixture, 'A2');
-        const menu: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__context');
-        menu.getBoundingClientRect = () => ({ top: 60, bottom: 400, left: 0, right: 200, height: 340 }) as DOMRect;
-
-        await new Promise(resolve => requestAnimationFrame(() => resolve(null)));
-        fixture.detectChanges();
-
-        expect(menu.classList).not.toContain('sheet-editor__context--above');
-    });
-
-    /**
-     * A menu taller than the whole grid clips either way, and flipping it would
-     * only move the unreachable half from the bottom to the top.
-     */
-    it('does not flip when there is no room above either', async () => {
-        const fixture = makeFixture();
-        respondWith(SMALL);
-        fixture.detectChanges();
-
-        const body: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
-        body.getBoundingClientRect = () => ({ top: 0, bottom: 200, left: 0, right: 800 }) as DOMRect;
-
-        rightClick(fixture, 'A2');
-        const menu: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__context');
-        menu.getBoundingClientRect = () => ({ top: 40, bottom: 380, left: 0, right: 200, height: 340 }) as DOMRect;
-
-        await new Promise(resolve => requestAnimationFrame(() => resolve(null)));
-        fixture.detectChanges();
-
-        expect(menu.classList).not.toContain('sheet-editor__context--above');
+        const menu = document.querySelector('.sheet-editor__context');
+        expect(menu).not.toBeNull('the menu opens');
+        expect(menu!.closest('.cdk-overlay-container')).not.toBeNull('in the overlay layer');
+        expect(fixture.nativeElement.querySelector('.sheet-editor__context'))
+            .toBeNull('not inside the grid that would clip it');
     });
 
     /** Contents only -- the table around the cells was not what was selected. */
