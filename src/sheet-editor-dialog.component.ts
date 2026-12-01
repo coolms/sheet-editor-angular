@@ -1267,6 +1267,8 @@ export function locationOf(path: string): string | null {
         .sheet-editor__toolbar {
             display: flex; align-items: center; gap: 12px; flex-shrink: 0;
             flex-wrap: nowrap;
+            /* As wide as the dialog, never its controls' width: what passes the edge waits behind "...". */
+            min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden;
             padding: 6px 16px;
             border-bottom: 1px solid var(--cms-border);
             font-size: .8125rem;
