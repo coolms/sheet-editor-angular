@@ -1648,6 +1648,12 @@ describe('SheetEditorDialogComponent', () => {
     function openBorders(fixture: ReturnType<typeof makeFixture>, ref: string): void {
         cellInput(fixture, ref)!.focus();
         fixture.detectChanges();
+        // On a narrow toolbar the borders button waits behind "...": open it first, as a person would.
+        const more = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-more]');
+        if (bordersButton(fixture).getClientRects().length === 0 && more !== null) {
+            more.click();
+            fixture.detectChanges();
+        }
         bordersButton(fixture).focus();
         bordersButton(fixture).click();
         fixture.detectChanges();
