@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, NgZone, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, NgZone, afterNextRender, computed, inject, signal, viewChild } from '@angular/core';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { CdkConnectedOverlay, type ConnectedPosition } from '@angular/cdk/overlay';
 import { CdkScrollable } from '@angular/cdk/scrolling';
@@ -134,6 +134,24 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
     ArrowRight: 'right',
 };
 
+/** A home folder's path: /home/<the person's id>. */
+const HOME = /^\/home\/[0-9a-f-]{36}(?=\/|$)/i;
+
+/**
+ * Where a file is, as a person reads it: "Home" for a file in a home folder (with the folders below it), else the
+ * folder's path; null for a file at the top.
+ */
+export function locationOf(path: string): string | null {
+    const folder = path.split('/').slice(0, -1).join('/');
+    if (folder === '') return null;
+    const home = HOME.exec(folder);
+    if (home !== null) {
+        const below = folder.slice(home[0].length);
+        return below === '' ? 'Home' : 'Home' + below;
+    }
+    return folder;
+}
+
 @Component({
     selector: 'app-sheet-editor',
     standalone: true,
@@ -150,9 +168,12 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
     template: `
         <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()">
             <div class="sheet-editor__header">
-                <span class="sheet-editor__title">
-                    <i class="bi bi-file-earmark-spreadsheet"></i>
-                    {{ node.path }}
+                <span class="sheet-editor__title" [title]="node.path">
+                    <i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i>
+                    <span class="sheet-editor__name">{{ fileName }}</span>
+                    @if (location) {
+                        <span class="sheet-editor__where">{{ location }}</span>
+                    }
                     <!-- Always rendered, not only when a second sheet exists: it
                          is now the surface that CREATES the second one, so
                          hiding it at one sheet hid the way out of one sheet. -->
@@ -212,7 +233,8 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                 </div>
             </div>
 
-            <div class="sheet-editor__toolbar">
+            <!-- One row: the controls that do not fit wait behind "...", which shows them below until closed. -->
+            <div #toolbar class="sheet-editor__toolbar" [class.sheet-editor__toolbar--open]="toolsOpen()">
                 <span class="sheet-editor__active">{{ activeRef() || '—' }}</span>
                 <label class="sheet-editor__tool">
                     Format
@@ -223,6 +245,7 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                          hand-written currency code as "General" and would have
                          overwritten it on the next toolbar use. -->
                     <select class="cms-input sheet-editor__format"
+                            title="Text (&#64;) keeps a value from becoming a number."
                             [disabled]="!activeRef()"
                             (change)="applyFormat($any($event.target).value)">
                         @for (option of formats; track option.label) {
@@ -556,9 +579,17 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                     }
                 </div>
                 @if (hiddenRowCount() > 0) {
-                    <span class="sheet-editor__tool-note">{{ hiddenRowCount() }} row(s) hidden while editing — not saved</span>
+                    <span class="sheet-editor__tool-note">{{ hiddenRowCount() }} row(s) hidden while editing, not saved</span>
                 }
-                <span class="sheet-editor__hint">Click a header to select a column or row, or drag its edge to resize. Shift-click extends. Text (&#64;) keeps a value from becoming a number.</span>
+                @if (toolsHidden() > 0 || toolsOpen()) {
+                    <button type="button" class="cms-btn cms-btn-sm sheet-editor__more" data-more
+                            [attr.aria-expanded]="toolsOpen()"
+                            [attr.aria-label]="toolsOpen() ? 'Fewer tools' : 'More tools'"
+                            [title]="toolsOpen() ? 'Fewer tools' : 'More tools'"
+                            (click)="toolsOpen.set(!toolsOpen())">
+                        <i class="bi" [class.bi-three-dots]="!toolsOpen()" [class.bi-chevron-up]="toolsOpen()" aria-hidden="true"></i>
+                    </button>
+                }
             </div>
 
             @if (rulesOpen()) {
@@ -780,6 +811,7 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                                 <th class="sheet-editor__corner"
                                     role="button"
                                     aria-label="Select all cells"
+                                    title="Select all cells"
                                     (mousedown)="selectAll($any($event))"></th>
                                 @for (col of frozenColumns(); track col) {
                                     <th class="sheet-editor__col-head sheet-editor__col-head--frozen"
@@ -787,6 +819,7 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                                         [style.left.px]="frozenLeftPx(col)"
                                         [class.sheet-editor__head--selected]="isColumnSelected(col)"
                                         [attr.aria-label]="'Select column ' + col"
+                                        [title]="headerHint"
                                         (mousedown)="selectColumn(col, $any($event))">{{ col }}<!--
                                         --><span class="sheet-editor__grip"
                                               role="separator"
@@ -799,6 +832,7 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                                         role="button"
                                         [class.sheet-editor__head--selected]="isColumnSelected(col)"
                                         [attr.aria-label]="'Select column ' + col"
+                                        [title]="headerHint"
                                         (mousedown)="selectColumn(col, $any($event))">{{ col }}<!--
                                         --><span class="sheet-editor__grip"
                                               role="separator"
@@ -1100,6 +1134,7 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
                                         [style.top.px]="isFrozenRow(row) ? frozenTopPx(row) : null"
                                         [class.sheet-editor__head--selected]="isRowSelected(row)"
                                         [attr.aria-label]="'Select row ' + row"
+                                        [title]="headerHint"
                                         (mousedown)="selectRow(row, $any($event))">{{ row }}<!--
                                         --><span class="sheet-editor__grip sheet-editor__grip--row"
                                               role="separator"
@@ -1212,8 +1247,10 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
         .sheet-editor__footer { border-top: 1px solid var(--cms-border); font-size: .8125rem; }
         .sheet-editor__title {
             font-size: .875rem; font-weight: 600;
-            display: flex; align-items: center; gap: 8px;
+            display: flex; align-items: center; gap: 8px; min-width: 0;
         }
+        .sheet-editor__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .sheet-editor__where { color: var(--cms-text-muted); font-weight: 400; white-space: nowrap; }
         .sheet-editor__sheet-pick { width: auto; padding: 2px 6px; font-size: .8125rem; }
         .sheet-editor__actions { display: flex; align-items: center; gap: 8px; }
         .sheet-editor__dirty { color: var(--cms-warning-text); font-size: .75rem; }
@@ -1225,21 +1262,19 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
         .sheet-editor__zoom-value { min-width: 4rem; font-variant-numeric: tabular-nums; }
         .sheet-editor__note { padding: 16px; color: var(--cms-text-muted); }
 
-        /* flex-wrap is load-bearing. Without it nothing wraps, so the LAST
-           item absorbs every pixel of overflow — the hint was squeezed into a
-           sliver and wrapped into eight lines, making the toolbar ~250px tall
-           with the controls stranded in the middle of it. Adding six font
-           controls is what tipped it over. */
+        /* One row. Controls keep their size; the ones that do not fit are marked data-overflow and wait behind the
+           "..." button at the row's end. Open, the toolbar wraps and shows them on the rows below, in the flow. */
         .sheet-editor__toolbar {
             display: flex; align-items: center; gap: 12px; flex-shrink: 0;
-            flex-wrap: wrap;
+            flex-wrap: nowrap;
             padding: 6px 16px;
             border-bottom: 1px solid var(--cms-border);
             font-size: .8125rem;
         }
-        /* Controls keep their size and wrap whole rather than being squashed
- one at a time — the same rule the editor toolbar follows. */
-        .sheet-editor__toolbar > *:not(.sheet-editor__hint) { flex-shrink: 0; }
+        .sheet-editor__toolbar > * { flex-shrink: 0; }
+        .sheet-editor__toolbar:not(.sheet-editor__toolbar--open) > [data-overflow] { display: none; }
+        .sheet-editor__toolbar--open { flex-wrap: wrap; }
+        .sheet-editor__more { margin-left: auto; }
         .sheet-editor__active {
             font-weight: 700; min-width: 3.5em;
             font-family: 'Courier New', monospace;
@@ -1247,15 +1282,6 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
         .sheet-editor__tool { display: flex; align-items: center; gap: 6px; }
         .sheet-editor__format { width: auto; padding: 2px 6px; font-size: .8125rem; }
         .sheet-editor__width { width: 5.5rem; padding: 2px 6px; font-size: .8125rem; }
-        /* Allowed to shrink and to wrap to its own row, with a floor so it
-           never becomes the vertical sliver described above. It is guidance,
-           so it yields space to the controls rather than taking it. */
-        .sheet-editor__hint {
-            color: var(--cms-text-muted);
-            margin-left: auto;
-            flex: 1 1 16rem;
-            min-width: 16rem;
-        }
 
         /* min-height:0 lets the flex item shrink so the grid scrolls inside it
            rather than pushing the dialog taller than the viewport. */
@@ -1683,6 +1709,18 @@ export class SheetEditorDialogComponent {
     private readonly host       = inject(ElementRef<HTMLElement>);
 
     readonly node = this.data.node;
+
+    /** The toolbar's controls that do not fit on its row, and whether "..." has them shown below. */
+    private readonly toolbarEl = viewChild<ElementRef<HTMLElement>>('toolbar');
+    readonly toolsHidden = signal(0);
+    readonly toolsOpen = signal(false);
+
+    /** The file's name, the dialog's title: never the full path with a home folder's id in it. */
+    readonly fileName = this.node.path.split('/').filter(Boolean).pop() ?? this.node.path;
+    /** Where it is, read as a person says it: "Home" for a home folder, else the folder's path; null at the top. */
+    readonly location: string | null = locationOf(this.node.path);
+    /** What a header does, as its tooltip. */
+    readonly headerHint = 'Click to select, Shift-click to extend; drag the edge to resize.';
 
     /**
      * The file this editor writes to, and the version of it the open content was read at (the read's `contentHash`).
@@ -2406,7 +2444,41 @@ export class SheetEditorDialogComponent {
         return `${this.activeSheet()} · ${rows} × ${cols}`;
     });
 
+    /**
+     * Keeps the toolbar to one row: each time its width or its controls change, the controls whose end passes the row
+     * (less the room "..." takes) are marked data-overflow and hidden behind "...". Measured with every control shown.
+     */
+    private watchToolbar(): void {
+        const bar = this.toolbarEl()?.nativeElement;
+        if (bar === undefined) return;
+        const MORE = 40;
+        const fit = (): void => {
+            const items = Array.from(bar.children).filter((c): c is HTMLElement => c instanceof HTMLElement && !c.hasAttribute('data-more'));
+            items.forEach((c) => c.removeAttribute('data-overflow'));
+            const style = getComputedStyle(bar);
+            const right = bar.getBoundingClientRect().left + bar.clientWidth - parseFloat(style.paddingRight || '0');
+            const all = items.every((c) => c.getBoundingClientRect().right <= right + 0.5);
+            let hidden = 0;
+            if (!all) {
+                for (const c of items) {
+                    if (c.getBoundingClientRect().right > right - MORE) { c.setAttribute('data-overflow', ''); hidden += 1; }
+                }
+            }
+            if (hidden !== this.toolsHidden()) this.zone.run(() => this.toolsHidden.set(hidden));
+            if (hidden === 0 && this.toolsOpen()) this.zone.run(() => this.toolsOpen.set(false));
+        };
+        this.zone.runOutsideAngular(() => {
+            const sizes = new ResizeObserver(fit);
+            const content = new MutationObserver(fit);
+            sizes.observe(bar);
+            content.observe(bar, { childList: true });
+            fit();
+            this.destroyRef.onDestroy(() => { sizes.disconnect(); content.disconnect(); });
+        });
+    }
+
     constructor() {
+        afterNextRender(() => this.watchToolbar());
         // beforeunload half of the guard: the per-dialog confirm
         // cannot see a tab close or a reload. Disposed with the component, so
         // a closed editor stops voting.

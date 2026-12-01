@@ -5,7 +5,7 @@ import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
 import { AppConfigState } from '@coolms/core-angular';
 import { ConfirmDialogService, NativeDialogService, ToastService } from '@coolms/ui-angular';
-import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
+import { SheetEditorDialogComponent, locationOf } from './sheet-editor-dialog.component';
 import { columnWidthFromPx, columnWidthToPx, gridExtent, indexToColumn } from './sheet-document.model';
 import { dateToSerial } from './number-format';
 
@@ -3674,5 +3674,20 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
         sheet.componentInstance['save']();
         httpMock.expectNone(URL);
         httpMock.expectNone(BINARY);
+    });
+});
+
+/** The dialog's title names the file and where it is, as a person reads it: never a home folder's id. */
+describe('locationOf', () => {
+    it('a file in a home folder is in Home, with the folders below it', () => {
+        expect(locationOf('/home/01a23014-67ff-7466-a6b7-76adced6d411/budget.dsheet')).toBe('Home');
+        expect(locationOf('/home/01a23014-67ff-7466-a6b7-76adced6d411/reports/2026/budget.dsheet')).toBe('Home/reports/2026');
+    });
+    it('any other file is in its folder; one at the top is in none', () => {
+        expect(locationOf('/content/docs/budget.dsheet')).toBe('/content/docs');
+        expect(locationOf('/budget.dsheet')).toBeNull();
+    });
+    it('a folder named home that is not a home folder is read as it is', () => {
+        expect(locationOf('/home/shared/budget.dsheet')).toBe('/home/shared');
     });
 });
