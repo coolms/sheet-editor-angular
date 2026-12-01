@@ -168,11 +168,11 @@ export function locationOf(path: string): string | null {
     template: `
         <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()">
             <div class="sheet-editor__header">
-                <span class="sheet-editor__title" [title]="node.path">
+                <span class="sheet-editor__title" [title]="target().path">
                     <i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i>
-                    <span class="sheet-editor__name">{{ fileName }}</span>
-                    @if (location) {
-                        <span class="sheet-editor__where">{{ location }}</span>
+                    <span class="sheet-editor__name">{{ fileName() }}</span>
+                    @if (location(); as where) {
+                        <span class="sheet-editor__where">{{ where }}</span>
                     }
                     <!-- Always rendered, not only when a second sheet exists: it
                          is now the surface that CREATES the second one, so
@@ -1715,10 +1715,10 @@ export class SheetEditorDialogComponent {
     readonly toolsHidden = signal(0);
     readonly toolsOpen = signal(false);
 
-    /** The file's name, the dialog's title: never the full path with a home folder's id in it. */
-    readonly fileName = this.node.path.split('/').filter(Boolean).pop() ?? this.node.path;
-    /** Where it is, read as a person says it: "Home" for a home folder, else the folder's path; null at the top. */
-    readonly location: string | null = locationOf(this.node.path);
+    /** Where the file now edited is, read as a person says it: "Home" for a home folder, else the folder's path. */
+    protected location(): string | null {
+        return locationOf(this.target().path);
+    }
     /** What a header does, as its tooltip. */
     readonly headerHint = 'Click to select, Shift-click to extend; drag the edge to resize.';
 
@@ -1728,7 +1728,7 @@ export class SheetEditorDialogComponent {
      * since is not made again (404), so two people editing one file never overwrite each other unseen. After a save
      * the version is the one the save answered; after Save as a copy, the copy and its version.
      */
-    private readonly target = signal<{ path: string; version: string | null }>({ path: this.node.path, version: null });
+    protected readonly target = signal<{ path: string; version: string | null }>({ path: this.node.path, version: null });
 
     /**
      * Why the open content can no longer be saved over its file: it changed or went since it was read, or its version
@@ -5336,7 +5336,8 @@ export class SheetEditorDialogComponent {
             });
     }
 
-    private fileName(): string {
+    /** The file now edited, by name: the dialog's title, never the full path with a home folder's id in it. */
+    protected fileName(): string {
         return this.target().path.split('/').pop() ?? this.node.name;
     }
 
