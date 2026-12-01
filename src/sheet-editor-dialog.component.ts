@@ -2455,6 +2455,10 @@ export class SheetEditorDialogComponent {
         const fit = (): void => {
             const items = Array.from(bar.children).filter((c): c is HTMLElement => c instanceof HTMLElement && !c.hasAttribute('data-more'));
             items.forEach((c) => c.removeAttribute('data-overflow'));
+            // Measured on one row even while "..." has them shown below: wrapped, every control fits, and the toolbar
+            // would close itself the moment it opened.
+            const wrap = bar.style.flexWrap;
+            bar.style.flexWrap = 'nowrap';
             const style = getComputedStyle(bar);
             const right = bar.getBoundingClientRect().left + bar.clientWidth - parseFloat(style.paddingRight || '0');
             const all = items.every((c) => c.getBoundingClientRect().right <= right + 0.5);
@@ -2464,6 +2468,7 @@ export class SheetEditorDialogComponent {
                     if (c.getBoundingClientRect().right > right - MORE) { c.setAttribute('data-overflow', ''); hidden += 1; }
                 }
             }
+            bar.style.flexWrap = wrap;
             if (hidden !== this.toolsHidden()) this.zone.run(() => this.toolsHidden.set(hidden));
             if (hidden === 0 && this.toolsOpen()) this.zone.run(() => this.toolsOpen.set(false));
         };

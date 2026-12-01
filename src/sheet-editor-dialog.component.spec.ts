@@ -1695,6 +1695,38 @@ describe('SheetEditorDialogComponent', () => {
      * the cell read as deselecting itself the moment the author went to rule
      * it -- and the gesture then looked like it had nothing to act on.
      */
+    it('keeps the toolbar to one row, and "..." shows the rest below until closed', async () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        const root = fixture.nativeElement as HTMLElement;
+        const bar = root.querySelector<HTMLElement>('.sheet-editor__toolbar')!;
+        bar.style.width = '480px';
+        const settled = async (): Promise<void> => {
+            await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+            await new Promise((r) => setTimeout(r, 0));
+            fixture.detectChanges();
+        };
+        await settled();
+        const hidden = (): HTMLElement[] => Array.from(bar.querySelectorAll<HTMLElement>('[data-overflow]'));
+        const shown = (e: HTMLElement): boolean => e.getClientRects().length > 0;
+        expect(hidden().length).withContext('controls wait behind "..."').toBeGreaterThan(0);
+        expect(hidden().some(shown)).withContext('closed: none of them shown').toBeFalse();
+        const oneRow = bar.getBoundingClientRect().height;
+
+        root.querySelector<HTMLButtonElement>('[data-more]')!.click();
+        await settled();
+        await settled();
+        expect(bar.classList).withContext('still open after it measured itself again').toContain('sheet-editor__toolbar--open');
+        expect(hidden().length).toBeGreaterThan(0);
+        expect(hidden().every(shown)).withContext('open: all of them shown').toBeTrue();
+        expect(bar.getBoundingClientRect().height).withContext('on the rows below').toBeGreaterThan(oneRow);
+
+        root.querySelector<HTMLButtonElement>('[data-more]')!.click();
+        await settled();
+        expect(hidden().some(shown)).withContext('closed again').toBeFalse();
+    });
+
     it('keeps the selected cell marked once focus moves to the toolbar', () => {
         const fixture = makeFixture();
         respondWith(SHEET);
