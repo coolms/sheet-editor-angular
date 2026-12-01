@@ -1702,8 +1702,9 @@ describe('SheetEditorDialogComponent', () => {
         const root = fixture.nativeElement as HTMLElement;
         const bar = root.querySelector<HTMLElement>('.sheet-editor__toolbar')!;
         bar.style.width = '480px';
+        // The toolbar measures itself at most once a frame, after its size or its controls' change: three frames.
         const settled = async (): Promise<void> => {
-            await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+            for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(() => r(undefined)));
             await new Promise((r) => setTimeout(r, 0));
             fixture.detectChanges();
         };

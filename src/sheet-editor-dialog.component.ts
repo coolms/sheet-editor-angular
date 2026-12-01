@@ -2475,12 +2475,25 @@ export class SheetEditorDialogComponent {
             if (hidden === 0 && this.toolsOpen()) this.zone.run(() => this.toolsOpen.set(false));
         };
         this.zone.runOutsideAngular(() => {
-            const sizes = new ResizeObserver(fit);
-            const content = new MutationObserver(fit);
-            sizes.observe(bar);
+            // The toolbar's own width and each control's: a control that widens after the first measure (a select
+            // filled, a field sized) leaves the toolbar's box the same, so the controls are watched too.
+            // Measured once per frame at most: hiding a control changes its size, which would otherwise ask again
+            // within the same frame.
+            let frame = 0;
+            const later = (): void => {
+                if (frame !== 0) return;
+                frame = requestAnimationFrame(() => { frame = 0; fit(); });
+            };
+            const sizes = new ResizeObserver(later);
+            const watchAll = (): void => {
+                sizes.observe(bar);
+                Array.from(bar.children).forEach((c) => sizes.observe(c));
+            };
+            const content = new MutationObserver(() => { watchAll(); later(); });
+            watchAll();
             content.observe(bar, { childList: true });
             fit();
-            this.destroyRef.onDestroy(() => { sizes.disconnect(); content.disconnect(); });
+            this.destroyRef.onDestroy(() => { sizes.disconnect(); content.disconnect(); cancelAnimationFrame(frame); });
         });
     }
 
