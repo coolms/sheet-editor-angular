@@ -3,9 +3,9 @@ import { TestBed } from '@angular/core/testing';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
-import { AppConfigState } from '@coolms/core-angular';
+import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
 import { ConfirmDialogService, NativeDialogService, ToastService } from '@coolms/ui-angular';
-import { SheetEditorDialogComponent, locationOf } from './sheet-editor-dialog.component';
+import { SHEET_EDITOR_STATE, SheetEditorDialogComponent, locationOf } from './sheet-editor-dialog.component';
 import { columnWidthFromPx, columnWidthToPx, gridExtent, indexToColumn } from './sheet-document.model';
 import { dateToSerial } from './number-format';
 
@@ -17,6 +17,18 @@ import { dateToSerial } from './number-format';
  * not reach the cells the document defines, an edit that does not reach the
  * document, or a save that writes something the backend cannot read.
  */
+/** The person's remembered UI state, as UserPreferencesService keeps it: page entries by key, every write recorded. */
+const prefs = {
+    pages: {} as Record<string, Record<string, unknown>>,
+    writes: [] as Array<[string, Record<string, unknown>]>,
+    getPageState<T>(key: string): T | null { return (this.pages[key] as T) ?? null; },
+    setPageState(key: string, state: Record<string, unknown>): void {
+        this.pages[key] = { ...(this.pages[key] ?? {}), ...state };
+        this.writes.push([key, state]);
+    },
+    reset(): void { this.pages = {}; this.writes = []; },
+};
+
 describe('SheetEditorDialogComponent', () => {
     let httpMock: HttpTestingController;
 
@@ -110,8 +122,10 @@ describe('SheetEditorDialogComponent', () => {
             providers: [
                 { provide: DIALOG_DATA, useValue: { node: { path: '/docs/.templates/invoice.dsheet', name: 'invoice.dsheet', mimeType: 'application/x-coolms-sheet+json' } } },
                 { provide: DialogRef, useValue: { close: (): void => {} } },
+                { provide: UserPreferencesService, useValue: prefs },
             ],
         });
+        prefs.reset();
 
         // The manifest is what turns a node path into a content URL; without it
         // the component never issues a request and every expectation below
@@ -1726,6 +1740,79 @@ describe('SheetEditorDialogComponent', () => {
         root.querySelector<HTMLButtonElement>('[data-more]')!.click();
         await settled();
         expect(hidden().some(shown)).withContext('closed again').toBeFalse();
+    });
+
+    it('opens on its first cell, ready for the keyboard', async () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+        fixture.detectChanges();
+
+        expect(document.activeElement).withContext('focus on A1, not on the sheet select').toBe(cellInput(fixture, 'A1'));
+        expect(getComputedStyle(cellInput(fixture, 'A1')!).caretColor).withContext('selected, not editing: no caret').toBe('rgba(0, 0, 0, 0)');
+    });
+
+    it('a selected cell enters the edit on Enter, as on F2, without moving; typing starts one too', async () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+        fixture.detectChanges();
+        const a1 = cellInput(fixture, 'A1')!;
+        const root = fixture.nativeElement as HTMLElement;
+        expect(root.querySelector('.sheet-editor--editing')).withContext('opened selected').toBeNull();
+
+        a1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        expect(activeRef(fixture)).withContext('Enter on a selected cell stays on it').toBe('A1');
+        expect(root.querySelector('.sheet-editor--editing')).withContext('and edits it').not.toBeNull();
+        expect(getComputedStyle(a1).caretColor).withContext('editing: the caret shows').not.toBe('rgba(0, 0, 0, 0)');
+
+        // Moving on leaves a selected cell again; typing into it starts an edit.
+        a1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        const a2 = cellInput(fixture, 'A2')!;
+        a2.focus();
+        fixture.detectChanges();
+        expect(root.querySelector('.sheet-editor--editing')).withContext('arrived at A2: selected').toBeNull();
+        a2.value = '7';
+        a2.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        expect(root.querySelector('.sheet-editor--editing')).withContext('typed: editing').not.toBeNull();
+    });
+
+    it('"..." is one toggle with a pressed state, kept for the next time the editor opens', async () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        const root = fixture.nativeElement as HTMLElement;
+        root.querySelector<HTMLElement>('.sheet-editor__toolbar')!.style.width = '480px';
+        for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+        fixture.detectChanges();
+        const toggle = (): HTMLButtonElement => root.querySelector<HTMLButtonElement>('[data-more]')!;
+
+        expect(toggle().getAttribute('aria-pressed')).toBe('false');
+        const icon = toggle().querySelector('.bi')!.className;
+        toggle().click();
+        fixture.detectChanges();
+        expect(toggle().getAttribute('aria-pressed')).toBe('true');
+        expect(toggle().classList).withContext('pressed looks pressed').toContain('cms-btn-active');
+        expect(toggle().querySelector('.bi')!.className).withContext('the same button, not a different icon').toBe(icon);
+        expect(prefs.writes).toEqual([[SHEET_EDITOR_STATE, { toolsOpen: true }]]);
+
+        // The next editor opens the way this one was left.
+        const next = makeFixture();
+        httpMock.match(() => true).forEach((r) => r.flush({ content: JSON.stringify(SHEET), contentHash: 'v1' }));
+        expect(next.componentInstance.toolsOpen()).toBeTrue();
+    });
+
+    it('the title tip is where the file is as a person reads it, never a home folder id', () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        const title = (fixture.nativeElement as HTMLElement).querySelector('.sheet-editor__title')!;
+        expect(title.getAttribute('title')).toBe('/docs/.templates/invoice.dsheet');
     });
 
     it('keeps the selected cell marked once focus moves to the toolbar', () => {
@@ -3463,8 +3550,10 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
                 { provide: DialogRef, useValue: { close: (): void => {} } },
                 { provide: NativeDialogService, useValue: { input: () => Promise.resolve(copyName), confirm: () => Promise.resolve(true) } },
                 { provide: ConfirmDialogService, useValue: { confirmDiscard: () => of(discard) } },
+                { provide: UserPreferencesService, useValue: prefs },
             ],
         });
+        prefs.reset();
         TestBed.inject(Store).reset({
             appConfig: {
                 loaded: true,
