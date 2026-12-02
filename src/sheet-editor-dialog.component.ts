@@ -5,7 +5,7 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Store } from '@ngxs/store';
-import { AppConfigState, FloatingMenus, refusalWords } from '@coolms/core-angular';
+import { AppConfigState, FloatingMenus, refusalWords, UserPreferencesService } from '@coolms/core-angular';
 import { evaluateSheet } from './formula/evaluate';
 import { displayValue, type CellValue } from './formula/values';
 import { functionsByCategory, type FormulaFunction } from './formula/functions';
@@ -134,6 +134,9 @@ const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefin
     ArrowRight: 'right',
 };
 
+/** The page-state entry, in the person's remembered UI state, that keeps the spreadsheet editor's choices. */
+export const SHEET_EDITOR_STATE = 'sheetEditor';
+
 /** A home folder's path: /home/<the person's id>. */
 const HOME = /^\/home\/[0-9a-f-]{36}(?=\/|$)/i;
 
@@ -168,7 +171,7 @@ export function locationOf(path: string): string | null {
     template: `
         <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()">
             <div class="sheet-editor__header">
-                <span class="sheet-editor__title" [title]="target().path">
+                <span class="sheet-editor__title" [title]="titleTip()">
                     <i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i>
                     <span class="sheet-editor__name">{{ fileName() }}</span>
                     @if (location(); as where) {
@@ -581,13 +584,15 @@ export function locationOf(path: string): string | null {
                 @if (hiddenRowCount() > 0) {
                     <span class="sheet-editor__tool-note">{{ hiddenRowCount() }} row(s) hidden while editing, not saved</span>
                 }
-                @if (toolsHidden() > 0 || toolsOpen()) {
+                @if (toolsHidden() > 0) {
+                    <!-- One toggle: pressed, the tools that do not fit show on the rows below; kept for the next time. -->
                     <button type="button" class="cms-btn cms-btn-sm sheet-editor__more" data-more
-                            [attr.aria-expanded]="toolsOpen()"
-                            [attr.aria-label]="toolsOpen() ? 'Fewer tools' : 'More tools'"
-                            [title]="toolsOpen() ? 'Fewer tools' : 'More tools'"
-                            (click)="toolsOpen.set(!toolsOpen())">
-                        <i class="bi" [class.bi-three-dots]="!toolsOpen()" [class.bi-chevron-up]="toolsOpen()" aria-hidden="true"></i>
+                            [class.cms-btn-active]="toolsOpen()"
+                            [attr.aria-pressed]="toolsOpen()"
+                            aria-label="All tools"
+                            title="All tools"
+                            (click)="setToolsOpen(!toolsOpen())">
+                        <i class="bi bi-three-dots" aria-hidden="true"></i>
                     </button>
                 }
             </div>
@@ -1711,11 +1716,25 @@ export class SheetEditorDialogComponent {
     private readonly host       = inject(ElementRef<HTMLElement>);
 
     readonly node = this.data.node;
+    private readonly prefs = inject(UserPreferencesService);
+
+    /** The title's tooltip: the file's place as a person reads it ("Home/reports/budget.dsheet"), never a home id. */
+    protected titleTip(): string {
+        const where = locationOf(this.target().path);
+        return where === null ? this.fileName() : `${where}/${this.fileName()}`;
+    }
+
+    /** Shows or hides the tools that do not fit, and keeps the choice for the next time. */
+    protected setToolsOpen(open: boolean): void {
+        this.toolsOpen.set(open);
+        this.prefs.setPageState(SHEET_EDITOR_STATE, { toolsOpen: open });
+    }
 
     /** The toolbar's controls that do not fit on its row, and whether "..." has them shown below. */
     private readonly toolbarEl = viewChild<ElementRef<HTMLElement>>('toolbar');
     readonly toolsHidden = signal(0);
-    readonly toolsOpen = signal(false);
+    /** Whether the tools that do not fit show on the rows below: the person's choice, kept like the dialog's size. */
+    readonly toolsOpen = signal(true === this.prefs.getPageState<{ toolsOpen?: unknown }>(SHEET_EDITOR_STATE)?.toolsOpen);
 
     /** Where the file now edited is, read as a person says it: "Home" for a home folder, else the folder's path. */
     protected location(): string | null {
@@ -2472,7 +2491,6 @@ export class SheetEditorDialogComponent {
             }
             bar.style.flexWrap = wrap;
             if (hidden !== this.toolsHidden()) this.zone.run(() => this.toolsHidden.set(hidden));
-            if (hidden === 0 && this.toolsOpen()) this.zone.run(() => this.toolsOpen.set(false));
         };
         this.zone.runOutsideAngular(() => {
             // The toolbar's own width and each control's: a control that widens after the first measure (a select
@@ -5395,6 +5413,8 @@ export class SheetEditorDialogComponent {
         this.loading.set(false);
 
         this.measureViewport();
+        // The sheet opens on its first cell, ready for the keyboard, not on the sheet select.
+        if (ok) requestAnimationFrame(() => this.inputFor('A1')?.focus());
 
         if (!ok) {
             this.toast.error('This file is not a readable .dsheet.');
