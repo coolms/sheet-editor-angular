@@ -5,7 +5,7 @@ import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
 import { AppConfigState } from '@coolms/core-angular';
 import { ConfirmDialogService, NativeDialogService, ToastService } from '@coolms/ui-angular';
-import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
+import { SheetEditorDialogComponent, locationOf } from './sheet-editor-dialog.component';
 import { columnWidthFromPx, columnWidthToPx, gridExtent, indexToColumn } from './sheet-document.model';
 import { dateToSerial } from './number-format';
 
@@ -1648,6 +1648,12 @@ describe('SheetEditorDialogComponent', () => {
     function openBorders(fixture: ReturnType<typeof makeFixture>, ref: string): void {
         cellInput(fixture, ref)!.focus();
         fixture.detectChanges();
+        // On a narrow toolbar the borders button waits behind "...": open it first, as a person would.
+        const more = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-more]');
+        if (bordersButton(fixture).getClientRects().length === 0 && more !== null) {
+            more.click();
+            fixture.detectChanges();
+        }
         bordersButton(fixture).focus();
         bordersButton(fixture).click();
         fixture.detectChanges();
@@ -1689,6 +1695,39 @@ describe('SheetEditorDialogComponent', () => {
      * the cell read as deselecting itself the moment the author went to rule
      * it -- and the gesture then looked like it had nothing to act on.
      */
+    it('keeps the toolbar to one row, and "..." shows the rest below until closed', async () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        const root = fixture.nativeElement as HTMLElement;
+        const bar = root.querySelector<HTMLElement>('.sheet-editor__toolbar')!;
+        bar.style.width = '480px';
+        // The toolbar measures itself at most once a frame, after its size or its controls' change: three frames.
+        const settled = async (): Promise<void> => {
+            for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+            await new Promise((r) => setTimeout(r, 0));
+            fixture.detectChanges();
+        };
+        await settled();
+        const hidden = (): HTMLElement[] => Array.from(bar.querySelectorAll<HTMLElement>('[data-overflow]'));
+        const shown = (e: HTMLElement): boolean => e.getClientRects().length > 0;
+        expect(hidden().length).withContext('controls wait behind "..."').toBeGreaterThan(0);
+        expect(hidden().some(shown)).withContext('closed: none of them shown').toBeFalse();
+        const oneRow = bar.getBoundingClientRect().height;
+
+        root.querySelector<HTMLButtonElement>('[data-more]')!.click();
+        await settled();
+        await settled();
+        expect(bar.classList).withContext('still open after it measured itself again').toContain('sheet-editor__toolbar--open');
+        expect(hidden().length).toBeGreaterThan(0);
+        expect(hidden().every(shown)).withContext('open: all of them shown').toBeTrue();
+        expect(bar.getBoundingClientRect().height).withContext('on the rows below').toBeGreaterThan(oneRow);
+
+        root.querySelector<HTMLButtonElement>('[data-more]')!.click();
+        await settled();
+        expect(hidden().some(shown)).withContext('closed again').toBeFalse();
+    });
+
     it('keeps the selected cell marked once focus moves to the toolbar', () => {
         const fixture = makeFixture();
         respondWith(SHEET);
@@ -3674,5 +3713,20 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
         sheet.componentInstance['save']();
         httpMock.expectNone(URL);
         httpMock.expectNone(BINARY);
+    });
+});
+
+/** The dialog's title names the file and where it is, as a person reads it: never a home folder's id. */
+describe('locationOf', () => {
+    it('a file in a home folder is in Home, with the folders below it', () => {
+        expect(locationOf('/home/01a23014-67ff-7466-a6b7-76adced6d411/budget.dsheet')).toBe('Home');
+        expect(locationOf('/home/01a23014-67ff-7466-a6b7-76adced6d411/reports/2026/budget.dsheet')).toBe('Home/reports/2026');
+    });
+    it('any other file is in its folder; one at the top is in none', () => {
+        expect(locationOf('/content/docs/budget.dsheet')).toBe('/content/docs');
+        expect(locationOf('/budget.dsheet')).toBeNull();
+    });
+    it('a folder named home that is not a home folder is read as it is', () => {
+        expect(locationOf('/home/shared/budget.dsheet')).toBe('/home/shared');
     });
 });
