@@ -1750,6 +1750,36 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         expect(document.activeElement).withContext('focus on A1, not on the sheet select').toBe(cellInput(fixture, 'A1'));
+        expect(getComputedStyle(cellInput(fixture, 'A1')!).caretColor).withContext('selected, not editing: no caret').toBe('rgba(0, 0, 0, 0)');
+    });
+
+    it('a selected cell enters the edit on Enter, as on F2, without moving; typing starts one too', async () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+        fixture.detectChanges();
+        const a1 = cellInput(fixture, 'A1')!;
+        const root = fixture.nativeElement as HTMLElement;
+        expect(root.querySelector('.sheet-editor--editing')).withContext('opened selected').toBeNull();
+
+        a1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        expect(activeRef(fixture)).withContext('Enter on a selected cell stays on it').toBe('A1');
+        expect(root.querySelector('.sheet-editor--editing')).withContext('and edits it').not.toBeNull();
+        expect(getComputedStyle(a1).caretColor).withContext('editing: the caret shows').not.toBe('rgba(0, 0, 0, 0)');
+
+        // Moving on leaves a selected cell again; typing into it starts an edit.
+        a1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        const a2 = cellInput(fixture, 'A2')!;
+        a2.focus();
+        fixture.detectChanges();
+        expect(root.querySelector('.sheet-editor--editing')).withContext('arrived at A2: selected').toBeNull();
+        a2.value = '7';
+        a2.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        expect(root.querySelector('.sheet-editor--editing')).withContext('typed: editing').not.toBeNull();
     });
 
     it('"..." is one toggle with a pressed state, kept for the next time the editor opens', async () => {

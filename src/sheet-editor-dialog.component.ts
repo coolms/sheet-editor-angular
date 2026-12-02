@@ -169,7 +169,7 @@ export function locationOf(path: string): string | null {
         '(keydown.meta.f)': 'onFindShortcut($event)',
     },
     template: `
-        <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()">
+        <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()" [class.sheet-editor--editing]="editingNow()">
             <div class="sheet-editor__header">
                 <span class="sheet-editor__title" [title]="titleTip()">
                     <i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i>
@@ -1449,6 +1449,8 @@ export function locationOf(path: string): string | null {
             white-space: pre-wrap; overflow-wrap: break-word; line-height: inherit;
         }
         .sheet-editor__input:focus { outline: 2px solid var(--cms-primary); outline-offset: -2px; }
+        /* A selected cell shows no caret: it is not being edited until something is typed, or Enter or F2. */
+        .sheet-editor:not(.sheet-editor--editing) .sheet-editor__input:focus { caret-color: transparent; }
         .sheet-editor__cell--bold .sheet-editor__input { font-weight: 700; }
         /* A formula shows what it COMPUTES; the cell being edited shows the
            formula itself. The colour is what tells the two apart from a literal
@@ -3167,7 +3169,8 @@ export class SheetEditorDialogComponent {
 
         // F2 is the spreadsheet's own "now I am editing this" -- it is how an
         // author says the arrow keys should move the caret and not the cell.
-        if ('F2' === event.key) {
+        // Enter on a selected cell says the same; while editing, Enter commits.
+        if ('F2' === event.key || ('Enter' === event.key && !this.editing && !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey)) {
             event.preventDefault();
             this.editing = true;
 
@@ -3199,7 +3202,10 @@ export class SheetEditorDialogComponent {
      * either never move between cells (unusable as a grid) or always do
      * (unusable as an editor).
      */
-    private editing = false;
+    private get editing(): boolean { return this.editingNow(); }
+    private set editing(on: boolean) { this.editingNow.set(on); }
+    /** The focused cell is being edited (shown with a caret), not merely selected. */
+    protected readonly editingNow = signal(false);
 
     /** Typing is what turns a selected cell into an edited one. */
     protected onCellInput(input: HTMLInputElement | HTMLTextAreaElement): void {
