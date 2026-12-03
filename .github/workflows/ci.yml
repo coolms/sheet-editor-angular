@@ -23,7 +23,7 @@ jobs:
   # The steps live in coolms/.github because every ng-packagr package in the set
   # has byte-identical scripts.
   ci:
-    uses: coolms/.github/.github/workflows/angular-library.yml@develop
+    uses: coolms/.github/.github/workflows/angular-library.yml@ae68f463e29ea49aa9d46513b6871aa42e3178db # develop 2026-12-03
     with:
       bundle: dist/fesm2022/coolms-sheet-editor-angular.mjs
 
