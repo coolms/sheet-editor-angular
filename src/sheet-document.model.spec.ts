@@ -233,9 +233,9 @@ describe('sheet document model', () => {
          * displaying General and overwriting it on the next unrelated change.
          */
         it('recognises which codes the menu can represent', () => {
-            expect(isKnownFormat(undefined)).toBeTrue();
-            expect(isKnownFormat('@')).toBeTrue();
-            expect(isKnownFormat('#,##0.00\\ [$€-407]')).toBeFalse();
+            expect(isKnownFormat(undefined)).toBe(true);
+            expect(isKnownFormat('@')).toBe(true);
+            expect(isKnownFormat('#,##0.00\\ [$€-407]')).toBe(false);
         });
 
         /**
@@ -286,14 +286,14 @@ describe('sheet document model', () => {
                 sheets: { Invoice: { cells: { A1: { value: 'Hello' } } } },
             }));
 
-            expect(ok).toBeTrue();
+            expect(ok).toBe(true);
             expect(doc.sheets['Invoice'].cells['A1'].value).toBe('Hello');
         });
 
         it('treats an empty file as a new document', () => {
             const { doc, ok } = parseSheetDocument('   ');
 
-            expect(ok).toBeTrue();
+            expect(ok).toBe(true);
             expect(Object.keys(doc.sheets)).toEqual(['Sheet1']);
         });
 
@@ -304,7 +304,7 @@ describe('sheet document model', () => {
          */
         it('reports a file it cannot understand instead of pretending it is empty', () => {
             for (const bad of ['not json at all', '[]', '{"sheets":null}', '{"sheets":{}}']) {
-                expect(parseSheetDocument(bad).ok).withContext(bad).toBeFalse();
+                expect(parseSheetDocument(bad).ok, bad).toBe(false);
             }
         });
 
@@ -321,7 +321,7 @@ describe('sheet document model', () => {
 
             const { doc, ok } = parseSheetDocument(serialiseSheetDocument(source));
 
-            expect(ok).toBeTrue();
+            expect(ok).toBe(true);
             expect(doc).toEqual(source);
         });
     });
@@ -347,8 +347,8 @@ describe('sheet document model', () => {
 
         it('normalises cells to an object so a typed cell survives serialisation', () => {
             const { doc, ok } = parseSheetDocument(MINTED);
-            expect(ok).toBeTrue();
-            expect(Array.isArray(doc.sheets['S'].cells)).toBeFalse();
+            expect(ok).toBe(true);
+            expect(Array.isArray(doc.sheets['S'].cells)).toBe(false);
 
             doc.sheets['S'].cells['A1'] = { value: 'CELL-LOSS-PROBE' };
 
@@ -359,7 +359,7 @@ describe('sheet document model', () => {
 
         /** A readable file must not be reported as damaged just for this. */
         it('treats the minted shape as readable rather than corrupt', () => {
-            expect(parseSheetDocument(MINTED).ok).toBeTrue();
+            expect(parseSheetDocument(MINTED).ok).toBe(true);
         });
     });
 
@@ -382,8 +382,8 @@ describe('sheet document model', () => {
         it('normalises sheets to an object, keeping the positional names', () => {
             const { doc, ok } = parseSheetDocument(POSITIONAL);
 
-            expect(ok).toBeTrue();
-            expect(Array.isArray(doc.sheets)).toBeFalse();
+            expect(ok).toBe(true);
+            expect(Array.isArray(doc.sheets)).toBe(false);
             expect(Object.keys(doc.sheets)).toEqual(['0', '1']);
             expect(doc.sheets['0'].cells['A1']).toEqual({ value: 'a' });
         });
@@ -418,7 +418,7 @@ describe('sheet document model', () => {
             expect(safeSheetName('Invoice')).toBe('Invoice');
             expect(safeSheetName('A/B:C[D]*E?F\\G')).toBe('A-B-C-D--E-F-G');
             expect(safeSheetName('x'.repeat(40)).length).toBe(31);
-            expect(safeSheetName('   ', 2)).toBe('Sheet3', 'an all-blank name falls back like the writer does');
+            expect(safeSheetName('   ', 2), 'an all-blank name falls back like the writer does').toBe('Sheet3');
         });
 
         it('adds a sheet and suffixes a name already taken', () => {
@@ -428,7 +428,7 @@ describe('sheet document model', () => {
 
             const clash = withNewSheet(twoSheets(), 'First');
             expect(clash.name).toBe('First 2');
-            expect(clash.doc.sheets['First'].cells['A1']).toEqual({ value: 'a' }, 'the original must not be overwritten');
+            expect(clash.doc.sheets['First'].cells['A1'], 'the original must not be overwritten').toEqual({ value: 'a' });
         });
 
         /**
@@ -442,15 +442,15 @@ describe('sheet document model', () => {
             const renamed = withRenamedSheet(twoSheets(), 'First', 'Cover');
 
             expect(Object.keys(renamed.sheets)).toEqual(['Cover', 'Second']);
-            expect(renamed.sheets['Cover'].cells['A1']).toEqual({ value: 'a' }, 'the content comes with the name');
+            expect(renamed.sheets['Cover'].cells['A1'], 'the content comes with the name').toEqual({ value: 'a' });
         });
 
         it('refuses a rename that would collide, vanish, or do nothing', () => {
             const doc = twoSheets();
 
-            expect(withRenamedSheet(doc, 'First', 'Second')).toBe(doc, 'a taken name');
-            expect(withRenamedSheet(doc, 'First', 'First')).toBe(doc, 'a no-op');
-            expect(withRenamedSheet(doc, 'Missing', 'X')).toBe(doc, 'an unknown sheet');
+            expect(withRenamedSheet(doc, 'First', 'Second'), 'a taken name').toBe(doc);
+            expect(withRenamedSheet(doc, 'First', 'First'), 'a no-op').toBe(doc);
+            expect(withRenamedSheet(doc, 'Missing', 'X'), 'an unknown sheet').toBe(doc);
         });
 
         it('deletes a sheet but never the last one', () => {
@@ -491,8 +491,8 @@ describe('sheet document model', () => {
             expect(mergeCovering(sheet, 'B2')).toBe('B2:C3');
             expect(mergeCovering(sheet, 'C3')).toBe('B2:C3');
             expect(mergeCovering(sheet, 'D3')).toBeNull();
-            expect(isMergeAnchor('B2:C3', 'B2')).toBeTrue();
-            expect(isMergeAnchor('B2:C3', 'C3')).toBeFalse();
+            expect(isMergeAnchor('B2:C3', 'B2')).toBe(true);
+            expect(isMergeAnchor('B2:C3', 'C3')).toBe(false);
             expect(mergeSpan('B2:C3')).toEqual({ colspan: 2, rowspan: 2 });
         });
 
@@ -515,10 +515,10 @@ describe('sheet document model', () => {
             const merged = withMerge(sheet, 'A1:B1');
 
             expect(merged.cells['A1']).toEqual({ value: 'keep' });
-            expect('B1' in merged.cells).toBeFalse();
-            expect(merged.cells['C1']).toEqual({ value: 'outside' }, 'a cell outside the range is untouched');
+            expect('B1' in merged.cells).toBe(false);
+            expect(merged.cells['C1'], 'a cell outside the range is untouched').toEqual({ value: 'outside' });
             expect(merged.merges).toEqual(['A1:B1']);
-            expect(sheet.cells['B1']).toEqual({ value: 'swallowed' }, 'the input sheet must not be mutated');
+            expect(sheet.cells['B1'], 'the input sheet must not be mutated').toEqual({ value: 'swallowed' });
         });
 
         /** Two merges sharing a cell is a workbook Excel offers to repair. */
@@ -542,7 +542,7 @@ describe('sheet document model', () => {
             const sheet: SheetDto = { cells: {}, merges: ['A1:B1', 'D1:E1'] };
 
             expect(withoutMerge(sheet, 'A1:B1').merges).toEqual(['D1:E1']);
-            expect('merges' in withoutMerge(withoutMerge(sheet, 'A1:B1'), 'D1:E1')).toBeFalse();
+            expect('merges' in withoutMerge(withoutMerge(sheet, 'A1:B1'), 'D1:E1')).toBe(false);
         });
 
         it('survives serialisation with its merges intact', () => {
@@ -581,7 +581,7 @@ describe('sheet document model', () => {
             const two = withColumnWidth(one, 'B', 12);
 
             expect(withColumnWidth(two, 'B', undefined).columnWidths).toEqual({ A: 28 });
-            expect('columnWidths' in withColumnWidth(one, 'A', undefined)).toBeFalse();
+            expect('columnWidths' in withColumnWidth(one, 'A', undefined)).toBe(false);
         });
 
         /**
@@ -679,15 +679,15 @@ describe('sheet document model', () => {
             const range = 'B2:D4';
 
             for (const ref of ['A1', 'B1', 'B2', 'C3', 'D4', 'E4', 'D5', 'B4', 'A3']) {
-                expect(rangeContains(range, ref))
-                    .withContext(ref)
+                expect(rangeContains(range, ref), ref)
+                    
                     .toBe(refsInRange(range).includes(ref));
             }
         });
 
         it('answers false for a reference or range it cannot parse', () => {
-            expect(rangeContains('B2:D4', 'not-a-ref')).toBeFalse();
-            expect(rangeContains('nonsense', 'B3')).toBeFalse();
+            expect(rangeContains('B2:D4', 'not-a-ref')).toBe(false);
+            expect(rangeContains('nonsense', 'B3')).toBe(false);
         });
     });
 
@@ -720,8 +720,8 @@ describe('sheet document model', () => {
         it('removes the filter by dropping the key, not blanking it', () => {
             const sheet = withAutoFilter({ cells: {} }, 'A1:C9');
 
-            expect('autoFilter' in withoutAutoFilter(sheet)).toBeFalse();
-            expect(autoFilterOf(sheet)).toBe('A1:C9', 'the input sheet must not be mutated');
+            expect('autoFilter' in withoutAutoFilter(sheet)).toBe(false);
+            expect(autoFilterOf(sheet), 'the input sheet must not be mutated').toBe('A1:C9');
         });
 
         /** A filter stored by an older writer that no longer parses is ignored. */
@@ -736,11 +736,11 @@ describe('sheet document model', () => {
         it('puts the buttons on the top row of the range only', () => {
             const sheet = withAutoFilter({ cells: {} }, 'B2:D9');
 
-            expect(isFilterHeader(sheet, 'B2')).toBeTrue();
-            expect(isFilterHeader(sheet, 'D2')).toBeTrue();
-            expect(isFilterHeader(sheet, 'E2')).withContext('outside the columns').toBeFalse();
-            expect(isFilterHeader(sheet, 'B3')).withContext('a body row, not the header').toBeFalse();
-            expect(isFilterHeader({ cells: {} }, 'B2')).withContext('no filter, no buttons').toBeFalse();
+            expect(isFilterHeader(sheet, 'B2')).toBe(true);
+            expect(isFilterHeader(sheet, 'D2')).toBe(true);
+            expect(isFilterHeader(sheet, 'E2'), 'outside the columns').toBe(false);
+            expect(isFilterHeader(sheet, 'B3'), 'a body row, not the header').toBe(false);
+            expect(isFilterHeader({ cells: {} }, 'B2'), 'no filter, no buttons').toBe(false);
         });
 
         it('lists the columns it covers and the rows its dropdowns act on', () => {
@@ -785,12 +785,12 @@ describe('sheet document model', () => {
         it('pushes rows down and moves everything keyed by row with them', () => {
             const next = withInsertedRow(TABLE, 2);
 
-            expect(next.cells['A1']).toEqual({ value: 'Item' }, 'above the line, untouched');
-            expect(next.cells['A2']).toBeUndefined('the new row is blank');
-            expect(next.cells['A3']).toEqual({ value: 'Widget' }, 'pushed down');
+            expect(next.cells['A1'], 'above the line, untouched').toEqual({ value: 'Item' });
+            expect(next.cells['A2'], 'the new row is blank').toBeUndefined();
+            expect(next.cells['A3'], 'pushed down').toEqual({ value: 'Widget' });
             expect(next.rowHeights).toEqual({ 3: 30 });
-            expect(next.merges).toEqual(['A1:B1'], 'above the line');
-            expect(next.validations!['A3:A4']).toBeDefined('the rule follows its rows');
+            expect(next.merges, 'above the line').toEqual(['A1:B1']);
+            expect(next.validations!['A3:A4'], 'the rule follows its rows').toBeDefined();
         });
 
         /**
@@ -811,9 +811,9 @@ describe('sheet document model', () => {
         it('pulls rows up on delete, and takes the deleted row with it', () => {
             const next = withDeletedRow(TABLE, 2);
 
-            expect(next.cells['A2']).toEqual({ value: 'Gadget' }, 'pulled up');
-            expect(next.rowHeights).toBeUndefined('the sized row was the deleted one');
-            expect(next.autoFilter).toBe('A1:B2', 'the filter shrinks');
+            expect(next.cells['A2'], 'pulled up').toEqual({ value: 'Gadget' });
+            expect(next.rowHeights, 'the sized row was the deleted one').toBeUndefined();
+            expect(next.autoFilter, 'the filter shrinks').toBe('A1:B2');
             expect(next.cells['B3'].formula).toBe('SUM(B2:B2)');
         });
 
@@ -832,7 +832,7 @@ describe('sheet document model', () => {
         it('shifts columns and everything keyed by column', () => {
             const next = withInsertedColumn(TABLE, 'A');
 
-            expect(next.cells['B1']).toEqual({ value: 'Item' }, 'pushed right');
+            expect(next.cells['B1'], 'pushed right').toEqual({ value: 'Item' });
             expect(next.columnWidths).toEqual({ B: 28 });
             expect(next.merges).toEqual(['B1:C1']);
             expect(next.cells['C4'].formula).toBe('SUM(C2:C3)');
@@ -841,9 +841,9 @@ describe('sheet document model', () => {
         it('deletes a column, its cells and its width', () => {
             const next = withDeletedColumn(TABLE, 'A');
 
-            expect(next.cells['A1']).toEqual({ value: 'Qty' }, 'B became A');
+            expect(next.cells['A1'], 'B became A').toEqual({ value: 'Qty' });
             expect(next.columnWidths).toBeUndefined();
-            expect(next.validations).toBeUndefined('its only rule was in the deleted column');
+            expect(next.validations, 'its only rule was in the deleted column').toBeUndefined();
             expect(next.autoFilter).toBe('A1:A3');
         });
 
@@ -955,7 +955,7 @@ describe('sheet document model', () => {
             const next = withBorderPreset(RANGE, 'B2:B4', 'bottom');
 
             expect(next.cells['B2'].borders).toBeUndefined();
-            expect(next.cells['B3']).toBeUndefined('an untouched empty cell is not created');
+            expect(next.cells['B3'], 'an untouched empty cell is not created').toBeUndefined();
             expect(next.cells['B4'].borders).toEqual({ bottom: 'thin' });
         });
 
@@ -971,8 +971,8 @@ describe('sheet document model', () => {
             const cleared = withBorderPreset(boxed, 'B2:C3', 'none');
 
             expect(cleared.cells['B2'].borders).toBeUndefined();
-            expect(cleared.cells['B2'].value).toBe('x', 'clearing borders is not clearing the cell');
-            expect(cleared.cells['C3']).toBeUndefined('a cell left with nothing at all is dropped');
+            expect(cleared.cells['B2'].value, 'clearing borders is not clearing the cell').toBe('x');
+            expect(cleared.cells['C3'], 'a cell left with nothing at all is dropped').toBeUndefined();
         });
 
         it('renders an edge as CSS, defaulting the colour', () => {
@@ -1028,11 +1028,11 @@ describe('sheet document model', () => {
 
             // Without these two the black top and left lose the collapse
             // conflict to the neighbour's grey gridline and never appear.
-            expect(borderCssAt(ruled, 'C2')['border-bottom'])
-                .withContext('the cell above shares C3 top')
+            expect(borderCssAt(ruled, 'C2')['border-bottom'], 'the cell above shares C3 top')
+                
                 .toBe('1px solid #000000');
-            expect(borderCssAt(ruled, 'B3')['border-right'])
-                .withContext('the cell beside shares C3 left')
+            expect(borderCssAt(ruled, 'B3')['border-right'], 'the cell beside shares C3 left')
+                
                 .toBe('1px solid #000000');
         });
 
@@ -1143,7 +1143,7 @@ describe('sheet document model', () => {
 
             expect(validationRangeAt(sheet, 'B5')).toBe('B2:B9');
             expect(validationAt(sheet, 'B5')?.values).toEqual(['New', 'Open']);
-            expect(validationAt(sheet, 'C5')).toBeNull('outside the range');
+            expect(validationAt(sheet, 'C5'), 'outside the range').toBeNull();
         });
 
         /**
@@ -1162,7 +1162,7 @@ describe('sheet document model', () => {
         it('gives a checkbox its own two options whatever the file says', () => {
             expect(validationOptions({ type: 'checkbox', values: ['Ja', 'Nein'] })).toEqual(['TRUE', 'FALSE']);
             expect(validationOptions({ type: 'list', values: ['A', 'B'] })).toEqual(['A', 'B']);
-            expect(validationOptions({ type: 'whole', min: '1' })).toEqual([], 'not a list-shaped rule');
+            expect(validationOptions({ type: 'whole', min: '1' }), 'not a list-shaped rule').toEqual([]);
         });
 
         /**
@@ -1192,7 +1192,7 @@ describe('sheet document model', () => {
         it('removes a rule and drops the key with the last one', () => {
             const sheet = withValidation({ cells: {} }, 'A1:A5', { type: 'checkbox' });
 
-            expect('validations' in withoutValidation(sheet, 'A1:A5')).toBeFalse();
+            expect('validations' in withoutValidation(sheet, 'A1:A5')).toBe(false);
         });
 
         it('survives serialisation', () => {
@@ -1222,10 +1222,10 @@ describe('sheet document model', () => {
             // Anchors, swallowed cells, and cells outside every range: the
             // three answers the grid actually asks for.
             for (const ref of ['A1', 'B1', 'C1', 'D1', 'E4', 'F6', 'E7', 'Z99', 'A2']) {
-                expect(index.mergeCovering(ref)).withContext(ref).toBe(mergeCovering(s, ref));
+                expect(index.mergeCovering(ref), ref).toBe(mergeCovering(s, ref));
             }
             for (const ref of ['B2', 'B9', 'B10', 'D3', 'D4', 'A1']) {
-                expect(index.validationAt(ref)).withContext(ref).toEqual(validationAt(s, ref));
+                expect(index.validationAt(ref), ref).toEqual(validationAt(s, ref));
             }
         });
 

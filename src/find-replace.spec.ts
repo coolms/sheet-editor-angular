@@ -106,8 +106,8 @@ describe('replacing text', () => {
 
     it('replaces the whole cell when asked', () => {
         expect(replaceIn('Order number', 'order number', 'Ref', { wholeCell: true })).toBe('Ref');
-        expect(replaceIn('Order number', 'order', 'Ref', { wholeCell: true }))
-            .withContext('not the whole cell, so nothing')
+        expect(replaceIn('Order number', 'order', 'Ref', { wholeCell: true }), 'not the whole cell, so nothing')
+            
             .toBe('Order number');
     });
 });
@@ -152,7 +152,7 @@ describe('replacing across a sheet', () => {
         const next = withReplacedIn(SHEET, 'A1', 'order', 'invoice');
 
         expect(next.cells['A1'].value).toBe('invoice number');
-        expect(next.cells['A2'].value).withContext('untouched').toBe('order total');
+        expect(next.cells['A2'].value, 'untouched').toBe('order total');
     });
 
     /** Emptying a cell drops it, which is how the document stays sparse. */

@@ -30,19 +30,19 @@ describe('native spreadsheet template editor registration', () => {
  // nothing registers -- the `+json` suffix does not reach
  // `application/json`.
  expect(SHEET_DOCUMENT_MIME.split('/')[0] + '/*').toBe('application/*');
-        expect(FileEditorRegistry.hasEditorForMime('application/*')).toBeFalse();
+        expect(FileEditorRegistry.hasEditorForMime('application/*')).toBe(false);
         expect(SHEET_DOCUMENT_MIME).not.toBe('application/json');
     });
 
  it('resolves once an exact entry exists, and misses without one', () => {
         const mime = 'application/x-coolms-sheet-spec+json';
 
-        expect(FileEditorRegistry.hasEditorForMime(mime)).toBeFalse();
+        expect(FileEditorRegistry.hasEditorForMime(mime)).toBe(false);
 
         class StubEditor {}
         FileEditorRegistry.register(mime, { component: StubEditor });
 
-        expect(FileEditorRegistry.hasEditorForMime(mime)).toBeTrue();
+        expect(FileEditorRegistry.hasEditorForMime(mime)).toBe(true);
     });
 
     /** The backend constant this must match: XlsxFormatProvider::DSHEET_MIME. */

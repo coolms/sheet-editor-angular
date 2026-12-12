@@ -18,22 +18,22 @@ describe('date serials', () => {
      * from the workbook for every date since February 1900.
      */
     it('agrees with the workbook on both sides of the phantom leap day', () => {
-        expect(serialToDate(1)).toEqual(jasmine.objectContaining({ year: 1900, month: 1, day: 1 }));
-        expect(serialToDate(59)).toEqual(jasmine.objectContaining({ year: 1900, month: 2, day: 28 }));
-        expect(serialToDate(60)).toEqual(jasmine.objectContaining({ year: 1900, month: 2, day: 29 }));
-        expect(serialToDate(61)).toEqual(jasmine.objectContaining({ year: 1900, month: 3, day: 1 }));
+        expect(serialToDate(1)).toEqual(expect.objectContaining({ year: 1900, month: 1, day: 1 }));
+        expect(serialToDate(59)).toEqual(expect.objectContaining({ year: 1900, month: 2, day: 28 }));
+        expect(serialToDate(60)).toEqual(expect.objectContaining({ year: 1900, month: 2, day: 29 }));
+        expect(serialToDate(61)).toEqual(expect.objectContaining({ year: 1900, month: 3, day: 1 }));
     });
 
     /** 45292 is 1 January 2024 in every spreadsheet there is. */
     it('agrees with the workbook on a modern date', () => {
-        expect(serialToDate(45292)).toEqual(jasmine.objectContaining({ year: 2024, month: 1, day: 1 }));
+        expect(serialToDate(45292)).toEqual(expect.objectContaining({ year: 2024, month: 1, day: 1 }));
         expect(dateToSerial(2024, 1, 1)).toBe(45292);
     });
 
     it('round-trips', () => {
         for (const [y, m, d] of [[1900, 1, 1], [1999, 12, 31], [2026, 8, 21], [2100, 2, 28]]) {
             const back = serialToDate(dateToSerial(y, m, d));
-            expect([back?.year, back?.month, back?.day]).withContext(`${y}-${m}-${d}`).toEqual([y, m, d]);
+            expect([back?.year, back?.month, back?.day], `${y}-${m}-${d}`).toEqual([y, m, d]);
         }
     });
 
@@ -144,11 +144,11 @@ describe('formatting a value', () => {
      */
     describe('a code it does not understand', () => {
         it('returns the raw value rather than an approximation', () => {
-            expect(formatCellValue('1234.5', '# ?/?')).withContext('a fraction').toBe('1234.5');
-            expect(formatCellValue('1234.5', '0.00E+00')).withContext('scientific').toBe('1234.5');
-            expect(formatCellValue('1234.5', '[h]:mm')).withContext('elapsed time').toBe('1234.5');
-            expect(formatCellValue('1234.5', '#,##0,')).withContext('scaled by thousands').toBe('1234.5');
-            expect(formatCellValue('45000', 'yyyy 0.00')).withContext('two grammars at once').toBe('45000');
+            expect(formatCellValue('1234.5', '# ?/?'), 'a fraction').toBe('1234.5');
+            expect(formatCellValue('1234.5', '0.00E+00'), 'scientific').toBe('1234.5');
+            expect(formatCellValue('1234.5', '[h]:mm'), 'elapsed time').toBe('1234.5');
+            expect(formatCellValue('1234.5', '#,##0,'), 'scaled by thousands').toBe('1234.5');
+            expect(formatCellValue('45000', 'yyyy 0.00'), 'two grammars at once').toBe('45000');
         });
     });
 });
@@ -171,7 +171,7 @@ describe('editing a formatted cell', () => {
     it('edits a date as a date and everything else as it is stored', () => {
         const serial = String(dateToSerial(2026, 8, 21));
         expect(editForm(serial, 'dd/mm/yyyy')).toBe('21/08/2026');
-        expect(editForm('1234.5', '#,##0.00')).withContext('Excel shows the number, not 1,234.50').toBe('1234.5');
+        expect(editForm('1234.5', '#,##0.00'), 'Excel shows the number, not 1,234.50').toBe('1234.5');
     });
 
     it('reads a typed date back to the serial it came from', () => {
@@ -188,9 +188,9 @@ describe('editing a formatted cell', () => {
      */
     it('reads the day first unless a four-digit year comes first', () => {
         expect(serialToDate(parseDateInput('03/05/2026', 'dd/mm/yyyy')!))
-            .toEqual(jasmine.objectContaining({ day: 3, month: 5 }));
+            .toEqual(expect.objectContaining({ day: 3, month: 5 }));
         expect(serialToDate(parseDateInput('2026/05/03', 'dd/mm/yyyy')!))
-            .toEqual(jasmine.objectContaining({ day: 3, month: 5 }));
+            .toEqual(expect.objectContaining({ day: 3, month: 5 }));
     });
 
     /** A date that does not exist was a typing mistake, not a date. */
@@ -201,6 +201,6 @@ describe('editing a formatted cell', () => {
 
     it('leaves anything that is not a date alone', () => {
         expect(parseDateInput('Widget', 'dd/mm/yyyy')).toBeNull();
-        expect(parseDateInput('21/08/2026', '#,##0.00')).withContext('not a date cell').toBeNull();
+        expect(parseDateInput('21/08/2026', '#,##0.00'), 'not a date cell').toBeNull();
     });
 });

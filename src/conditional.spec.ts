@@ -36,7 +36,7 @@ describe('answering one rule', () => {
 
     it('knows an empty cell', () => {
         expect(matchesRule('', { when: 'empty', ...RED })).toBe(true);
-        expect(matchesRule('   ', { when: 'empty', ...RED })).withContext('spaces are empty').toBe(true);
+        expect(matchesRule('   ', { when: 'empty', ...RED }), 'spaces are empty').toBe(true);
         expect(matchesRule('0', { when: 'empty', ...RED })).toBe(false);
     });
 
@@ -83,7 +83,7 @@ describe('which rule a cell wears', () => {
 
     it('leaves a cell alone when no rule claims it', () => {
         expect(lookFor(SHEET, 'B2', '5')).toBeNull();
-        expect(lookFor(SHEET, 'D4', '95')).withContext('outside the range').toBeNull();
+        expect(lookFor(SHEET, 'D4', '95'), 'outside the range').toBeNull();
     });
 
     it('leaves a sheet with no rules alone', () => {

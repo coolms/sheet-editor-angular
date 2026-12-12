@@ -40,9 +40,9 @@ describe('formula tokeniser', () => {
 
     it('reads a sheet-qualified reference, quoted or not', () => {
         expect(significant(tokenise("'Line items'!B4"))[0]).toEqual(
-            jasmine.objectContaining({ kind: 'ref', text: 'B4', sheet: 'Line items' }));
+            expect.objectContaining({ kind: 'ref', text: 'B4', sheet: 'Line items' }));
         expect(significant(tokenise('Sheet2!B4'))[0]).toEqual(
-            jasmine.objectContaining({ kind: 'ref', text: 'B4', sheet: 'Sheet2' }));
+            expect.objectContaining({ kind: 'ref', text: 'B4', sheet: 'Sheet2' }));
     });
 
     it('takes `""` inside a string as one quote', () => {
@@ -463,9 +463,9 @@ describe('dates', () => {
 
     it('counts the weekday the three ways a spreadsheet does', () => {
         // 1 January 2024 was a Monday.
-        expect(shown('WEEKDAY(45292)')).withContext('type 1: Sunday is 1').toBe('2');
-        expect(shown('WEEKDAY(45292, 2)')).withContext('type 2: Monday is 1').toBe('1');
-        expect(shown('WEEKDAY(45292, 3)')).withContext('type 3: Monday is 0').toBe('0');
+        expect(shown('WEEKDAY(45292)'), 'type 1: Sunday is 1').toBe('2');
+        expect(shown('WEEKDAY(45292, 2)'), 'type 2: Monday is 1').toBe('1');
+        expect(shown('WEEKDAY(45292, 3)'), 'type 3: Monday is 0').toBe('0');
     });
 
     it('moves a date by months, which is how an invoice gets dated', () => {
@@ -484,7 +484,7 @@ describe('dates', () => {
     });
 
     it('finds the end of a month, leap year included', () => {
-        expect(shown('DAY(EOMONTH(DATE(2024, 2, 10), 0))')).withContext('2024 is a leap year').toBe('29');
+        expect(shown('DAY(EOMONTH(DATE(2024, 2, 10), 0))'), '2024 is a leap year').toBe('29');
         expect(shown('DAY(EOMONTH(DATE(2026, 2, 10), 0))')).toBe('28');
         expect(shown('DAY(EOMONTH(DATE(2026, 1, 31), 1))')).toBe('28');
     });
@@ -521,8 +521,8 @@ describe('writing a value out as text', () => {
 describe('the function catalogue is the helper\'s data source', () => {
     it('describes every function it offers', () => {
         for (const fn of allFunctions()) {
-            expect(fn.signature).withContext(`${fn.name} signature`).toContain(fn.name);
-            expect(fn.summary.length).withContext(`${fn.name} summary`).toBeGreaterThan(0);
+            expect(fn.signature, `${fn.name} signature`).toContain(fn.name);
+            expect(fn.summary.length, `${fn.name} summary`).toBeGreaterThan(0);
         }
     });
 
@@ -534,8 +534,8 @@ describe('the function catalogue is the helper\'s data source', () => {
     it('puts every function on exactly one shelf, and no shelf is empty', () => {
         const shelved = functionsByCategory().flatMap((s) => s.functions);
 
-        expect(shelved.length).toBe(allFunctions().length, 'every function is reachable by browsing');
-        expect(new Set(shelved.map((f) => f.name)).size).toBe(shelved.length, 'and appears once');
+        expect(shelved.length, 'every function is reachable by browsing').toBe(allFunctions().length);
+        expect(new Set(shelved.map((f) => f.name)).size, 'and appears once').toBe(shelved.length);
         expect(functionsByCategory().every((s) => s.functions.length > 0)).toBe(true);
     });
 

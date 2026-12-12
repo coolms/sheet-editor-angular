@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import { HttpClientTestingModule, HttpTestingController, TestRequest } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
@@ -104,9 +105,9 @@ describe('SheetEditorDialogComponent', () => {
     function shiftClick(input: HTMLInputElement): void {
         const event = new MouseEvent('mousedown', { shiftKey: true, bubbles: true, cancelable: true });
         input.dispatchEvent(event);
-        expect(event.defaultPrevented)
-            .withContext('shift-click must be cancelled, or the browser selects text instead')
-            .toBeTrue();
+        expect(event.defaultPrevented, 'shift-click must be cancelled, or the browser selects text instead')
+            
+            .toBe(true);
     }
 
     beforeEach(() => {
@@ -230,7 +231,7 @@ describe('SheetEditorDialogComponent', () => {
             fixture.detectChanges();
 
             const helper = fixture.nativeElement.querySelector('.sheet-editor__helper');
-            expect(helper).withContext('the popup should be open').not.toBeNull();
+            expect(helper, 'the popup should be open').not.toBeNull();
             expect(helper.textContent).toContain('SUM');
 
             input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
@@ -394,7 +395,7 @@ describe('SheetEditorDialogComponent', () => {
         const written: { sheets: Record<string, { cells: Record<string, { numberFormat?: string; value?: string }> }> } =
             JSON.parse(save.request.body.content);
         expect(written.sheets['S'].cells['B2'].numberFormat).toBe('@');
-        expect(written.sheets['S'].cells['B2'].value).toBe('00412', 'the value must be untouched');
+        expect(written.sheets['S'].cells['B2'].value, 'the value must be untouched').toBe('00412');
         save.flush({ contentHash: 'x' });
     });
 
@@ -485,13 +486,13 @@ describe('SheetEditorDialogComponent', () => {
         respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'Invoice' } }, merges: ['A1:D1'] } } });
         fixture.detectChanges();
 
-        expect(cellInput(fixture, 'B1')).toBeNull('the covered cell must start hidden');
+        expect(cellInput(fixture, 'B1'), 'the covered cell must start hidden').toBeNull();
 
         cellInput(fixture, 'A1')!.dispatchEvent(new Event('focus'));
         fixture.detectChanges();
 
         const button = mergeButton(fixture);
-        expect(button.textContent!.trim()).toBe('Unmerge', 'a merged cell offers the way out');
+        expect(button.textContent!.trim(), 'a merged cell offers the way out').toBe('Unmerge');
         button.click();
         fixture.detectChanges();
 
@@ -521,7 +522,7 @@ describe('SheetEditorDialogComponent', () => {
         cellInput(fixture, 'D1')!.dispatchEvent(new Event('focus'));
         fixture.detectChanges();
 
-        expect(mergeButton(fixture).disabled).toBeTrue();
+        expect(mergeButton(fixture).disabled).toBe(true);
     });
 
     /**
@@ -546,7 +547,7 @@ describe('SheetEditorDialogComponent', () => {
         // the author like it had not been saved. B is the second data column,
         // and the first <col> is the row-header gutter.
         const cols: HTMLTableColElement[] = Array.from(fixture.nativeElement.querySelectorAll('colgroup col'));
-        expect(cols[2].style.width).toBe('201px', '28 characters ≈ 28*7+5 px');
+        expect(cols[2].style.width, '28 characters ≈ 28*7+5 px').toBe('201px');
 
         // ...and LAID OUT at that width, which the style attribute alone does
         // not prove. A `<col>` width is only a SUGGESTION under `table-layout:
@@ -554,14 +555,14 @@ describe('SheetEditorDialogComponent', () => {
         // asserts the real box, in real Chrome. Karma runs one; jsdom would not
         // have caught a table that ignored the column group.
         const cellWidth = cellInput(fixture, 'B2')!.closest('td')!.getBoundingClientRect().width;
-        expect(Math.round(cellWidth)).toBe(201, 'the grid must lay the column out at the stored width');
+        expect(Math.round(cellWidth), 'the grid must lay the column out at the stored width').toBe(201);
 
         // A column the document says nothing about must be UNCHANGED. Making
         // widths binding meant switching the table to fixed layout, which
         // re-sizes every column -- including the ones nobody asked to change -- so
         // this pins the default against a regression no other assertion covers.
         const untouched = cellInput(fixture, 'C2')!.closest('td')!.getBoundingClientRect().width;
-        expect(Math.round(untouched)).toBe(141, 'an unwidthed column keeps the grid default');
+        expect(Math.round(untouched), 'an unwidthed column keeps the grid default').toBe(141);
 
         saveButton(fixture).click();
 
@@ -593,7 +594,7 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         const width: HTMLInputElement = fixture.nativeElement.querySelector('.sheet-editor__width');
-        expect(width.value).toBe('12', 'the stored width must show');
+        expect(width.value, 'the stored width must show').toBe('12');
 
         width.value = '0';
         width.dispatchEvent(new Event('change'));
@@ -606,13 +607,13 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         const save = saveButton(fixture);
-        expect(save.disabled).toBeFalse();
+        expect(save.disabled).toBe(false);
         save.click();
 
         const request = httpMock.expectOne(CONTENT_URL);
         const written: { sheets: Record<string, { columnWidths?: Record<string, number> }> } =
             JSON.parse(request.request.body.content);
-        expect(written.sheets['S'].columnWidths).toEqual({ A: 12 }, 'the zero must not have been stored');
+        expect(written.sheets['S'].columnWidths, 'the zero must not have been stored').toEqual({ A: 12 });
         request.flush({ contentHash: 'x' });
     });
 
@@ -638,7 +639,7 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         const save = saveButton(fixture);
-        expect(save.disabled).toBeFalse();
+        expect(save.disabled).toBe(false);
         save.click();
 
         httpMock.expectNone(CONTENT_URL);
@@ -710,9 +711,9 @@ describe('SheetEditorDialogComponent', () => {
 
         // Cancelled, or the mousedown moves focus into a cell input whose focus
         // handler collapses the selection it just made.
-        expect(event.defaultPrevented)
-            .withContext('the header mousedown must be cancelled')
-            .toBeTrue();
+        expect(event.defaultPrevented, 'the header mousedown must be cancelled')
+            
+            .toBe(true);
 
         // Counted against the RENDERED rows, not the grid's full height. Since
  // Only the visible window exists in the DOM, so a count against
@@ -720,7 +721,7 @@ describe('SheetEditorDialogComponent', () => {
         // what got selected.
         const refs = highlighted(fixture);
         expect(refs.length).toBe(renderedRows(fixture));
-        expect(refs.every(ref => ref.startsWith('A'))).toBeTrue();
+        expect(refs.every(ref => ref.startsWith('A'))).toBe(true);
         expect(refs).toContain('A1');
     });
 
@@ -740,7 +741,7 @@ describe('SheetEditorDialogComponent', () => {
         mousedown(header(fixture, 'Select column A'));
         fixture.detectChanges();
         const before = highlighted(fixture);
-        expect(before).not.toContain('A400', 'row 400 must be far outside the initial window');
+        expect(before, 'row 400 must be far outside the initial window').not.toContain('A400');
 
         // Scroll deep into the sheet and let the window move.
         const body: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
@@ -750,8 +751,8 @@ describe('SheetEditorDialogComponent', () => {
 
         const after = highlighted(fixture);
         expect(after.length).toBeGreaterThan(0);
-        expect(after.every(ref => ref.startsWith('A'))).toBeTrue();
-        expect(after).not.toContain('A1', 'the window should have moved off the top');
+        expect(after.every(ref => ref.startsWith('A'))).toBe(true);
+        expect(after, 'the window should have moved off the top').not.toContain('A1');
     });
 
     it('selects a whole row from its header', () => {
@@ -764,7 +765,7 @@ describe('SheetEditorDialogComponent', () => {
 
         const refs = highlighted(fixture);
         expect(refs.length).toBe(renderedCols(fixture));
-        expect(refs.every(ref => ref.endsWith('2'))).toBeTrue();
+        expect(refs.every(ref => ref.endsWith('2'))).toBe(true);
         expect(refs).toContain('A2');
     });
 
@@ -796,7 +797,7 @@ describe('SheetEditorDialogComponent', () => {
 
         const refs = highlighted(fixture);
         expect(refs.length).toBe(renderedRows(fixture) * 2);
-        expect(refs.every(ref => /^[AB]\d+$/.test(ref))).toBeTrue();
+        expect(refs.every(ref => /^[AB]\d+$/.test(ref))).toBe(true);
     });
 
     it('selects the whole grid from the corner', () => {
@@ -826,7 +827,7 @@ describe('SheetEditorDialogComponent', () => {
         // the stylesheet's default, not zero.
         const head = header(fixture, 'Select column A');
         const startPx = head.getBoundingClientRect().width;
-        expect(startPx).toBeGreaterThan(0, 'the header must have real geometry to drag from');
+        expect(startPx, 'the header must have real geometry to drag from').toBeGreaterThan(0);
 
         mousedown(head.querySelector('.sheet-editor__grip')!, { clientX: 0 });
         document.dispatchEvent(new MouseEvent('mousemove', { clientX: 70 }));
@@ -922,8 +923,8 @@ describe('SheetEditorDialogComponent', () => {
         shiftClick(cellInput(fixture, 'D3')!);
         fixture.detectChanges();
 
-        expect(mergeButton(fixture).title)
-            .withContext('the range must start where the author last clicked')
+        expect(mergeButton(fixture).title, 'the range must start where the author last clicked')
+            
             .toContain('B3:D3');
     });
 
@@ -960,8 +961,8 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         const box: HTMLInputElement = fixture.nativeElement.querySelector('input[type="checkbox"][aria-label="A2"]');
-        expect(box).not.toBeNull('the cell must draw a tick box');
-        expect(box.checked).toBeFalse();
+        expect(box, 'the cell must draw a tick box').not.toBeNull();
+        expect(box.checked).toBe(false);
         // The control REPLACES the text input rather than sitting beside it --
         // asserted on the type, because both carry the cell's aria-label and
         // `cellInput` finds either.
@@ -1001,9 +1002,9 @@ describe('SheetEditorDialogComponent', () => {
 
         const handle: HTMLButtonElement = fixture.nativeElement.querySelector('button[aria-label="Options for A2"]');
         expect(handle).not.toBeNull();
-        expect(cellInput(fixture, 'A2')).not.toBeNull('a dropdown cell can still be typed into');
-        expect(fixture.nativeElement.querySelector('button[aria-label="Options for A4"]'))
-            .toBeNull('outside the range, no control');
+        expect(cellInput(fixture, 'A2'), 'a dropdown cell can still be typed into').not.toBeNull();
+        expect(fixture.nativeElement.querySelector('button[aria-label="Options for A4"]'), 'outside the range, no control')
+            .toBeNull();
 
         handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
         fixture.detectChanges();
@@ -1039,7 +1040,7 @@ describe('SheetEditorDialogComponent', () => {
 
         cellInput(fixture, 'B5')!.dispatchEvent(new Event('focus'));
         fixture.detectChanges();
-        expect(values()).not.toContain('remove', 'no rule here, nothing to remove');
+        expect(values(), 'no rule here, nothing to remove').not.toContain('remove');
 
         const box: HTMLInputElement = fixture.nativeElement.querySelector('input[type="checkbox"][aria-label="A2"]');
         box.dispatchEvent(new Event('focus'));
@@ -1050,9 +1051,9 @@ describe('SheetEditorDialogComponent', () => {
         await fixture.whenStable();
         fixture.detectChanges();
 
-        expect(fixture.nativeElement.querySelector('input[type="checkbox"][aria-label="A2"]'))
-            .toBeNull('the control is gone');
-        expect(cellInput(fixture, 'A2')!.type).toBe('text', 'and the cell is an ordinary one again');
+        expect(fixture.nativeElement.querySelector('input[type="checkbox"][aria-label="A2"]'), 'the control is gone')
+            .toBeNull();
+        expect(cellInput(fixture, 'A2')!.type, 'and the cell is an ordinary one again').toBe('text');
     });
 
     // ---- Point mode --------------------------------------------------------
@@ -1135,9 +1136,9 @@ describe('SheetEditorDialogComponent', () => {
         const event = pointClick(cellInput(fixture, 'B2')!);
         fixture.detectChanges();
 
-        expect(event.defaultPrevented)
-            .withContext('the click must not move focus out of the formula')
-            .toBeTrue();
+        expect(event.defaultPrevented, 'the click must not move focus out of the formula')
+            
+            .toBe(true);
         expect(editing.value).toBe('=B2');
         // The outlines must SURVIVE the click. They did not: the pointed-at
         // cell's own click handler claimed the editing state, so the formula
@@ -1191,8 +1192,8 @@ describe('SheetEditorDialogComponent', () => {
         const event = pointClick(cellInput(fixture, 'B2')!);
         fixture.detectChanges();
 
-        expect(event.defaultPrevented).withContext('navigation must still work').toBeFalse();
-        expect(editing.value).toBe('=SUM(A1:A3)', 'the formula is untouched');
+        expect(event.defaultPrevented, 'navigation must still work').toBe(false);
+        expect(editing.value, 'the formula is untouched').toBe('=SUM(A1:A3)');
     });
 
     /** And a cell that is not a formula at all never enters point mode. */
@@ -1204,7 +1205,7 @@ describe('SheetEditorDialogComponent', () => {
         typeFormula(fixture, 'D1', 'Total');
         const event = pointClick(cellInput(fixture, 'B2')!);
 
-        expect(event.defaultPrevented).toBeFalse();
+        expect(event.defaultPrevented).toBe(false);
     });
 
     // ---- Context menu ------------------------------------------------------
@@ -1242,10 +1243,10 @@ describe('SheetEditorDialogComponent', () => {
         menuItem(fixture, 'Insert row above').click();
         fixture.detectChanges();
 
-        expect(cellInput(fixture, 'A1')!.value).toBe('Item', 'above the line, untouched');
-        expect(cellInput(fixture, 'A2')!.value).toBe('', 'the new row is blank');
-        expect(cellInput(fixture, 'A3')!.value).toBe('Widget', 'pushed down');
-        expect(document.querySelector('.sheet-editor__context')).toBeNull('the menu closes');
+        expect(cellInput(fixture, 'A1')!.value, 'above the line, untouched').toBe('Item');
+        expect(cellInput(fixture, 'A2')!.value, 'the new row is blank').toBe('');
+        expect(cellInput(fixture, 'A3')!.value, 'pushed down').toBe('Widget');
+        expect(document.querySelector('.sheet-editor__context'), 'the menu closes').toBeNull();
     });
 
     it('deletes the row under the cursor and pulls the rest up', () => {
@@ -1257,7 +1258,7 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         rightClick(fixture, 'A2');
-        expect(menuItem(fixture, 'Delete row 2')).not.toBeNull('the label names what it will delete');
+        expect(menuItem(fixture, 'Delete row 2'), 'the label names what it will delete').not.toBeNull();
         menuItem(fixture, 'Delete row 2').click();
         fixture.detectChanges();
 
@@ -1281,7 +1282,7 @@ describe('SheetEditorDialogComponent', () => {
         menuItem(fixture, 'Delete column A').click();
         fixture.detectChanges();
 
-        expect(cellInput(fixture, 'A1')!.value).toBe('Item', 'back where it started');
+        expect(cellInput(fixture, 'A1')!.value, 'back where it started').toBe('Item');
     });
 
     /**
@@ -1309,7 +1310,7 @@ describe('SheetEditorDialogComponent', () => {
         const save = httpMock.expectOne(CONTENT_URL);
         const written: { sheets: Record<string, { cells: Record<string, { formula?: string }> }> } =
             JSON.parse(save.request.body.content);
-        expect(written.sheets['S'].cells['B5'].formula).toBe('SUM(B2:B4)', 'the total still covers every line');
+        expect(written.sheets['S'].cells['B5'].formula, 'the total still covers every line').toBe('SUM(B2:B4)');
         save.flush({ contentHash: 'x' });
     });
 
@@ -1326,10 +1327,10 @@ describe('SheetEditorDialogComponent', () => {
         rightClick(fixture, 'A2');
 
         const menu = document.querySelector('.sheet-editor__context');
-        expect(menu).not.toBeNull('the menu opens');
-        expect(menu!.closest('.cdk-overlay-container')).not.toBeNull('in the overlay layer');
-        expect(fixture.nativeElement.querySelector('.sheet-editor__context'))
-            .toBeNull('not inside the grid that would clip it');
+        expect(menu, 'the menu opens').not.toBeNull();
+        expect(menu!.closest('.cdk-overlay-container'), 'in the overlay layer').not.toBeNull();
+        expect(fixture.nativeElement.querySelector('.sheet-editor__context'), 'not inside the grid that would clip it')
+            .toBeNull();
     });
 
     /** Contents only -- the table around the cells was not what was selected. */
@@ -1346,7 +1347,7 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         expect(cellInput(fixture, 'A2')!.value).toBe('');
-        expect(cellInput(fixture, 'A1')!.closest('td')!.getAttribute('colspan')).toBe('2', 'the merge survives');
+        expect(cellInput(fixture, 'A1')!.closest('td')!.getAttribute('colspan'), 'the merge survives').toBe('2');
     });
 
     // ---- Full screen -------------------------------------------------------
@@ -1402,9 +1403,9 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         expect(shell(fixture).classList).toContain('sheet-editor--full');
-        expect(event.defaultPrevented)
-            .withContext('the browser must not also go full screen')
-            .toBeTrue();
+        expect(event.defaultPrevented, 'the browser must not also go full screen')
+            
+            .toBe(true);
     });
 
     /**
@@ -1433,8 +1434,8 @@ describe('SheetEditorDialogComponent', () => {
         await new Promise(resolve => requestAnimationFrame(() => resolve(null)));
         fixture.detectChanges();
 
-        expect(rowsIn())
-            .withContext('the row window must grow with the viewport, not wait for a scroll')
+        expect(rowsIn(), 'the row window must grow with the viewport, not wait for a scroll')
+            
             .toBeGreaterThan(before);
     });
 
@@ -1491,7 +1492,7 @@ describe('SheetEditorDialogComponent', () => {
         respondWith(TABLE);
         fixture.detectChanges();
 
-        expect(filterHandle(fixture, 'A')).toBeNull('no filter, no handles');
+        expect(filterHandle(fixture, 'A'), 'no filter, no handles').toBeNull();
 
         cellInput(fixture, 'A1')!.dispatchEvent(new Event('focus'));
         fixture.detectChanges();
@@ -1536,15 +1537,15 @@ describe('SheetEditorDialogComponent', () => {
         filterOption(fixture, 'Widget').click();
         fixture.detectChanges();
 
-        expect(cellInput(fixture, 'A2')).toBeNull('the Widget row is filtered out');
-        expect(cellInput(fixture, 'A3')).not.toBeNull('the Gadget row stays');
-        expect(cellInput(fixture, 'A1')).not.toBeNull('the header is never filtered');
+        expect(cellInput(fixture, 'A2'), 'the Widget row is filtered out').toBeNull();
+        expect(cellInput(fixture, 'A3'), 'the Gadget row stays').not.toBeNull();
+        expect(cellInput(fixture, 'A1'), 'the header is never filtered').not.toBeNull();
 
         // Nothing about the DOCUMENT changed, so there is nothing to save --
         // which is the sharpest statement that the exclusion is view state.
-        expect(saveButton(fixture).disabled)
-            .withContext('hiding a value must not mark the document dirty')
-            .toBeTrue();
+        expect(saveButton(fixture).disabled, 'hiding a value must not mark the document dirty')
+            
+            .toBe(true);
 
         // A real edit to a still-visible row, so a save DOES happen and the
         // payload can be inspected for what the filter did or did not leave in.
@@ -1558,11 +1559,11 @@ describe('SheetEditorDialogComponent', () => {
         const save = httpMock.expectOne(CONTENT_URL);
         const written: { sheets: Record<string, { autoFilter?: string; cells: Record<string, unknown> }> } =
             JSON.parse(save.request.body.content);
-        expect(written.sheets['S'].autoFilter).toBe('A1:B3', 'the declaration is stored');
-        expect(written.sheets['S'].cells['A2'])
-            .toEqual({ value: 'Widget' }, 'a hidden row is still IN the document');
-        expect(Object.keys(written.sheets['S']).sort())
-            .toEqual(['autoFilter', 'cells'], 'no view state leaked into the .dsheet');
+        expect(written.sheets['S'].autoFilter, 'the declaration is stored').toBe('A1:B3');
+        expect(written.sheets['S'].cells['A2'], 'a hidden row is still IN the document')
+            .toEqual({ value: 'Widget' });
+        expect(Object.keys(written.sheets['S']).sort(), 'no view state leaked into the .dsheet')
+            .toEqual(['autoFilter', 'cells']);
         save.flush({ contentHash: 'x' });
     });
 
@@ -1583,12 +1584,12 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
         expect(cellInput(fixture, 'A2')).toBeNull();
 
-        expect(filterButton(fixture).textContent!.trim()).toBe('Remove filter', 'the button offers the way out');
+        expect(filterButton(fixture).textContent!.trim(), 'the button offers the way out').toBe('Remove filter');
         filterButton(fixture).click();
         fixture.detectChanges();
 
         expect(cellInput(fixture, 'A2')).not.toBeNull();
-        expect(filterHandle(fixture, 'A')).toBeNull('and the handles go with it');
+        expect(filterHandle(fixture, 'A'), 'and the handles go with it').toBeNull();
 
         saveButton(fixture).click();
 
@@ -1693,11 +1694,11 @@ describe('SheetEditorDialogComponent', () => {
         borderGesture(fixture, 'All borders').click();
         fixture.detectChanges();
 
-        expect(cellBox(fixture, 'B1').style.borderBottomStyle)
-            .withContext('the cell above shares B2 top')
+        expect(cellBox(fixture, 'B1').style.borderBottomStyle, 'the cell above shares B2 top')
+            
             .toBe('solid');
-        expect(cellBox(fixture, 'A2').style.borderRightStyle)
-            .withContext('the cell beside shares B2 left')
+        expect(cellBox(fixture, 'A2').style.borderRightStyle, 'the cell beside shares B2 left')
+            
             .toBe('solid');
         expect(cellBox(fixture, 'B2').style.borderTopStyle).toBe('solid');
         expect(cellBox(fixture, 'B2').style.borderLeftStyle).toBe('solid');
@@ -1725,21 +1726,21 @@ describe('SheetEditorDialogComponent', () => {
         await settled();
         const hidden = (): HTMLElement[] => Array.from(bar.querySelectorAll<HTMLElement>('[data-overflow]'));
         const shown = (e: HTMLElement): boolean => e.getClientRects().length > 0;
-        expect(hidden().length).withContext('controls wait behind "..."').toBeGreaterThan(0);
-        expect(hidden().some(shown)).withContext('closed: none of them shown').toBeFalse();
+        expect(hidden().length, 'controls wait behind "..."').toBeGreaterThan(0);
+        expect(hidden().some(shown), 'closed: none of them shown').toBe(false);
         const oneRow = bar.getBoundingClientRect().height;
 
         root.querySelector<HTMLButtonElement>('[data-more]')!.click();
         await settled();
         await settled();
-        expect(bar.classList).withContext('still open after it measured itself again').toContain('sheet-editor__toolbar--open');
+        expect(bar.classList, 'still open after it measured itself again').toContain('sheet-editor__toolbar--open');
         expect(hidden().length).toBeGreaterThan(0);
-        expect(hidden().every(shown)).withContext('open: all of them shown').toBeTrue();
-        expect(bar.getBoundingClientRect().height).withContext('on the rows below').toBeGreaterThan(oneRow);
+        expect(hidden().every(shown), 'open: all of them shown').toBe(true);
+        expect(bar.getBoundingClientRect().height, 'on the rows below').toBeGreaterThan(oneRow);
 
         root.querySelector<HTMLButtonElement>('[data-more]')!.click();
         await settled();
-        expect(hidden().some(shown)).withContext('closed again').toBeFalse();
+        expect(hidden().some(shown), 'closed again').toBe(false);
     });
 
     it('opens on its first cell, ready for the keyboard', async () => {
@@ -1749,8 +1750,8 @@ describe('SheetEditorDialogComponent', () => {
         await new Promise((r) => requestAnimationFrame(() => r(undefined)));
         fixture.detectChanges();
 
-        expect(document.activeElement).withContext('focus on A1, not on the sheet select').toBe(cellInput(fixture, 'A1'));
-        expect(getComputedStyle(cellInput(fixture, 'A1')!).caretColor).withContext('selected, not editing: no caret').toBe('rgba(0, 0, 0, 0)');
+        expect(document.activeElement, 'focus on A1, not on the sheet select').toBe(cellInput(fixture, 'A1'));
+        expect(getComputedStyle(cellInput(fixture, 'A1')!).caretColor, 'selected, not editing: no caret').toBe('rgba(0, 0, 0, 0)');
     });
 
     it('a selected cell enters the edit on Enter, as on F2, without moving; typing starts one too', async () => {
@@ -1761,13 +1762,13 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
         const a1 = cellInput(fixture, 'A1')!;
         const root = fixture.nativeElement as HTMLElement;
-        expect(root.querySelector('.sheet-editor--editing')).withContext('opened selected').toBeNull();
+        expect(root.querySelector('.sheet-editor--editing'), 'opened selected').toBeNull();
 
         a1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         fixture.detectChanges();
-        expect(activeRef(fixture)).withContext('Enter on a selected cell stays on it').toBe('A1');
-        expect(root.querySelector('.sheet-editor--editing')).withContext('and edits it').not.toBeNull();
-        expect(getComputedStyle(a1).caretColor).withContext('editing: the caret shows').not.toBe('rgba(0, 0, 0, 0)');
+        expect(activeRef(fixture), 'Enter on a selected cell stays on it').toBe('A1');
+        expect(root.querySelector('.sheet-editor--editing'), 'and edits it').not.toBeNull();
+        expect(getComputedStyle(a1).caretColor, 'editing: the caret shows').not.toBe('rgba(0, 0, 0, 0)');
 
         // Moving on leaves a selected cell again; typing into it starts an edit.
         a1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -1775,11 +1776,11 @@ describe('SheetEditorDialogComponent', () => {
         const a2 = cellInput(fixture, 'A2')!;
         a2.focus();
         fixture.detectChanges();
-        expect(root.querySelector('.sheet-editor--editing')).withContext('arrived at A2: selected').toBeNull();
+        expect(root.querySelector('.sheet-editor--editing'), 'arrived at A2: selected').toBeNull();
         a2.value = '7';
         a2.dispatchEvent(new Event('input'));
         fixture.detectChanges();
-        expect(root.querySelector('.sheet-editor--editing')).withContext('typed: editing').not.toBeNull();
+        expect(root.querySelector('.sheet-editor--editing'), 'typed: editing').not.toBeNull();
     });
 
     it('"..." is one toggle with a pressed state, kept for the next time the editor opens', async () => {
@@ -1797,14 +1798,14 @@ describe('SheetEditorDialogComponent', () => {
         toggle().click();
         fixture.detectChanges();
         expect(toggle().getAttribute('aria-pressed')).toBe('true');
-        expect(toggle().classList).withContext('pressed looks pressed').toContain('cms-btn-active');
-        expect(toggle().querySelector('.bi')!.className).withContext('the same button, not a different icon').toBe(icon);
+        expect(toggle().classList, 'pressed looks pressed').toContain('cms-btn-active');
+        expect(toggle().querySelector('.bi')!.className, 'the same button, not a different icon').toBe(icon);
         expect(prefs.writes).toEqual([[SHEET_EDITOR_STATE, { toolsOpen: true }]]);
 
         // The next editor opens the way this one was left.
         const next = makeFixture();
         httpMock.match(() => true).forEach((r) => r.flush({ content: JSON.stringify(SHEET), contentHash: 'v1' }));
-        expect(next.componentInstance.toolsOpen()).toBeTrue();
+        expect(next.componentInstance.toolsOpen()).toBe(true);
     });
 
     it('the title tip is where the file is as a person reads it, never a home folder id', () => {
@@ -1822,7 +1823,7 @@ describe('SheetEditorDialogComponent', () => {
 
         openBorders(fixture, 'B2');
 
-        expect(document.activeElement).not.toBe(cellInput(fixture, 'B2'), 'the button took the focus');
+        expect(document.activeElement, 'the button took the focus').not.toBe(cellInput(fixture, 'B2'));
         expect(cellBox(fixture, 'B2').classList).toContain('sheet-editor__cell--active');
     });
 
@@ -1926,8 +1927,8 @@ describe('SheetEditorDialogComponent', () => {
         search.dispatchEvent(new Event('input'));
         fixture.detectChanges();
 
-        expect(functionEntry(fixture, 'SUMIF')).withContext('summary says "meet a condition"').not.toBeNull();
-        expect(functionEntry(fixture, 'VLOOKUP')).withContext('nothing to do with conditions').toBeNull();
+        expect(functionEntry(fixture, 'SUMIF'), 'summary says "meet a condition"').not.toBeNull();
+        expect(functionEntry(fixture, 'VLOOKUP'), 'nothing to do with conditions').toBeNull();
     });
 
     it('says so when nothing matches, rather than showing an empty list', () => {
@@ -1956,7 +1957,7 @@ describe('SheetEditorDialogComponent', () => {
         const input = cellInput(fixture, 'C3')!;
         expect(input.value).toBe('=SUM(');
         expect(input.selectionStart).toBe('=SUM('.length);
-        expect(document.activeElement).withContext('the caret is where the argument goes').toBe(input);
+        expect(document.activeElement, 'the caret is where the argument goes').toBe(input);
     });
 
     /**
@@ -1994,7 +1995,7 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         openFunctions(fixture, 'B2');
-        expect(cellInput(fixture, 'B2')!.value).toBe('x', 'the cell holds a literal');
+        expect(cellInput(fixture, 'B2')!.value, 'the cell holds a literal').toBe('x');
         functionEntry(fixture, 'SUM')!.click();
         fixture.detectChanges();
 
@@ -2013,9 +2014,9 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         expect(fixture.nativeElement.querySelector('.sheet-editor__function-menu')).toBeNull();
-        expect(escape.defaultPrevented)
-            .withContext('or the CDK dialog takes it and the whole editor closes')
-            .toBeTrue();
+        expect(escape.defaultPrevented, 'or the CDK dialog takes it and the whole editor closes')
+            
+            .toBe(true);
     });
 
     // ---- Number formats ----------------------------------------------------
@@ -2073,11 +2074,11 @@ describe('SheetEditorDialogComponent', () => {
 
         cellInput(fixture, 'A1')!.focus();
         fixture.detectChanges();
-        expect(cellInput(fixture, 'A1')!.value).withContext('a date edits as a date').toBe('21/08/2026');
+        expect(cellInput(fixture, 'A1')!.value, 'a date edits as a date').toBe('21/08/2026');
 
         cellInput(fixture, 'B1')!.focus();
         fixture.detectChanges();
-        expect(cellInput(fixture, 'B1')!.value).withContext('a number edits as it is stored').toBe('1234.5');
+        expect(cellInput(fixture, 'B1')!.value, 'a number edits as it is stored').toBe('1234.5');
     });
 
     /** The other half of the round trip: what is typed goes back as a serial. */
@@ -2198,17 +2199,17 @@ describe('SheetEditorDialogComponent', () => {
         press(b2, 'Enter');
         fixture.detectChanges();
 
-        expect(activeRef(fixture)).withContext('Enter goes down').toBe('B3');
+        expect(activeRef(fixture), 'Enter goes down').toBe('B3');
 
         const b3 = cellInput(fixture, 'B3')!;
         b3.focus();
         press(b3, 'Tab');
         fixture.detectChanges();
-        expect(activeRef(fixture)).withContext('Tab goes right').toBe('C3');
+        expect(activeRef(fixture), 'Tab goes right').toBe('C3');
 
         press(cellInput(fixture, 'C3')!, 'Enter', { shiftKey: true });
         fixture.detectChanges();
-        expect(activeRef(fixture)).withContext('Shift+Enter goes back up').toBe('C2');
+        expect(activeRef(fixture), 'Shift+Enter goes back up').toBe('C2');
     });
 
     it('stays put at the edges rather than walking off the grid', () => {
@@ -2242,8 +2243,8 @@ describe('SheetEditorDialogComponent', () => {
         const event = press(b2, 'Escape');
         fixture.detectChanges();
 
-        expect(b2.value).toBe('x', 'reverted to what the cell holds');
-        expect(event.defaultPrevented).withContext('and never reaches the dialog').toBeTrue();
+        expect(b2.value, 'reverted to what the cell holds').toBe('x');
+        expect(event.defaultPrevented, 'and never reaches the dialog').toBe(true);
     });
 
     it('lets Escape through when there is nothing to revert', () => {
@@ -2255,9 +2256,9 @@ describe('SheetEditorDialogComponent', () => {
         b2.focus();
         fixture.detectChanges();
 
-        expect(press(b2, 'Escape').defaultPrevented)
-            .withContext('closing the editor is what Escape means when idle')
-            .toBeFalse();
+        expect(press(b2, 'Escape').defaultPrevented, 'closing the editor is what Escape means when idle')
+            
+            .toBe(false);
     });
 
     /**
@@ -2303,8 +2304,8 @@ describe('SheetEditorDialogComponent', () => {
         dragOver(fixture, 'B2', 'C4');
 
         expect(activeRef(fixture)).toBe('C4');
-        expect(inSelection(fixture, 'B3')).withContext('B2:C4 covers it').toBeTrue();
-        expect(inSelection(fixture, 'D5')).withContext('outside the range').toBeFalse();
+        expect(inSelection(fixture, 'B3'), 'B2:C4 covers it').toBe(true);
+        expect(inSelection(fixture, 'D5'), 'outside the range').toBe(false);
     });
 
     /**
@@ -2359,7 +2360,7 @@ describe('SheetEditorDialogComponent', () => {
         cellInput(fixture, 'D5')!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 1 }));
         fixture.detectChanges();
 
-        expect(activeRef(fixture)).withContext('the released drag no longer follows').toBe('C4');
+        expect(activeRef(fixture), 'the released drag no longer follows').toBe('C4');
     });
 
     // ---- Moving about, and clearing --------------------------------------
@@ -2410,7 +2411,7 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         expect(activeRef(fixture)).toBe('B3');
-        expect(inSelection(fixture, 'B2')).withContext('the anchor stayed').toBeTrue();
+        expect(inSelection(fixture, 'B2'), 'the anchor stayed').toBe(true);
     });
 
     /**
@@ -2427,13 +2428,13 @@ describe('SheetEditorDialogComponent', () => {
         cellInput(fixture, 'B2')!.focus();
         shiftClick(cellInput(fixture, 'B4')!);
         fixture.detectChanges();
-        expect(inSelection(fixture, 'B3')).withContext('a range is selected').toBeTrue();
+        expect(inSelection(fixture, 'B3'), 'a range is selected').toBe(true);
 
         press(cellInput(fixture, 'B4')!, 'ArrowDown');
         fixture.detectChanges();
 
         expect(activeRef(fixture)).toBe('B5');
-        expect(inSelection(fixture, 'B3')).withContext('and the range is gone').toBeFalse();
+        expect(inSelection(fixture, 'B3'), 'and the range is gone').toBe(false);
     });
 
     /** Once there is something to edit, the arrows move the CARET. */
@@ -2451,8 +2452,8 @@ describe('SheetEditorDialogComponent', () => {
         const event = press(b2, 'ArrowLeft');
         fixture.detectChanges();
 
-        expect(activeRef(fixture)).withContext('still on the cell being typed into').toBe('B2');
-        expect(event.defaultPrevented).withContext('and the caret move was not stolen').toBeFalse();
+        expect(activeRef(fixture), 'still on the cell being typed into').toBe('B2');
+        expect(event.defaultPrevented, 'and the caret move was not stolen').toBe(false);
     });
 
     /** F2 is how an author says so without typing anything. */
@@ -2503,7 +2504,7 @@ describe('SheetEditorDialogComponent', () => {
         grid(fixture).dispatchEvent(event);
 
         expect(event.clipboardData!.getData('text/plain')).toBe('Item\tQty\nBolt\t4');
-        expect(event.defaultPrevented).toBeTrue();
+        expect(event.defaultPrevented).toBe(true);
     });
 
     /**
@@ -2523,7 +2524,7 @@ describe('SheetEditorDialogComponent', () => {
         const event = clipboardEvent('copy');
         grid(fixture).dispatchEvent(event);
 
-        expect(event.defaultPrevented).toBeFalse();
+        expect(event.defaultPrevented).toBe(false);
     });
 
     it('pastes a block and selects what arrived', () => {
@@ -2539,7 +2540,7 @@ describe('SheetEditorDialogComponent', () => {
 
         expect(cellInput(fixture, 'C3')!.value).toBe('a');
         expect(cellInput(fixture, 'D4')!.value).toBe('d');
-        expect(activeRef(fixture)).withContext('the far corner of what landed').toBe('D4');
+        expect(activeRef(fixture), 'the far corner of what landed').toBe('D4');
     });
 
     /**
@@ -2587,7 +2588,7 @@ describe('SheetEditorDialogComponent', () => {
         grid(fixture).dispatchEvent(event);
         fixture.detectChanges();
 
-        expect(event.defaultPrevented).toBeFalse();
+        expect(event.defaultPrevented).toBe(false);
     });
 
     // ---- Freezing panes ----------------------------------------------------
@@ -2632,7 +2633,7 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         const frozen = cellInput(fixture, 'A1');
-        expect(frozen).withContext('row 1 is still drawn').not.toBeNull();
+        expect(frozen, 'row 1 is still drawn').not.toBeNull();
         expect(frozen!.closest('td')!.classList).toContain('sheet-editor__cell--frozen-row');
     });
 
@@ -2641,8 +2642,8 @@ describe('SheetEditorDialogComponent', () => {
         respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'Header' } }, freeze: 'A2' } } });
         fixture.detectChanges();
 
-        expect(fixture.nativeElement.querySelectorAll('input[aria-label="A1"]').length)
-            .withContext('the window must not repeat what is frozen')
+        expect(fixture.nativeElement.querySelectorAll('input[aria-label="A1"]').length, 'the window must not repeat what is frozen')
+            
             .toBe(1);
     });
 
@@ -2702,10 +2703,10 @@ describe('SheetEditorDialogComponent', () => {
         respondWith(SHEET);
         fixture.detectChanges();
 
-        expect(historyButton(fixture, 'Undo').disabled).withContext('nothing to undo yet').toBeTrue();
+        expect(historyButton(fixture, 'Undo').disabled, 'nothing to undo yet').toBe(true);
 
         type(fixture, 'B2', 'changed');
-        expect(historyButton(fixture, 'Undo').disabled).toBeFalse();
+        expect(historyButton(fixture, 'Undo').disabled).toBe(false);
 
         historyButton(fixture, 'Undo').click();
         fixture.detectChanges();
@@ -2731,7 +2732,7 @@ describe('SheetEditorDialogComponent', () => {
         historyButton(fixture, 'Undo').click();
         fixture.detectChanges();
         expect([cellInput(fixture, 'B2')!.value, cellInput(fixture, 'B3')!.value]).toEqual(['x', '']);
-        expect(historyButton(fixture, 'Undo').disabled).withContext('back at the loaded document').toBeTrue();
+        expect(historyButton(fixture, 'Undo').disabled, 'back at the loaded document').toBe(true);
     });
 
     /** Clearing a range is one change, not one per cell. */
@@ -2770,11 +2771,11 @@ describe('SheetEditorDialogComponent', () => {
         type(fixture, 'B2', 'one');
         historyButton(fixture, 'Undo').click();
         fixture.detectChanges();
-        expect(historyButton(fixture, 'Redo').disabled).toBeFalse();
+        expect(historyButton(fixture, 'Redo').disabled).toBe(false);
 
         type(fixture, 'B3', 'elsewhere');
 
-        expect(historyButton(fixture, 'Redo').disabled).toBeTrue();
+        expect(historyButton(fixture, 'Redo').disabled).toBe(true);
     });
 
     it('undoes on Ctrl+Z while a cell is only selected', () => {
@@ -2811,8 +2812,8 @@ describe('SheetEditorDialogComponent', () => {
         const event = press(input, 'z', { ctrlKey: true });
         fixture.detectChanges();
 
-        expect(event.defaultPrevented).toBeFalse();
-        expect(cellInput(fixture, 'B3')!.value).withContext('the document was not touched').toBe('committed');
+        expect(event.defaultPrevented).toBe(false);
+        expect(cellInput(fixture, 'B3')!.value, 'the document was not touched').toBe('committed');
     });
 
     /**
@@ -2910,7 +2911,7 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         expect(findPanel(fixture)).not.toBeNull();
-        expect(event.defaultPrevented).toBeTrue();
+        expect(event.defaultPrevented).toBe(true);
     });
 
     /**
@@ -2947,7 +2948,7 @@ describe('SheetEditorDialogComponent', () => {
 
         findAction(fixture, 'Next').click();
         fixture.detectChanges();
-        expect(activeRef(fixture)).withContext('wraps rather than stopping').toBe('B1');
+        expect(activeRef(fixture), 'wraps rather than stopping').toBe('B1');
     });
 
     it('replaces the one it is on and moves along', () => {
@@ -2981,8 +2982,8 @@ describe('SheetEditorDialogComponent', () => {
         findAction(fixture, 'Replace all').click();
         fixture.detectChanges();
 
-        expect(cellInput(fixture, 'A1')!.value)
-            .withContext('matched case-insensitively, rewritten with what was typed')
+        expect(cellInput(fixture, 'A1')!.value, 'matched case-insensitively, rewritten with what was typed')
+            
             .toBe('invoice number');
         expect(cellInput(fixture, 'A2')!.value).toBe('invoice total');
         expect(cellInput(fixture, 'B1')!.value).toBe('{var:invoice.number}');
@@ -3015,8 +3016,8 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         search(fixture, 'Order');
-        expect(fixture.nativeElement.querySelector('.sheet-editor__find-count').textContent.trim())
-            .withContext('A1, B1, A2 and B2 all hold it in some case')
+        expect(fixture.nativeElement.querySelector('.sheet-editor__find-count').textContent.trim(), 'A1, B1, A2 and B2 all hold it in some case')
+            
             .toBe('4 cells');
 
         const box = findInput(fixture, 'Match case');
@@ -3043,7 +3044,7 @@ describe('SheetEditorDialogComponent', () => {
 
         expect(findPanel(fixture)).toBeNull();
         expect(cellInput(fixture, 'A2')!.closest('td')!.classList).not.toContain('sheet-editor__cell--match');
-        expect(escape.defaultPrevented).withContext('or the dialog closes').toBeTrue();
+        expect(escape.defaultPrevented, 'or the dialog closes').toBe(true);
     });
 
     // ---- Conditional formatting ---------------------------------------------
@@ -3113,7 +3114,7 @@ describe('SheetEditorDialogComponent', () => {
         addRule(fixture, 'greaterThan', '90', '#ffcccc');
 
         expect(cellInput(fixture, 'B2')!.closest('td')!.style.background).toContain('rgb(255, 204, 204)');
-        expect(cellInput(fixture, 'B3')!.closest('td')!.style.background).withContext('20 is not over 90').toBe('');
+        expect(cellInput(fixture, 'B3')!.closest('td')!.style.background, '20 is not over 90').toBe('');
     });
 
     /**
@@ -3354,8 +3355,8 @@ describe('SheetEditorDialogComponent', () => {
             button.click();
             fixture.detectChanges();
         }
-        expect(zoomReadout(fixture))
-            .withContext(`the zoom never reached ${percent}%`)
+        expect(zoomReadout(fixture), `the zoom never reached ${percent}%`)
+            
             .toBe(`${percent}%`);
     }
 
@@ -3376,14 +3377,14 @@ describe('SheetEditorDialogComponent', () => {
         //  THE bug. An uncancelled wheel stays the browser's, and the browser
         // zooms the whole admin -- shell, toolbar, dialog frame -- around a grid
         // that is still exactly the size it was.
-        expect(event.defaultPrevented)
-            .withContext('ctrl+wheel must be cancelled, or the browser zooms the admin instead')
-            .toBeTrue();
+        expect(event.defaultPrevented, 'ctrl+wheel must be cancelled, or the browser zooms the admin instead')
+            
+            .toBe(true);
         expect(zoomReadout(fixture)).toBe('110%');
         // Asked of the PAINT, not of the component: a signal that never reaches
         // a stylesheet is a number that changes while the grid does not.
-        expect(Number(getComputedStyle(gridTable(fixture)).zoom))
-            .withContext('the grid itself must carry the zoom')
+        expect(Number(getComputedStyle(gridTable(fixture)).zoom), 'the grid itself must carry the zoom')
+            
             .toBeCloseTo(1.1, 2);
     });
 
@@ -3396,9 +3397,9 @@ describe('SheetEditorDialogComponent', () => {
         grid(fixture).dispatchEvent(event);
         fixture.detectChanges();
 
-        expect(event.defaultPrevented)
-            .withContext('cancelling a plain wheel would fix zoom by breaking scrolling')
-            .toBeFalse();
+        expect(event.defaultPrevented, 'cancelling a plain wheel would fix zoom by breaking scrolling')
+            
+            .toBe(false);
         expect(zoomReadout(fixture)).toBe('100%');
     });
 
@@ -3414,7 +3415,7 @@ describe('SheetEditorDialogComponent', () => {
 
         // Over a surface with nothing to zoom, the gesture is still the
         // browser's -- taking it there would be taking it for nothing.
-        expect(event.defaultPrevented).toBeFalse();
+        expect(event.defaultPrevented).toBe(false);
         expect(zoomReadout(fixture)).toBe('100%');
     });
 
@@ -3424,8 +3425,8 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
 
         scrollGrid(fixture, 2600);
-        expect(cellInput(fixture, 'A101'))
-            .withContext('2600px of 26px rows is row 101')
+        expect(cellInput(fixture, 'A101'), '2600px of 26px rows is row 101')
+            
             .not.toBeNull();
         expect(cellInput(fixture, 'A51')).toBeNull();
 
@@ -3435,8 +3436,8 @@ describe('SheetEditorDialogComponent', () => {
         //  The same scrollbar travel covers HALF the sheet at 200%. Reading
         // the raw pixels instead would build the window for row 101 while row 51
         // is what the grid is showing -- blanks above, missing cells below.
-        expect(cellInput(fixture, 'A51'))
-            .withContext('2600 screen px at 200% is 1300 grid px, which is row 51')
+        expect(cellInput(fixture, 'A51'), '2600 screen px at 200% is 1300 grid px, which is row 51')
+            
             .not.toBeNull();
         expect(cellInput(fixture, 'A101')).toBeNull();
     });
@@ -3452,8 +3453,8 @@ describe('SheetEditorDialogComponent', () => {
         // still be there afterwards, so the scrollbar must move with the scale.
         ctrlWheel(fixture, -100, { x: 0, y: 0 });
 
-        expect(Math.abs(grid(fixture).scrollTop - 1100))
-            .withContext(`scrollTop was ${grid(fixture).scrollTop}, expected about 1100`)
+        expect(Math.abs(grid(fixture).scrollTop - 1100), `scrollTop was ${grid(fixture).scrollTop}, expected about 1100`)
+            
             .toBeLessThan(2);
     });
 
@@ -3464,11 +3465,11 @@ describe('SheetEditorDialogComponent', () => {
 
         for (let i = 0; i < 30; i++) ctrlWheel(fixture, -100);
         expect(zoomReadout(fixture)).toBe('200%');
-        expect(zoomButton(fixture, 'Zoom in').disabled).toBeTrue();
+        expect(zoomButton(fixture, 'Zoom in').disabled).toBe(true);
 
         for (let i = 0; i < 40; i++) ctrlWheel(fixture, 100);
         expect(zoomReadout(fixture)).toBe('50%');
-        expect(zoomButton(fixture, 'Zoom out').disabled).toBeTrue();
+        expect(zoomButton(fixture, 'Zoom out').disabled).toBe(true);
     });
 
     it('goes back to 100% from the readout', () => {
@@ -3507,8 +3508,8 @@ describe('SheetEditorDialogComponent', () => {
         // SCREEN pixels at 200%, which is 50 grid pixels. 191, not 241 -- and
         // certainly not the 382 that measuring a zoomed header and adding raw
         // pointer travel would store.
-        expect(columnWidthToPx(written.sheets['S'].columnWidths?.['B'] ?? 0))
-            .withContext('a drag at 200% must not resize twice as fast as the pointer')
+        expect(columnWidthToPx(written.sheets['S'].columnWidths?.['B'] ?? 0), 'a drag at 200% must not resize twice as fast as the pointer')
+            
             .toBeCloseTo(191, -1);
     });
 });
@@ -3666,7 +3667,7 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
         // Alice is told, and her edits are still in her editor, unsaved.
         expect(notice(alice)).toContain('saved by someone else since you opened it');
         expect(a1(alice)).toBe('from Alice');
-        expect(alice.componentInstance['dirty']()).toBeTrue();
+        expect(alice.componentInstance['dirty']()).toBe(true);
         // One save each: the refused one was not retried.
         expect(saves).toBe(2);
     });
@@ -3754,7 +3755,7 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
         serve();
         sheet.detectChanges();
         stored.hash = 'v9';
-        const error = spyOn(TestBed.inject(ToastService), 'error');
+        const error = vi.spyOn(TestBed.inject(ToastService), 'error').mockImplementation(() => undefined);
 
         edit(sheet, 'mine');
         click(sheet, 'Save');
@@ -3765,7 +3766,7 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
         await Promise.resolve();
 
         httpMock.expectOne(BINARY).flush({ type: '/errors/files/already-exists', title: 'Already exists', status: 409, detail: 'A file named budget (copy).dsheet is already here.' }, { status: 409, statusText: 'Conflict' });
-        expect(error).toHaveBeenCalledOnceWith('A file named budget (copy).dsheet is already here.', 'budget (copy).dsheet');
+        expect(error).toHaveBeenCalledExactlyOnceWith('A file named budget (copy).dsheet is already here.', 'budget (copy).dsheet');
     });
 
     it('a read that names no version: nothing is saved over the file, the edits go to a copy', async () => {
