@@ -1,3 +1,5 @@
+import { vi } from 'vitest';
+import type { Mock } from 'vitest';
 import { offeredFamilies, resetOfferedFamilies } from './font-families';
 
 /**
@@ -9,7 +11,7 @@ import { offeredFamilies, resetOfferedFamilies } from './font-families';
  * failure that stuck would cost the tab its font list for the session.
  */
 describe('the sheet editor font families', () => {
-    let fetchSpy: jasmine.Spy;
+    let fetchSpy: Mock;
 
     const manifest = {
         version: 1,
@@ -28,17 +30,17 @@ describe('the sheet editor font families', () => {
 
     beforeEach(() => {
         resetOfferedFamilies();
-        fetchSpy = spyOn(window, 'fetch');
+        fetchSpy = vi.spyOn(window, 'fetch').mockImplementation((() => undefined) as never);
     });
 
     it('offers the names the manifest states, default family first', async () => {
-        fetchSpy.and.callFake(ok);
+        fetchSpy.mockImplementation(ok);
 
         expect(await offeredFamilies()).toEqual(['Calibri', 'Georgia']);
     });
 
     it('fetches once however many times the dialog is opened', async () => {
-        fetchSpy.and.callFake(ok);
+        fetchSpy.mockImplementation(ok);
 
         await offeredFamilies();
         await offeredFamilies();
@@ -51,8 +53,8 @@ describe('the sheet editor font families', () => {
         // An editor that will not open because a font list did not arrive is
         // the worse failure. The select stays at "Default", which is a
         // workbook that inherits.
-        fetchSpy.and.returnValue(Promise.resolve({ ok: false, status: 503 } as Response));
-        spyOn(console, 'error');
+        fetchSpy.mockReturnValue(Promise.resolve({ ok: false, status: 503 } as Response));
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
         expect(await offeredFamilies()).toEqual([]);
         expect(console.error).toHaveBeenCalled();
@@ -61,11 +63,11 @@ describe('the sheet editor font families', () => {
     it('tries again on the next open after a failure', async () => {
         //  The memo is CLEARED on failure. Caching the empty list would cost
         // the tab its font select for the rest of the session over one 503.
-        spyOn(console, 'error');
-        fetchSpy.and.returnValue(Promise.resolve({ ok: false, status: 503 } as Response));
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        fetchSpy.mockReturnValue(Promise.resolve({ ok: false, status: 503 } as Response));
         expect(await offeredFamilies()).toEqual([]);
 
-        fetchSpy.and.callFake(ok);
+        fetchSpy.mockImplementation(ok);
 
         expect(await offeredFamilies()).toEqual(['Calibri', 'Georgia']);
         expect(fetchSpy).toHaveBeenCalledTimes(2);

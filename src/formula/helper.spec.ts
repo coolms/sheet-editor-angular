@@ -231,9 +231,9 @@ describe('point mode: where a clicked cell would land', () => {
         // `=SUM(B|3` -- read as "just after the (", this inserted between the
         // B and the 3 and produced `=SUM(BD93`.
         expect(pointAt('=SUM(B|3')).toEqual({ from: 5, to: 7 });
-        expect(pointAt('=SUM(|B3')).withContext('at its start').toEqual({ from: 5, to: 7 });
+        expect(pointAt('=SUM(|B3'), 'at its start').toEqual({ from: 5, to: 7 });
         // The WHOLE range, not the half the caret is in: see the case below.
-        expect(pointAt('=SUM(A1:B|2)')).withContext('the far end of a range').toEqual({ from: 5, to: 10 });
+        expect(pointAt('=SUM(A1:B|2)'), 'the far end of a range').toEqual({ from: 5, to: 10 });
     });
 
     /**
@@ -243,15 +243,15 @@ describe('point mode: where a clicked cell would land', () => {
      */
     it('replaces a whole range, not the last reference in it', () => {
         expect(pointAt('=SUM(B3:B4|')).toEqual({ from: 5, to: 10 });
-        expect(pointAt('=SUM(B3|:B4)')).withContext('from inside it').toEqual({ from: 5, to: 10 });
+        expect(pointAt('=SUM(B3|:B4)'), 'from inside it').toEqual({ from: 5, to: 10 });
     });
 
     it('declines with the caret inside a function name', () => {
         // `=SU|M(B3:B5)` -- read as "just after the =", this inserted at 3 and
         // produced `=SUB4M(B3:B5)`.
         expect(pointAt('=SU|M(B3:B5)')).toBeNull();
-        expect(pointAt('=|SUM(B3:B5)')).withContext('before the name').toBeNull();
-        expect(pointAt('=SUM|(B3:B5)')).withContext('after the name').toBeNull();
+        expect(pointAt('=|SUM(B3:B5)'), 'before the name').toBeNull();
+        expect(pointAt('=SUM|(B3:B5)'), 'after the name').toBeNull();
     });
 
     it('declines with the caret inside a literal', () => {
@@ -265,8 +265,8 @@ describe('point mode: where a clicked cell would land', () => {
      * formula would EDIT it instead of leaving it alone.
      */
     it('declines where a reference would be a syntax error', () => {
-        expect(pointAt('=SUM(A1)|')).withContext('after a closing paren').toBeNull();
-        expect(pointAt('=12|')).withContext('after a number').toBeNull();
+        expect(pointAt('=SUM(A1)|'), 'after a closing paren').toBeNull();
+        expect(pointAt('=12|'), 'after a number').toBeNull();
         expect(pointAt('=SUM(A1)+1|')).toBeNull();
     });
 });
