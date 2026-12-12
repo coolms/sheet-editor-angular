@@ -14,6 +14,7 @@ import {
 } from './defined-names';
 import { editForm, formatCellValue } from './number-format';
 import { offeredFamilies } from './font-families';
+import { isEditedAsXlsx, xlsxContentUrl, xlsxLossLines, type XlsxRead } from './xlsx-content';
 import {
     findMatches, nextMatch, withReplacedAll, withReplacedIn, type FindOptions,
 } from './find-replace';
@@ -784,6 +785,19 @@ export function locationOf(path: string): string | null {
                 </div>
             }
 
+            @if (losses().length > 0) {
+                <div class="sheet-editor__losses" role="status" data-test="xlsx-losses">
+                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                    <div>
+                        <div>This file was read afresh, and not everything in it can be edited here:</div>
+                        <ul>
+                            @for (line of losses(); track line) { <li>{{ line }}</li> }
+                        </ul>
+                    </div>
+                    <button type="button" class="cms-btn cms-btn-sm" (click)="losses.set([])">Got it</button>
+                </div>
+            }
+
             <!-- Any mousedown in the grid dismisses an open filter menu. The
                  menu itself stops propagation, so a click INSIDE it survives —
                  the same guard the formula helper uses one cell over. -->
@@ -1248,6 +1262,13 @@ export function locationOf(path: string): string | null {
             border-bottom: 1px solid var(--cms-border); font-size: .8125rem;
         }
         .sheet-editor__notice > span:first-of-type { flex: 1; }
+        .sheet-editor__losses {
+            display: flex; align-items: flex-start; gap: 8px; padding: 8px 16px; flex-shrink: 0;
+            background: var(--cms-info-subtle); color: var(--cms-text);
+            border-bottom: 1px solid var(--cms-info-subtle-border); font-size: .8125rem;
+        }
+        .sheet-editor__losses > div { flex: 1; }
+        .sheet-editor__losses ul { margin: 4px 0 0; padding-left: 18px; }
         .sheet-editor__notice-actions { display: flex; gap: 6px; flex-shrink: 0; }
         .sheet-editor__footer { border-top: 1px solid var(--cms-border); font-size: .8125rem; }
         .sheet-editor__title {
@@ -1773,6 +1794,13 @@ export class SheetEditorDialogComponent {
      * grid invites a save that overwrites their document with nothing.
      */
     protected readonly unreadable = signal(false);
+
+    /**
+     * What an `.xlsx` read afresh holds that the grid cannot carry (kept in the file, or dropped on save), as lines a
+     * person reads; empty when nothing was lost or the grid came from the part kept in the file. Shown above the grid
+     * until dismissed.
+     */
+    protected readonly losses = signal<string[]>([]);
 
     protected readonly sheetNames = computed(() => Object.keys(this.doc()?.sheets ?? {}));
 
@@ -2461,7 +2489,11 @@ export class SheetEditorDialogComponent {
         Array.from({ length: this.extent().cols }, (_, i) => indexToColumn(i + 1)));
 
     protected readonly statusText = computed(() => {
-        if (this.unreadable()) return 'This file is not a readable .dsheet — saving would replace it.';
+        if (this.unreadable()) {
+            return this.inPlace()
+                ? 'This spreadsheet could not be read, so it cannot be saved over.'
+                : 'This file is not a readable .dsheet — saving would replace it.';
+        }
         const { rows, cols } = this.extent();
 
         return `${this.activeSheet()} · ${rows} × ${cols}`;
@@ -5268,7 +5300,7 @@ export class SheetEditorDialogComponent {
 
     protected save(): void {
         const doc = this.doc();
-        const url = this.contentUrl();
+        const url = this.inPlace() ? xlsxContentUrl(this.target().path) : this.contentUrl();
         if (!doc || !url || this.saving()) return;
 
         if (this.unreadable()) {
@@ -5288,7 +5320,8 @@ export class SheetEditorDialogComponent {
 
         this.saving.set(true);
         const headers = new HttpHeaders({ 'If-Match': `"${version}"` });
-        this.http.put<{ contentHash?: string | null }>(url, { content: serialiseSheetDocument(doc) }, { headers })
+        const body = this.inPlace() ? { sheet: doc } : { content: serialiseSheetDocument(doc) };
+        this.http.put<{ contentHash?: string | null }>(url, body, { headers })
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
                 next: (res) => {
@@ -5306,6 +5339,11 @@ export class SheetEditorDialogComponent {
                     const status = err instanceof HttpErrorResponse ? err.status : 0;
                     if (status === 412 || status === 404) {
                         this.notice.set(status === 412 ? 'changed' : 'deleted');
+
+                        return;
+                    }
+                    if (this.inPlace()) {
+                        this.toast.error(refusalWords(err), 'Save failed');
 
                         return;
                     }
@@ -5357,6 +5395,11 @@ export class SheetEditorDialogComponent {
             validator:    (v) => (v.includes('/') ? 'A name, without a folder' : null),
         });
         if (chosen === null) return;
+        if (this.inPlace()) {
+            this.copyInPlace(doc, dir, chosen.trim(), name.slice(dot));
+
+            return;
+        }
         const binaryUrl = this.store.selectSnapshot(AppConfigState.manifest)?.vfs?.binaryWriteUrl;
         if (!binaryUrl) return;
         const copyPath = `${dir}/${chosen.trim()}`;
@@ -5380,12 +5423,45 @@ export class SheetEditorDialogComponent {
             });
     }
 
+    /**
+     * An Office spreadsheet's copy: created at the new path through the xlsx endpoint, only if no file has that name
+     * (If-None-Match: *, refused 409). A name typed without the original's extension takes it.
+     */
+    private copyInPlace(doc: SheetDocumentDto, dir: string, chosen: string, ext: string): void {
+        const named = isEditedAsXlsx(chosen) ? chosen : `${chosen}${ext}`;
+        const copyPath = `${dir}/${named}`;
+        const headers = new HttpHeaders({ 'If-None-Match': '*' });
+        this.http.put<{ contentHash?: string | null }>(xlsxContentUrl(copyPath), { sheet: doc }, { headers })
+            .pipe(takeUntilDestroyed(this.destroyRef))
+            .subscribe({
+                next: (res) => {
+                    this.target.set({ path: copyPath, version: res?.contentHash ?? null });
+                    this.notice.set(res?.contentHash ? null : 'unversioned');
+                    this.dirty.set(false);
+                    this.toast.success('Saved as a copy', named);
+                },
+                error: (err: unknown) => {
+                    this.toast.error(refusalWords(err), named);
+                },
+            });
+    }
+
+    /** Whether the file now edited is an Office spreadsheet, read and written through the xlsx endpoints. */
+    protected inPlace(): boolean {
+        return isEditedAsXlsx(this.target().path);
+    }
+
     /** The file now edited, by name: the dialog's title, never the full path with a home folder's id in it. */
     protected fileName(): string {
         return this.target().path.split('/').pop() ?? this.node.name;
     }
 
     private load(): void {
+        if (this.inPlace()) {
+            this.loadInPlace();
+
+            return;
+        }
         const url = this.contentUrl();
         if (!url) {
             this.apply('');
@@ -5410,6 +5486,26 @@ export class SheetEditorDialogComponent {
             });
     }
 
+    /** An Office spreadsheet's grid, its version, and what the grid cannot carry, from one read. */
+    private loadInPlace(): void {
+        this.http.get<XlsxRead>(xlsxContentUrl(this.target().path))
+            .pipe(takeUntilDestroyed(this.destroyRef))
+            .subscribe({
+                next: (read) => {
+                    this.target.update((t) => ({ ...t, version: read.contentHash ?? null }));
+                    this.notice.set(read.contentHash ? null : 'unversioned');
+                    this.losses.set(xlsxLossLines(read));
+                    this.apply(read.sheet ? JSON.stringify(read.sheet) : '');
+                },
+                // Never an empty grid a Save could write over the real workbook: unread, there is nothing to edit.
+                error: (err: unknown) => {
+                    this.loading.set(false);
+                    this.unreadable.set(true);
+                    this.toast.error(refusalWords(err), 'Could not open the spreadsheet');
+                },
+            });
+    }
+
     private apply(content: string): void {
         const { doc, ok } = parseSheetDocument(content);
         this.doc.set(doc);
@@ -5423,7 +5519,7 @@ export class SheetEditorDialogComponent {
         if (ok) requestAnimationFrame(() => this.inputFor('A1')?.focus());
 
         if (!ok) {
-            this.toast.error('This file is not a readable .dsheet.');
+            this.toast.error(this.inPlace() ? 'This spreadsheet could not be read.' : 'This file is not a readable .dsheet.');
         }
     }
 
