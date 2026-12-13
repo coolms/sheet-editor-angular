@@ -1,0 +1,59 @@
+import type { SheetDocumentDto } from './sheet-document.model';
+
+/**
+ * An Office spreadsheet edited in place.
+ *
+ * An `.xlsx` (and its template, an `.xltx`) opens in the grid through the
+ * document xlsx endpoints, not the file content endpoint: the server reads the
+ * grid from the part it keeps inside the file, or from the workbook itself when
+ * the part is missing or older than the file, and writes the workbook back on
+ * save with the part beside it. A `.dsheet` keeps the file content endpoint.
+ */
+export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+export const XLTX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.template';
+
+/** Where the grid came from: the part kept in the file, or the workbook read afresh (also when the part is stale). */
+export type XlsxSource = 'part' | 'package' | 'package-part-stale';
+
+/** One kind of thing the grid cannot carry, from the server's reader: kept in the file as it is, or dropped on save. */
+export interface XlsxLoss {
+    readonly what: string;
+    readonly count: number;
+    readonly reason?: string | null;
+    readonly kept: boolean;
+}
+
+/** One read of an `.xlsx`: the grid, the version it is at, where it came from, and what it could not carry. */
+export interface XlsxRead {
+    readonly sheet: SheetDocumentDto;
+    readonly contentHash?: string | null;
+    readonly source?: XlsxSource;
+    readonly losses?: readonly XlsxLoss[];
+}
+
+/** The files edited in place through the xlsx endpoints, by extension: an Office spreadsheet and its template. */
+export function isEditedAsXlsx(path: string): boolean {
+    return /\.(xlsx|xltx)$/i.test(path);
+}
+
+/** The read and write endpoint of one `.xlsx` or `.xltx`. */
+export function xlsxContentUrl(path: string): string {
+    return `/api/v1/document/xlsx/content?path=${encodeURIComponent(path)}`;
+}
+
+/**
+ * The read's losses as lines a person reads, highest count first: the server's label, its count after a
+ * multiplication sign when more than one, then "kept as they are, not editable here", or for a dropped one the
+ * server's own words. Empty when nothing was lost, or when the grid came from the part kept in the file.
+ */
+export function xlsxLossLines(read: Pick<XlsxRead, 'source' | 'losses'>): string[] {
+    if (read.source === 'part' || !read.losses?.length) return [];
+    return [...read.losses]
+        .sort((a, b) => b.count - a.count)
+        .map(l => {
+            const what = l.count === 1 ? l.what : `${l.what} ×${l.count}`;
+            return l.kept
+                ? `${what}: kept as ${l.count === 1 ? 'it is' : 'they are'}, not editable here`
+                : `${what}: ${l.reason?.trim() || 'a save from the editor drops it'}`;
+        });
+}

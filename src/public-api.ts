@@ -10,6 +10,7 @@
 export * from './sheet-document.constants';
 export * from './sheet-document.model';
 export * from './sheet-editor-dialog.component';
+export * from './xlsx-content';
 
 // -- Formulas ----------------------------------------------------------------
 // The engine is public because it is useful without the grid: a caller that
