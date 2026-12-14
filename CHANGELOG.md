@@ -11,6 +11,8 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+## 2.0.0-alpha.4 -- 2026-12-14
+
 - **The spreadsheet editor drawn in a host page** (`EDITOR_HOST` from `@coolms/ui-angular`, which it now requires at
   2.0.0-alpha.9): a page that draws the editor bar draws the spreadsheet in place of its dialog. It then draws no
   Close, full screen, Cancel or Save of its own; it tells the host once the workbook is read that it can save (or why
