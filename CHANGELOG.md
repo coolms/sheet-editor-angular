@@ -11,6 +11,13 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **The spreadsheet editor drawn in a host page** (`EDITOR_HOST` from `@coolms/ui-angular`, which it now requires at
+  2.0.0-alpha.9): a page that draws the editor bar draws the spreadsheet in place of its dialog. It then draws no
+  Close, full screen, Cancel or Save of its own; it tells the host once the workbook is read that it can save (or why
+  it cannot), and when the edits change; it saves over the version the host names (If-Match), as the grid document or
+  in place for an Office spreadsheet. Read only (the host's mode) takes no edit: the cells are read only, the toolbar
+  is hidden, and no change, paste, undo or redo reaches the workbook. As a dialog it is unchanged.
+
 ### Changed
 
 - **A refused copy says the server's words.** Save as a copy reads `refusalWords` from `@coolms/core-angular`: a
