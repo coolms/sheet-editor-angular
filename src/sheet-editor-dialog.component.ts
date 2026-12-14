@@ -1,9 +1,11 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, NgZone, afterNextRender, computed, inject, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, NgZone, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { CdkConnectedOverlay, type ConnectedPosition } from '@angular/cdk/overlay';
 import { CdkScrollable } from '@angular/cdk/scrolling';
 import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { firstValueFrom } from 'rxjs';
+import { EDITOR_HOST, HostedSaveRefused } from '@coolms/ui-angular';
 import { Store } from '@ngxs/store';
 import { AppConfigState, FloatingMenus, refusalWords, UserPreferencesService } from '@coolms/core-angular';
 import { evaluateSheet } from './formula/evaluate';
@@ -222,6 +224,8 @@ export function locationOf(path: string): string | null {
                             (click)="redo()">
                         <i class="bi bi-arrow-clockwise"></i>
                     </button>
+                    <!-- Hosted, the page is the editor's whole space and its bar closes it. -->
+                    @if (editorHost === null) {
                     <button class="cms-btn cms-btn-sm"
                             [title]="fullScreen() ? 'Exit full screen (F11)' : 'Full screen (F11)'"
                             [attr.aria-pressed]="fullScreen()"
@@ -234,11 +238,13 @@ export function locationOf(path: string): string | null {
                     <button class="cms-btn cms-btn-sm" (click)="close()">
                         <i class="bi bi-x-lg"></i>
                     </button>
+                    }
                 </div>
             </div>
 
             <!-- One row: the controls that do not fit wait behind "...", which shows them below until closed. -->
-            <div #toolbar class="sheet-editor__toolbar" [class.sheet-editor__toolbar--open]="toolsOpen()">
+            <div #toolbar class="sheet-editor__toolbar" [class.sheet-editor__toolbar--open]="toolsOpen()"
+                 [hidden]="readOnly()">
                 <span class="sheet-editor__active">{{ activeRef() || '—' }}</span>
                 <label class="sheet-editor__tool">
                     Format
@@ -923,6 +929,7 @@ export function locationOf(path: string): string | null {
                                                  the text can break. -->
                                             @if (wrapAt(col + row)) {
                                             <textarea class="sheet-editor__input sheet-editor__input--wrap"
+                                                      [readOnly]="readOnly()"
                                                       [attr.aria-label]="col + row"
                                                       [style]="styleAt(col + row)"
                                                       [value]="valueAt(col + row)"
@@ -936,6 +943,7 @@ export function locationOf(path: string): string | null {
                                                       (mousedown)="extendTo(col + row, $any($event))"></textarea>
                                             } @else {
                                             <input class="sheet-editor__input"
+                                                   [readOnly]="readOnly()"
                                                    [attr.aria-label]="col + row"
                                                    [style]="styleAt(col + row)"
                                                    [value]="valueAt(col + row)"
@@ -1217,6 +1225,7 @@ export function locationOf(path: string): string | null {
                                 (click)="zoomIn()"><i class="bi bi-plus-lg"></i></button>
                     </div>
                 </div>
+                @if (editorHost === null) {
                 <div class="d-flex gap-2">
                     <button class="cms-btn cms-btn-sm" (click)="close()">Cancel</button>
                     <button class="cms-btn cms-btn-primary cms-btn-sm"
@@ -1225,6 +1234,7 @@ export function locationOf(path: string): string | null {
                         {{ saving() ? 'Saving…' : 'Save' }}
                     </button>
                 </div>
+                }
             </div>
         </div>
     `,
@@ -1726,7 +1736,11 @@ export function locationOf(path: string): string | null {
     `],
 })
 export class SheetEditorDialogComponent {
-    private readonly dialogRef  = inject(DialogRef);
+    private readonly dialogRef  = inject(DialogRef, { optional: true });
+    /** The page this editor is drawn in, in place of its dialog; null when it is its own dialog. */
+    protected readonly editorHost = inject(EDITOR_HOST, { optional: true });
+    /** Read only: nothing the person does changes the document. Hosted, the host's mode says; as a dialog, never. */
+    protected readonly readOnly = computed(() => this.editorHost?.readOnly() ?? false);
     private readonly data       = inject(DIALOG_DATA) as { node: VfsNodeDto };
     private readonly http       = inject(HttpClient);
     private readonly zone       = inject(NgZone);
@@ -2555,6 +2569,7 @@ export class SheetEditorDialogComponent {
         // cannot see a tab close or a reload. Disposed with the component, so
         // a closed editor stops voting.
         this.destroyRef.onDestroy(this.unsaved.watch(this, () => this.dirty()));
+        this.tellHost();
         this.load();
         // Names for the font select. Memoised across dialog opens, so this is
         // one fetch per tab and usually none at all.
@@ -3368,6 +3383,7 @@ export class SheetEditorDialogComponent {
      * the cell. Anything shaped like a TABLE is the grid's.
      */
     protected onPaste(event: ClipboardEvent): void {
+        if (this.readOnly()) return;
         const text = event.clipboardData?.getData('text/plain') ?? '';
         if ('' === text) return;
         if (this.editing && !/[\t\r\n]/.test(text)) return;
@@ -4506,6 +4522,7 @@ export class SheetEditorDialogComponent {
 
     /** Publish a change, remembering what it replaced. */
     private commit(next: SheetDocumentDto): void {
+        if (this.readOnly()) return;
         if (null !== this.baseline) {
             this.undoStack.push(this.baseline);
             if (this.undoStack.length > SheetEditorDialogComponent.UNDO_DEPTH) this.undoStack.shift();
@@ -4541,6 +4558,7 @@ export class SheetEditorDialogComponent {
      * to the start then saving costs nothing.
      */
     protected undo(): void {
+        if (this.readOnly()) return;
         const target = this.undoStack.pop();
         const current = this.baseline;
         if (undefined === target || null === current) return;
@@ -4552,6 +4570,7 @@ export class SheetEditorDialogComponent {
     }
 
     protected redo(): void {
+        if (this.readOnly()) return;
         const target = this.redoStack.pop();
         const current = this.baseline;
         if (undefined === target || null === current) return;
@@ -5288,13 +5307,13 @@ export class SheetEditorDialogComponent {
      */
     protected close(): void {
         if (!this.dirty()) {
-            this.dialogRef.close();
+            this.dialogRef?.close();
 
             return;
         }
 
         this.confirm.confirmDiscard(this.node.name).subscribe((discard) => {
-            if (discard) this.dialogRef.close();
+            if (discard) this.dialogRef?.close();
         });
     }
 
@@ -5324,16 +5343,7 @@ export class SheetEditorDialogComponent {
         this.http.put<{ contentHash?: string | null }>(url, body, { headers })
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
-                next: (res) => {
-                    const next = res?.contentHash ?? null;
-                    this.target.update((t) => ({ ...t, version: next }));
-                    if (next === null) {
-                        this.notice.set('unversioned');
-                    }
-                    this.dirty.set(false);
-                    this.saving.set(false);
-                    this.toast.success('Saved', this.fileName());
-                },
+                next: (res) => this.savedSheet(res),
                 error: (err: unknown) => {
                     this.saving.set(false);
                     const status = err instanceof HttpErrorResponse ? err.status : 0;
@@ -5350,6 +5360,74 @@ export class SheetEditorDialogComponent {
                     this.toast.error('Save failed');
                 },
             });
+    }
+
+    /** A save answered: the version the file is at now, and the edits stored. */
+    private savedSheet(res: { contentHash?: string | null } | null): string | null {
+        const next = res?.contentHash ?? null;
+        this.target.update((t) => ({ ...t, version: next }));
+        if (next === null) {
+            this.notice.set('unversioned');
+        }
+        this.dirty.set(false);
+        this.saving.set(false);
+        this.toast.success('Saved', this.fileName());
+        return next;
+    }
+
+    /**
+     * Hosted: the workbook saved over `version` (If-Match), in place for an Office spreadsheet or as the grid document,
+     * answering the version written. Saved meanwhile (412) or deleted meanwhile (404) is refused and nothing is
+     * overwritten or made again; any other refusal carries the server's words.
+     */
+    async saveOver(version: string): Promise<string> {
+        const doc = this.doc();
+        const url = this.inPlace() ? xlsxContentUrl(this.target().path) : this.contentUrl();
+        if (!doc || !url) throw new HostedSaveRefused(0, null);
+        this.saving.set(true);
+        const body = this.inPlace() ? { sheet: doc } : { content: serialiseSheetDocument(doc) };
+        try {
+            const res = await firstValueFrom(this.http.put<{ contentHash?: string | null }>(
+                url, body, { headers: new HttpHeaders({ 'If-Match': `"${version}"` }) },
+            ));
+            return this.savedSheet(res) ?? version;
+        } catch (err: unknown) {
+            this.saving.set(false);
+            const status = err instanceof HttpErrorResponse ? err.status : 0;
+            throw new HostedSaveRefused(status, status === 412 || status === 404 ? null : refusalWords(err));
+        }
+    }
+
+    /**
+     * Hosted: once the workbook is read the host is told it can save, or why it cannot (unread, or its version unread);
+     * and each time the edits go from saved to changed, the host is told.
+     */
+    private tellHost(): void {
+        const host = this.editorHost;
+        if (host === null) return;
+        let told = false;
+        effect(() => {
+            const loading = this.loading();
+            const unreadable = this.unreadable();
+            const notice = this.notice();
+            if (loading || told) return;
+            told = true;
+            untracked(() => {
+                if (unreadable) {
+                    host.refused('This spreadsheet could not be read, so it cannot be edited here.');
+                } else if (notice === 'unversioned') {
+                    host.refused('The version of this file could not be read, so it is never saved over.');
+                } else {
+                    host.register({
+                        save: version => this.saveOver(version),
+                        text: () => { const doc = this.doc(); return doc ? serialiseSheetDocument(doc) : ''; },
+                    });
+                }
+            });
+        });
+        effect(() => {
+            if (this.dirty()) untracked(() => host.changed());
+        });
     }
 
     /**
