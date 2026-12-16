@@ -35,6 +35,12 @@ describe('The sheet editor edits an .xlsx in place', () => {
         expect(xlsxLossLines({ source: 'part', losses })).toEqual([]);
     });
 
+    it('a dropped thing the server says in a whole sentence is that sentence once, with how often it was met', () => {
+        const sentence = 'Formatting applied to part of a cell was flattened to plain text.';
+        expect(xlsxLossLines({ source: 'package', losses: [{ what: sentence, count: 1, reason: '', kept: false }] })).toEqual([sentence]);
+        expect(xlsxLossLines({ source: 'package', losses: [{ what: sentence, count: 3, reason: '', kept: false }] })).toEqual([`${sentence} (3 times)`]);
+    });
+
     describe('in the dialog', () => {
         const READ = '/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget.xlsx';
         let httpMock: HttpTestingController;
