@@ -11,6 +11,9 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **What a spreadsheet loses is said once**: where the server names it in a whole sentence, the line is that sentence, with
+  how many times it was met. Before, the sentence was followed by a second one.
+
 ## 2.0.0-alpha.4 -- 2026-12-14
 
 - **The spreadsheet editor drawn in a host page** (`EDITOR_HOST` from `@coolms/ui-angular`, which it now requires at

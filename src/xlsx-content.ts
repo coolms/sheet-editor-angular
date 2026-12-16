@@ -45,12 +45,17 @@ export function xlsxContentUrl(path: string): string {
  * The read's losses as lines a person reads, highest count first: the server's label, its count after a
  * multiplication sign when more than one, then "kept as they are, not editable here", or for a dropped one the
  * server's own words. Empty when nothing was lost, or when the grid came from the part kept in the file.
+ * A dropped one whose label is a whole sentence (it ends with a period) is that sentence alone, with how many times
+ * it was met when more than once.
  */
 export function xlsxLossLines(read: Pick<XlsxRead, 'source' | 'losses'>): string[] {
     if (read.source === 'part' || !read.losses?.length) return [];
     return [...read.losses]
         .sort((a, b) => b.count - a.count)
         .map(l => {
+            if (!l.kept && l.what.trimEnd().endsWith('.')) {
+                return l.count === 1 ? l.what : `${l.what} (${l.count} times)`;
+            }
             const what = l.count === 1 ? l.what : `${l.what} ×${l.count}`;
             return l.kept
                 ? `${what}: kept as ${l.count === 1 ? 'it is' : 'they are'}, not editable here`
