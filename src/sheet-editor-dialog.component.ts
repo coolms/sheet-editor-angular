@@ -172,7 +172,8 @@ export function locationOf(path: string): string | null {
         '(keydown.meta.f)': 'onFindShortcut($event)',
     },
     template: `
-        <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()" [class.sheet-editor--editing]="editingNow()">
+        <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()" [class.sheet-editor--editing]="editingNow()"
+             [class.sheet-editor--hosted]="editorHost !== null">
             <div class="sheet-editor__header">
                 <span class="sheet-editor__title" [title]="titleTip()">
                     <i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i>
@@ -1261,6 +1262,9 @@ export function locationOf(path: string): string | null {
             max-width: 100vw; max-height: 100vh;
             border-radius: 0;
         }
+        /* Drawn in a host page, under the host's own bar: it fills the room it is given, and the bar names the file. */
+        .sheet-editor.sheet-editor--hosted { width: 100%; height: 100%; border-radius: 0; }
+        .sheet-editor--hosted .sheet-editor__title > i, .sheet-editor--hosted .sheet-editor__name, .sheet-editor--hosted .sheet-editor__where { display: none; }
         .sheet-editor__header, .sheet-editor__footer {
             display: flex; align-items: center; justify-content: space-between;
             padding: 10px 16px; flex-shrink: 0;
