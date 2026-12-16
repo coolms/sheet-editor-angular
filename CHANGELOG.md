@@ -11,6 +11,9 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **Drawn in a host page, the spreadsheet fills it**: it kept the size of its dialog, and named the file a second time under
+  the host's bar.
+
 - **What a spreadsheet loses is said once**: where the server names it in a whole sentence, the line is that sentence, with
   how many times it was met. Before, the sentence was followed by a second one.
 
