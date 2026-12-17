@@ -11,6 +11,9 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **Two fingers scale the grid alone**, not the toolbar and the bars around it, and the zoom at the bottom follows. Needs
+  `@coolms/ui-client` 0.1.0-alpha.27 or later.
+
 - **Drawn in a host page, the spreadsheet fills it**: it kept the size of its dialog, and named the file a second time under
   the host's bar.
 

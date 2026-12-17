@@ -6,6 +6,8 @@ import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 import { EDITOR_HOST, HostedSaveRefused } from '@coolms/ui-angular';
+import { drawPinchOf } from './grid-pinch';
+import { followPagePinch, type PinchCame } from '@coolms/ui-client';
 import { Store } from '@ngxs/store';
 import { AppConfigState, FloatingMenus, refusalWords, UserPreferencesService } from '@coolms/core-angular';
 import { evaluateSheet } from './formula/evaluate';
@@ -808,7 +810,7 @@ export function locationOf(path: string): string | null {
             <!-- Any mousedown in the grid dismisses an open filter menu. The
                  menu itself stops propagation, so a click INSIDE it survives —
                  the same guard the formula helper uses one cell over. -->
-            <div class="sheet-editor__body"
+            <div #bodyBox class="sheet-editor__body"
                  cdkScrollable
                  (scroll)="onGridScroll($event)"
                  (mousedown)="closeFilterMenu(); closeOptions(); closeContextMenu(); closeBorderMenu(); closeFunctionMenu()"
@@ -1327,7 +1329,7 @@ export function locationOf(path: string): string | null {
 
         /* min-height:0 lets the flex item shrink so the grid scrolls inside it
            rather than pushing the dialog taller than the viewport. */
-        .sheet-editor__body { flex: 1; overflow: auto; min-height: 0; }
+        .sheet-editor__body { flex: 1; overflow: auto; min-height: 0; touch-action: pan-x pan-y; }
 
         /* table-layout:fixed is what makes a stored column width BINDING. Under
            the default auto layout a col width is only a suggestion and the
@@ -2446,6 +2448,37 @@ export class SheetEditorDialogComponent {
             event.clientY - box.top,
         ));
     };
+
+    private readonly bodyBox = viewChild<ElementRef<HTMLElement>>('bodyBox');
+
+    /**
+     * Two fingers scale the grid, as Ctrl with the wheel does, and nothing around it: drawn scaled while they move, and
+     * laid out at the scale reached when they lift, the cell between them still there.
+     */
+    private readonly pinching = effect((onCleanup) => {
+        const body = this.bodyBox()?.nativeElement;
+        if (body === undefined) return;
+        const grid = (): HTMLElement | null => body.querySelector('.sheet-editor__grid');
+        const corner = (): { x: number; y: number } => {
+            const box = body.getBoundingClientRect();
+            return { x: box.left + body.clientLeft - body.scrollLeft, y: box.top + body.clientTop - body.scrollTop };
+        };
+        onCleanup(this.zone.runOutsideAngular(() => followPagePinch(body, {
+            page: () => (grid() === null ? null : {
+                corner: corner(), scale: untracked(this.zoom), min: SheetEditorDialogComponent.ZOOM_MIN, max: SheetEditorDialogComponent.ZOOM_MAX,
+            }),
+            draw: (drawn) => drawPinchOf(grid(), drawn),
+            came: (came: PinchCame) => this.zone.run(() => {
+                // The held cell is back where the fingers found it; it is scaled there, then carried to where they left it.
+                const x = came.held.x - body.scrollLeft;
+                const y = came.held.y - body.scrollTop;
+                const box = body.getBoundingClientRect();
+                this.applyZoom(came.scale, x, y);
+                body.scrollLeft += box.left + body.clientLeft + x - came.at.x;
+                body.scrollTop += box.top + body.clientTop + y - came.at.y;
+            }),
+        })));
+    });
 
     private gridBody(): HTMLElement | null {
         const body = this.host.nativeElement.querySelector('.sheet-editor__body');
