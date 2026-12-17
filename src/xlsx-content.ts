@@ -29,6 +29,8 @@ export interface XlsxRead {
     readonly contentHash?: string | null;
     readonly source?: XlsxSource;
     readonly losses?: readonly XlsxLoss[];
+    /** Why the workbook is only read here: it holds what a save would lose. Null or absent, it can be edited. */
+    readonly readOnlyReason?: string | null;
 }
 
 /** The files edited in place through the xlsx endpoints, by extension: an Office spreadsheet and its template. */

@@ -11,6 +11,10 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- An Excel file the server opens read only, because it holds what a save would lose, is shown with the reason and cannot be changed or saved.
+
+- All tools opens from a chevron: three dots are the page's own menu.
+
 - **Two fingers scale the grid alone**, not the toolbar and the bars around it, and the zoom at the bottom follows. Needs
   `@coolms/ui-client` 0.1.0-alpha.27 or later.
 

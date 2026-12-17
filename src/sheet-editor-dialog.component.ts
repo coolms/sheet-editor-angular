@@ -602,7 +602,7 @@ export function locationOf(path: string): string | null {
                             aria-label="All tools"
                             title="All tools"
                             (click)="setToolsOpen(!toolsOpen())">
-                        <i class="bi bi-three-dots" aria-hidden="true"></i>
+                        <i class="bi bi-chevron-down" aria-hidden="true"></i>
                     </button>
                 }
             </div>
@@ -794,7 +794,16 @@ export function locationOf(path: string): string | null {
                 </div>
             }
 
-            @if (losses().length > 0) {
+            <!-- Drawn in a host page, its bar says why: never the same words in two places. -->
+            @if (editorHost === null && readOnlyReason(); as why) {
+                <div class="sheet-editor__losses" role="status" data-test="xlsx-read-only">
+                    <i class="bi bi-lock" aria-hidden="true"></i>
+                    <div>{{ why }}</div>
+                </div>
+            }
+
+            <!-- Read only, nothing is saved, so nothing is lost. -->
+            @if (losses().length > 0 && readOnlyReason() === null) {
                 <div class="sheet-editor__losses" role="status" data-test="xlsx-losses">
                     <i class="bi bi-info-circle" aria-hidden="true"></i>
                     <div>
@@ -1746,7 +1755,9 @@ export class SheetEditorDialogComponent {
     /** The page this editor is drawn in, in place of its dialog; null when it is its own dialog. */
     protected readonly editorHost = inject(EDITOR_HOST, { optional: true });
     /** Read only: nothing the person does changes the document. Hosted, the host's mode says; as a dialog, never. */
-    protected readonly readOnly = computed(() => this.editorHost?.readOnly() ?? false);
+    protected readonly readOnly = computed(() => (this.editorHost?.readOnly() ?? false) || this.readOnlyReason() !== null);
+    /** Why the server opens this workbook read only, or null. */
+    protected readonly readOnlyReason = signal<string | null>(null);
     private readonly data       = inject(DIALOG_DATA) as { node: VfsNodeDto };
     private readonly http       = inject(HttpClient);
     private readonly zone       = inject(NgZone);
@@ -5447,11 +5458,14 @@ export class SheetEditorDialogComponent {
             const loading = this.loading();
             const unreadable = this.unreadable();
             const notice = this.notice();
+            const why = this.readOnlyReason();
             if (loading || told) return;
             told = true;
             untracked(() => {
                 if (unreadable) {
                     host.refused('This spreadsheet could not be read, so it cannot be edited here.');
+                } else if (why !== null) {
+                    host.refused(why);
                 } else if (notice === 'unversioned') {
                     host.refused('The version of this file could not be read, so it is never saved over.');
                 } else {
@@ -5610,6 +5624,7 @@ export class SheetEditorDialogComponent {
                     this.target.update((t) => ({ ...t, version: read.contentHash ?? null }));
                     this.notice.set(read.contentHash ? null : 'unversioned');
                     this.losses.set(xlsxLossLines(read));
+                    this.readOnlyReason.set(read.readOnlyReason ?? null);
                     this.apply(read.sheet ? JSON.stringify(read.sheet) : '');
                 },
                 // Never an empty grid a Save could write over the real workbook: unread, there is nothing to edit.
