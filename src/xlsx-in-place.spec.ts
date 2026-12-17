@@ -121,6 +121,21 @@ describe('The sheet editor edits an .xlsx in place', () => {
             httpMock.expectNone('https://api.test/vfs/content?path=%2Fdocs%2FBudget.xlsx');
         });
 
+        it('a workbook the server opens read only says why, takes no edit and is never saved', () => {
+            const WHY = 'This workbook has a chart. Saving here would lose it, so it opens read-only.';
+            const fixture = open();
+            httpMock.expectOne(READ).flush({ sheet: sheet('a'), contentHash: 'v1', source: 'package', losses: [], readOnlyReason: WHY });
+            fixture.detectChanges();
+            expect(fixture.nativeElement.querySelector('[data-test="xlsx-read-only"]')?.textContent).toContain(WHY);
+            const input: HTMLInputElement = fixture.nativeElement.querySelector('input[aria-label="A1"]');
+            expect(input.readOnly).toBe(true);
+            edit(fixture, 'mine');
+            const save = (Array.from(fixture.nativeElement.querySelectorAll('button')) as HTMLButtonElement[]).find(b => (b.textContent ?? '').trim() === 'Save');
+            expect(save?.disabled ?? true).toBe(true);
+            save?.click();
+            httpMock.expectNone(r => r.method === 'PUT');
+        });
+
         it('shows nothing about losses when the grid came from the part kept in the file', () => {
             const fixture = open();
             httpMock.expectOne(READ).flush({ sheet: sheet('a'), contentHash: 'v1', source: 'part', losses: [] });
