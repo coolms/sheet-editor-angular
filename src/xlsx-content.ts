@@ -44,7 +44,7 @@ export function xlsxContentUrl(path: string): string {
 }
 
 /**
- * The read's losses as lines a person reads, highest count first: the server's label, its count after a
+ * The read's losses as lines a person reads: a dropped one said in a whole sentence first, then the rest, highest count first: the server's label, its count after a
  * multiplication sign when more than one, then "kept as they are, not editable here", or for a dropped one the
  * server's own words. Empty when nothing was lost, or when the grid came from the part kept in the file.
  * A dropped one whose label is a whole sentence (it ends with a period) is that sentence alone, with how many times
@@ -53,7 +53,8 @@ export function xlsxContentUrl(path: string): string {
 export function xlsxLossLines(read: Pick<XlsxRead, 'source' | 'losses'>): string[] {
     if (read.source === 'part' || !read.losses?.length) return [];
     return [...read.losses]
-        .sort((a, b) => b.count - a.count)
+        // A whole sentence the server says first (what a save of this workbook would lose) keeps its place at the top.
+        .sort((a, b) => Number(isSentence(b)) - Number(isSentence(a)) || b.count - a.count)
         .map(l => {
             if (!l.kept && l.what.trimEnd().endsWith('.')) {
                 return l.count === 1 ? l.what : `${l.what} (${l.count} times)`;
@@ -63,4 +64,9 @@ export function xlsxLossLines(read: Pick<XlsxRead, 'source' | 'losses'>): string
                 ? `${what}: kept as ${l.count === 1 ? 'it is' : 'they are'}, not editable here`
                 : `${what}: ${l.reason?.trim() || 'a save from the editor drops it'}`;
         });
+}
+
+/** A dropped thing the server names in a whole sentence of its own (it ends with a period). */
+function isSentence(loss: XlsxLoss): boolean {
+    return !loss.kept && loss.what.trimEnd().endsWith('.');
 }

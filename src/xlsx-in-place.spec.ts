@@ -35,6 +35,14 @@ describe('The sheet editor edits an .xlsx in place', () => {
         expect(xlsxLossLines({ source: 'part', losses })).toEqual([]);
     });
 
+    it('the sentence naming what a save would lose stays first, whatever the other notes count', () => {
+        const sentence = 'This workbook has charts, pictures or shapes that saving here would remove or change.';
+        expect(xlsxLossLines({ source: 'package', losses: [
+            { what: sentence, count: 1, reason: '', kept: false },
+            { what: 'Chart', count: 3, reason: 'kept, not editable here', kept: true },
+        ] })).toEqual([sentence, 'Chart ×3: kept as they are, not editable here']);
+    });
+
     it('a dropped thing the server says in a whole sentence is that sentence once, with how often it was met', () => {
         const sentence = 'Formatting applied to part of a cell was flattened to plain text.';
         expect(xlsxLossLines({ source: 'package', losses: [{ what: sentence, count: 1, reason: '', kept: false }] })).toEqual([sentence]);
