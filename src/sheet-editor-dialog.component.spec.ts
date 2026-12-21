@@ -9,6 +9,7 @@ import { ConfirmDialogService, NativeDialogService, ToastService } from '@coolms
 import { SHEET_EDITOR_STATE, SheetEditorDialogComponent, locationOf } from './sheet-editor-dialog.component';
 import { columnWidthFromPx, columnWidthToPx, gridExtent, indexToColumn } from './sheet-document.model';
 import { dateToSerial } from './number-format';
+import { caretAt, isSecondTap } from './caret-at';
 
 /**
  * The grid surface for a native `.dsheet`.
@@ -1754,33 +1755,75 @@ describe('SheetEditorDialogComponent', () => {
         expect(getComputedStyle(cellInput(fixture, 'A1')!).caretColor, 'selected, not editing: no caret').toBe('rgba(0, 0, 0, 0)');
     });
 
-    it('a selected cell enters the edit on Enter, as on F2, without moving; typing starts one too', async () => {
+    it('Enter on a selected cell commits and moves down, as in Excel; F2, a double click or typing start the edit', async () => {
         const fixture = makeFixture();
         respondWith(SHEET);
         fixture.detectChanges();
         await new Promise((r) => requestAnimationFrame(() => r(undefined)));
         fixture.detectChanges();
-        const a1 = cellInput(fixture, 'A1')!;
         const root = fixture.nativeElement as HTMLElement;
+        const mode = (): string => root.querySelector('[data-test=sheet-mode]')!.textContent!.trim();
+        const a1 = cellInput(fixture, 'A1')!;
         expect(root.querySelector('.sheet-editor--editing'), 'opened selected').toBeNull();
+        expect(mode(), 'the bottom bar says so').toBe('Ready');
 
         a1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         fixture.detectChanges();
-        expect(activeRef(fixture), 'Enter on a selected cell stays on it').toBe('A1');
-        expect(root.querySelector('.sheet-editor--editing'), 'and edits it').not.toBeNull();
-        expect(getComputedStyle(a1).caretColor, 'editing: the caret shows').not.toBe('rgba(0, 0, 0, 0)');
+        expect(activeRef(fixture), 'Enter on a selected cell moves down').toBe('A2');
+        expect(root.querySelector('.sheet-editor--editing'), 'and edits nothing').toBeNull();
 
-        // Moving on leaves a selected cell again; typing into it starts an edit.
-        a1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-        fixture.detectChanges();
+        // F2 edits, and the bottom bar says Edit.
         const a2 = cellInput(fixture, 'A2')!;
         a2.focus();
         fixture.detectChanges();
-        expect(root.querySelector('.sheet-editor--editing'), 'arrived at A2: selected').toBeNull();
-        a2.value = '7';
-        a2.dispatchEvent(new Event('input'));
+        a2.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true, cancelable: true }));
         fixture.detectChanges();
-        expect(root.querySelector('.sheet-editor--editing'), 'typed: editing').not.toBeNull();
+        expect(root.querySelector('.sheet-editor--editing'), 'F2: editing').not.toBeNull();
+        expect(mode()).toBe('Edit');
+        expect(getComputedStyle(a2).caretColor, 'editing: the caret shows').not.toBe('rgba(0, 0, 0, 0)');
+
+        // A double click on another cell edits that one, the caret in its text rather than a word selected.
+        const b1 = cellInput(fixture, 'B1')!;
+        b1.focus();
+        fixture.detectChanges();
+        expect(mode(), 'arrived at B1: selected').toBe('Ready');
+        b1.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: b1.getBoundingClientRect().left + 2 }));
+        fixture.detectChanges();
+        expect(mode(), 'double click: editing').toBe('Edit');
+        expect(b1.selectionStart, 'a caret, not a selected word').toBe(b1.selectionEnd);
+
+        // Typing into a selected cell starts an edit too.
+        const b2 = cellInput(fixture, 'B2')!;
+        b2.focus();
+        fixture.detectChanges();
+        b2.value = '7';
+        b2.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        expect(mode(), 'typed: editing').toBe('Edit');
+    });
+
+    it('on a phone a tap selects and a second tap on the cell edits; the keyboard comes only for the edit', async () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+        fixture.detectChanges();
+        const root = fixture.nativeElement as HTMLElement;
+        const b2 = cellInput(fixture, 'B2')!;
+        const tap = (at: number): void => {
+            b2.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }));
+            void at;
+        };
+        b2.focus();
+        tap(0);
+        fixture.detectChanges();
+        expect(root.querySelector('.sheet-editor--editing'), 'one tap: selected').toBeNull();
+        expect(b2.getAttribute('inputmode'), 'no keyboard for a selected cell').toBe('none');
+
+        tap(1);
+        fixture.detectChanges();
+        expect(root.querySelector('.sheet-editor--editing'), 'second tap: editing').not.toBeNull();
+        expect(b2.getAttribute('inputmode'), 'the keyboard for the edit').toBeNull();
     });
 
     it('"..." is one toggle with a pressed state, kept for the next time the editor opens', async () => {
@@ -3818,5 +3861,25 @@ describe('locationOf', () => {
     });
     it('a folder named home that is not a home folder is read as it is', () => {
         expect(locationOf('/home/shared/budget.dsheet')).toBe('/home/shared');
+    });
+});
+
+describe('where a click falls in a cell\'s text', () => {
+    const tenPx = (run: string): number => run.length * 10;
+
+    it('takes the nearer gap between characters', () => {
+        expect(caretAt('abcd', 0, tenPx)).toBe(0);
+        expect(caretAt('abcd', 4, tenPx)).toBe(0);
+        expect(caretAt('abcd', 6, tenPx)).toBe(1);
+        expect(caretAt('abcd', 26, tenPx)).toBe(3);
+        expect(caretAt('abcd', 400, tenPx)).toBe(4);
+        expect(caretAt('', 30, tenPx)).toBe(0);
+    });
+
+    it('takes a second tap on the same cell, soon, as a double tap; nothing else', () => {
+        expect(isSecondTap({ ref: 'B2', at: 1000 }, 'B2', 1200)).toBe(true);
+        expect(isSecondTap({ ref: 'B2', at: 1000 }, 'B3', 1200)).toBe(false);
+        expect(isSecondTap({ ref: 'B2', at: 1000 }, 'B2', 1500)).toBe(false);
+        expect(isSecondTap(null, 'B2', 1000)).toBe(false);
     });
 });

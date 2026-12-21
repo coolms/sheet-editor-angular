@@ -332,7 +332,9 @@ function renderNumber(list: readonly Piece[], value: number): string | null {
     const percent = list.some((p) => p.kind === 'literal' && p.text.includes('%'));
     const scaled = percent ? value * 100 : value;
 
-    const fixed = Math.abs(scaled).toFixed(decimalPart.length);
+    // Rounded as Excel rounds: half away from zero on the DECIMAL number (2.005 to 2.01), not on its binary
+    // neighbour, which `toFixed` sees as 2.00499... and rounds down.
+    const fixed = decimalHalfUp(Math.abs(scaled), decimalPart.length);
     let [whole, fraction = ''] = fixed.split('.');
 
     // A trailing `#` shows a digit only when there is one; a `0` always shows.
@@ -380,6 +382,35 @@ export function isDateFormat(code: string | undefined): boolean {
     return DATE_CHARS.test(tokens) && !NUMBER_CHARS.test(tokens);
 }
 
+/** `value` to `places` decimals, half away from zero on its decimal digits (its 15 significant ones). */
+function decimalHalfUp(value: number, places: number): string {
+    const [digits = '0', exponent = '0'] = value.toExponential(14).split('e');
+    const shifted = Number(`${digits}e${Number(exponent) + places}`);
+    const rounded = Math.round(shifted + Math.sign(shifted) * 1e-9);
+
+    return (rounded / 10 ** places).toFixed(places);
+}
+
+/**
+ * A number as Excel holds it for showing: rounded to 15 significant digits. A file stores the nearest binary value
+ * (40.3 is written 40.299999999999997) and Excel never shows the digits past the fifteenth; neither do we. The value
+ * itself is never changed: this is for the eye only, and saving writes back what the file holds.
+ */
+export function fifteenDigits(number: number): number {
+    return Number.isFinite(number) ? Number(number.toPrecision(15)) : number;
+}
+
+/**
+ * A value in the General format, as Excel shows it: a number at 15 significant digits, in its shortest form; anything
+ * else as it stands. (Excel's General also drops digits to fit the column's width; that comes with the column-width
+ * work.)
+ */
+export function generalValue(value: string): string {
+    const number = asNumber(value);
+
+    return number === null ? value : String(fifteenDigits(number));
+}
+
 /**
  * A stored value as its number format says it looks.
  *
@@ -387,10 +418,12 @@ export function isDateFormat(code: string | undefined): boolean {
  * format, a value that is not a number, or a code outside the subset above.
  */
 export function formatCellValue(value: string, code: string | undefined): string {
-    if (code === undefined || code === '' || code === 'General' || code === '@') return value;
+    if (code === '@') return value;
+    if (code === undefined || code === '' || code === 'General') return generalValue(value);
 
-    const number = asNumber(value);
-    if (number === null) return value;
+    const stored = asNumber(value);
+    if (stored === null) return value;
+    const number = fifteenDigits(stored);
 
     // Positive; negative; zero; text -- Excel's four, and a code may give one,
     // two or three of them. A negative value with no section of its own uses
