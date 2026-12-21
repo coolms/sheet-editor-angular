@@ -400,15 +400,42 @@ export function fifteenDigits(number: number): number {
     return Number.isFinite(number) ? Number(number.toPrecision(15)) : number;
 }
 
-/**
- * A value in the General format, as Excel shows it: a number at 15 significant digits, in its shortest form; anything
- * else as it stands. (Excel's General also drops digits to fit the column's width; that comes with the column-width
- * work.)
- */
-export function generalValue(value: string): string {
-    const number = asNumber(value);
+/** Excel's General shows at most this many characters of a number, however wide the column. */
+export const GENERAL_MAX_CHARS = 11;
 
-    return number === null ? value : String(fifteenDigits(number));
+/**
+ * A value in the General format, as Excel shows it: a number at 15 significant digits, in its shortest form, then
+ * fitted to the column: as many decimals as fit, and scientific (1.23457E+11) once even the whole part does not; at
+ * most {@link GENERAL_MAX_CHARS} characters. Anything that is not a number stands as it is.
+ */
+export function generalValue(value: string, widthChars?: number): string {
+    const number = asNumber(value);
+    if (number === null) return value;
+    const shown = fifteenDigits(number);
+    const limit = Math.max(1, Math.min(GENERAL_MAX_CHARS, Math.floor(widthChars ?? GENERAL_MAX_CHARS)));
+
+    return fitGeneral(shown, limit);
+}
+
+/** `number` in at most `limit` characters, as Excel's General shows it. */
+function fitGeneral(number: number, limit: number): string {
+    const plain = String(number);
+    if (plain.length <= limit && !plain.includes('e')) return plain;
+    const whole = String(Math.trunc(Math.abs(number))).length + (number < 0 ? 1 : 0);
+    if (whole <= limit && Math.abs(number) >= 1e-4) {
+        const decimals = Math.max(0, limit - whole - 1);
+        const rounded = Number(number.toFixed(decimals));
+        if (rounded !== 0 || number === 0) return String(rounded);
+    }
+    // Scientific: the mantissa gets what the exponent (E+11, E-07) and the sign leave.
+    for (let digits = Math.max(0, limit - 6 - (number < 0 ? 1 : 0)); digits >= 0; digits--) {
+        const [mantissa = '0', exponent = '0'] = number.toExponential(digits).split('e');
+        const trimmed = mantissa.includes('.') ? mantissa.replace(/\.?0+$/, '') : mantissa;
+        const power = Number(exponent);
+        const text = `${trimmed}E${power < 0 ? '-' : '+'}${String(Math.abs(power)).padStart(2, '0')}`;
+        if (text.length <= limit || digits === 0) return text;
+    }
+    return plain;
 }
 
 /**
@@ -417,9 +444,9 @@ export function generalValue(value: string): string {
  * Returns the value UNCHANGED whenever it cannot do better: no format, a text
  * format, a value that is not a number, or a code outside the subset above.
  */
-export function formatCellValue(value: string, code: string | undefined): string {
+export function formatCellValue(value: string, code: string | undefined, widthChars?: number): string {
     if (code === '@') return value;
-    if (code === undefined || code === '' || code === 'General') return generalValue(value);
+    if (code === undefined || code === '' || code === 'General') return generalValue(value, widthChars);
 
     const stored = asNumber(value);
     if (stored === null) return value;
