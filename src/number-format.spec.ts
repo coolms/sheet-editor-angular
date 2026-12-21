@@ -7,7 +7,7 @@
  * to come back as the raw value rather than as an approximation of itself.
  */
 import {
-    dateToSerial, editForm, formatCellValue, isDateFormat, parseDateInput, serialToDate,
+    dateToSerial, editForm, fifteenDigits, formatCellValue, generalValue, isDateFormat, parseDateInput, serialToDate,
 } from './number-format';
 
 describe('date serials', () => {
@@ -202,5 +202,26 @@ describe('editing a formatted cell', () => {
     it('leaves anything that is not a date alone', () => {
         expect(parseDateInput('Widget', 'dd/mm/yyyy')).toBeNull();
         expect(parseDateInput('21/08/2026', '#,##0.00'), 'not a date cell').toBeNull();
+    });
+});
+
+/** audi.xlsx, Закупки: the file stores the nearest binary value, and Excel shows it at 15 significant digits. */
+describe('numbers as Excel shows them', () => {
+    it('shows the stored binary value at 15 significant digits in General, as Excel does', () => {
+        expect(formatCellValue('40.299999999999997', undefined), 'D8').toBe('40.3');
+        expect(formatCellValue('68.819999999999993', 'General'), 'D12').toBe('68.82');
+        expect(formatCellValue('80.599999999999994', ''), 'F8').toBe('80.6');
+        expect(generalValue('0.1'), 'a short value as it is').toBe('0.1');
+        expect(generalValue('78 103 771'), 'text stays text').toBe('78 103 771');
+    });
+
+    it('rounds to 15 digits before a mask, so the mask never sees the binary tail', () => {
+        expect(formatCellValue('2.0049999999999999', '0.00'), 'Excel rounds 2.005 up').toBe('2.01');
+        expect(formatCellValue('80.599999999999994', '#,##0.0')).toBe('80.6');
+    });
+
+    it('keeps the number itself for anything but the eye', () => {
+        expect(fifteenDigits(40.299999999999997)).toBe(40.3);
+        expect(editForm('40.299999999999997', undefined), 'the stored text is what is edited and saved').toBe('40.299999999999997');
     });
 });

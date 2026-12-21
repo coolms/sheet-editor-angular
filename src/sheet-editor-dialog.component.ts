@@ -103,6 +103,7 @@ import {
 import { ConfirmDialogService, NativeDialogService, ToastService, UnsavedChangesService, type VfsNodeDto } from '@coolms/ui-angular';
 import { NgStyle, NgTemplateOutlet } from '@angular/common';
 import { CmsLoaderComponent } from '@coolms/core-angular';
+import { caretAt, isSecondTap } from './caret-at';
 
 /**
  * A grid surface for a native `.dsheet` template.
@@ -952,6 +953,9 @@ export function locationOf(path: string): string | null {
                                                       (keydown)="onCellKey(col + row, $any($event))"
                                                       (blur)="commitCell(col + row, $any($event.target))"
                                                       (change)="commitCell(col + row, $any($event.target))"
+                                                      [attr.inputmode]="keyboardFor(col + row)"
+                                                      (dblclick)="editAtPointer(col + row, $any($event))"
+                                                      (pointerup)="onCellTap(col + row, $any($event))"
                                                       (mousedown)="extendTo(col + row, $any($event))"></textarea>
                                             } @else {
                                             <input class="sheet-editor__input"
@@ -961,6 +965,9 @@ export function locationOf(path: string): string | null {
                                                    [value]="valueAt(col + row)"
                                                    (focus)="focusCell(col + row, $any($event.target))"
                                                    (mousedown)="extendTo(col + row, $any($event))"
+                                                   [attr.inputmode]="keyboardFor(col + row)"
+                                                   (dblclick)="editAtPointer(col + row, $any($event))"
+                                                   (pointerup)="onCellTap(col + row, $any($event))"
                                                    (input)="onCellInput($any($event.target))"
                                                    (keyup)="trackCaret($any($event.target))"
                                                    (click)="trackCaret($any($event.target))"
@@ -1215,6 +1222,7 @@ export function locationOf(path: string): string | null {
 
             <div class="sheet-editor__footer">
                 <div class="sheet-editor__foot-left">
+                    <span class="sheet-editor__mode" data-test="sheet-mode" aria-live="polite">{{ editingNow() ? 'Edit' : 'Ready' }}</span>
                     <span class="sheet-editor__status">{{ statusText() }}</span>
                     <!-- Zoom belongs in the FOOTER, not the toolbar: the toolbar
                          is the surface that already wrapped once when six font
@@ -1306,6 +1314,7 @@ export function locationOf(path: string): string | null {
         .sheet-editor__actions { display: flex; align-items: center; gap: 8px; }
         .sheet-editor__dirty { color: var(--cms-warning-text); font-size: .75rem; }
         .sheet-editor__status { color: var(--cms-text-muted); }
+        .sheet-editor__mode { min-width: 3.5em; font-weight: 600; }
         .sheet-editor__foot-left { display: flex; align-items: center; gap: 12px; }
         .sheet-editor__zoom { display: flex; align-items: center; gap: 2px; }
         /* Fixed width and tabular figures so the footer does not shuffle
@@ -3264,8 +3273,8 @@ export class SheetEditorDialogComponent {
 
         // F2 is the spreadsheet's own "now I am editing this" -- it is how an
         // author says the arrow keys should move the caret and not the cell.
-        // Enter on a selected cell says the same; while editing, Enter commits.
-        if ('F2' === event.key || ('Enter' === event.key && !this.editing && !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey)) {
+        // Enter, as in Excel, commits and moves down whether or not the cell was being edited.
+        if ('F2' === event.key) {
             event.preventDefault();
             this.editing = true;
 
@@ -3301,6 +3310,43 @@ export class SheetEditorDialogComponent {
     private set editing(on: boolean) { this.editingNow.set(on); }
     /** The focused cell is being edited (shown with a caret), not merely selected. */
     protected readonly editingNow = signal(false);
+
+    /** A phone's keyboard comes up for the cell being edited, not for one merely selected (a tap selects). */
+    protected keyboardFor(ref: string): string | null {
+        return this.editingNow() && this.activeRef() === ref ? null : 'none';
+    }
+
+    /**
+     * A double click edits the cell, the caret where the pointer was, as in Excel: not the word the browser would
+     * select. The text's start is the input's left edge plus its padding, less what it has scrolled.
+     */
+    protected editAtPointer(ref: string, event: MouseEvent): void {
+        if (this.readOnly()) return;
+        const input = event.target as HTMLInputElement | HTMLTextAreaElement;
+        this.editing = true;
+        const style = getComputedStyle(input);
+        const box = input.getBoundingClientRect();
+        const x = event.clientX - box.left - (Number.parseFloat(style.paddingLeft) || 0) + input.scrollLeft;
+        const context = document.createElement('canvas').getContext('2d');
+        if (context !== null) context.font = style.font;
+        const at = caretAt(input.value, x, (run) => context?.measureText(run).width ?? run.length * 7);
+        input.setSelectionRange(at, at);
+        this.trackCaret(input);
+        void ref;
+    }
+
+    /** On a phone, a tap selects and a second tap on the same cell edits, as a double click does. */
+    protected onCellTap(ref: string, event: PointerEvent): void {
+        if (event.pointerType !== 'touch') return;
+        if (isSecondTap(this.lastTap, ref, event.timeStamp)) {
+            this.lastTap = null;
+            this.editAtPointer(ref, event);
+            return;
+        }
+        this.lastTap = { ref, at: event.timeStamp };
+    }
+
+    private lastTap: { readonly ref: string; readonly at: number } | null = null;
 
     /** Typing is what turns a selected cell into an edited one. */
     protected onCellInput(input: HTMLInputElement | HTMLTextAreaElement): void {
