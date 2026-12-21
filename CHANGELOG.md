@@ -11,6 +11,8 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **The note on opening a workbook says what a save does**: its first line reads "Saving here will change this file:", above what a save would remove or change.
+
 - **A cell that holds only borders keeps them**: clearing its bold, italic, wrap or colours no longer deletes it with its ruled edges, as the server already keeps it.
 
 - **What a save of a workbook would lose stands first** in the note above the grid, before the other things the read could not carry.
