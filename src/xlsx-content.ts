@@ -63,7 +63,7 @@ export function xlsxLossLines(read: Pick<XlsxRead, 'source' | 'losses'>): string
     if (read.source === 'part' || !read.losses?.length) return [];
     // The items a save would change come first, in the server's order, each "what: N cells".
     const items = read.losses.filter(l => l.unit && UNITS[l.unit]).map(l => {
-        const [one, many] = UNITS[l.unit!]!;
+        const [one, many] = UNITS[l.unit!];
         return `${l.what}: ${l.count} ${l.count === 1 ? one : many}`;
     });
     return [...items, ...[...read.losses].filter(l => !(l.unit && UNITS[l.unit]))
