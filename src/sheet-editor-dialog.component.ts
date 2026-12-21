@@ -2682,7 +2682,13 @@ export class SheetEditorDialogComponent {
 
         // A computed value wears the cell's format too: a SUM under
         // `#,##0.00` shows as money, exactly as it will in the document.
-        return formatCellValue(displayValue(value), cell.numberFormat);
+        return formatCellValue(displayValue(value), cell.numberFormat, this.widthCharsOf(ref));
+    }
+
+    /** The width of a cell's column in Excel's characters (its default, 8.43, when the sheet states none). */
+    private widthCharsOf(ref: string): number {
+        const letters = /^[A-Z]+/.exec(ref)?.[0] ?? '';
+        return this.doc()?.sheets[this.activeSheet()]?.columnWidths?.[letters] ?? 8.43;
     }
 
     /**
@@ -2705,7 +2711,7 @@ export class SheetEditorDialogComponent {
 
         return this.activeRef() === ref
             ? editForm(raw, cell?.numberFormat)
-            : formatCellValue(raw, cell?.numberFormat);
+            : formatCellValue(raw, cell?.numberFormat, this.widthCharsOf(ref));
     }
 
     /**
