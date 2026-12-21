@@ -807,7 +807,7 @@ export function locationOf(path: string): string | null {
                 <div class="sheet-editor__losses" role="status" data-test="xlsx-losses">
                     <i class="bi bi-info-circle" aria-hidden="true"></i>
                     <div>
-                        <div>This file was read afresh, and not everything in it can be edited here:</div>
+                        <div data-test="xlsx-losses-lead">Saving here will change this file:</div>
                         <ul>
                             @for (line of losses(); track line) { <li>{{ line }}</li> }
                         </ul>

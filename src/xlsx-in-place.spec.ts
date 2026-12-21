@@ -117,6 +117,8 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
             expect((fixture.nativeElement.querySelector('input[aria-label="A1"]') as HTMLInputElement).value).toBe('opening balance');
             expect(lossBlock(fixture)?.textContent).toContain('Chart ×2: kept as they are, not editable here');
+            // Its first line says what a save does, in the words decided 2026-12-21.
+            expect(lossBlock(fixture)?.querySelector('[data-test="xlsx-losses-lead"]')?.textContent?.trim()).toBe('Saving here will change this file:');
 
             edit(fixture, 'mine');
             click(fixture, 'Save');
