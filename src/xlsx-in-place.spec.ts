@@ -35,6 +35,23 @@ describe('The sheet editor edits an .xlsx in place', () => {
         expect(xlsxLossLines({ source: 'part', losses })).toEqual([]);
     });
 
+    it('lists each item a save would change on a line of its own, in the order the server gives, with what its count counts', () => {
+        // audi.xlsx, as the server counts it: one line per item, so a line goes when its item is done (decided 2026-12-21).
+        expect(xlsxLossLines({ source: 'package', losses: [
+            { what: 'links inside the workbook', count: 7, reason: '', kept: false, unit: 'link' },
+            { what: 'hidden columns', count: 1, reason: '', kept: false, unit: 'column' },
+            { what: 'print settings (margins, headers and footers, breaks, print areas)', count: 8, reason: '', kept: false, unit: 'sheet' },
+            { what: 'colours taken from the workbook\'s theme', count: 5715, reason: '', kept: false, unit: 'cell' },
+            { what: 'Formatting applied to part of a cell\'s text was flattened to plain text.', count: 150, reason: '', kept: false },
+        ] })).toEqual([
+            'links inside the workbook: 7 links',
+            'hidden columns: 1 column',
+            'print settings (margins, headers and footers, breaks, print areas): 8 sheets',
+            'colours taken from the workbook\'s theme: 5715 cells',
+            'Formatting applied to part of a cell\'s text was flattened to plain text. (150 times)',
+        ]);
+    });
+
     it('the sentence naming what a save would lose stays first, whatever the other notes count', () => {
         const sentence = 'This workbook has charts, pictures or shapes that saving here would remove or change.';
         expect(xlsxLossLines({ source: 'package', losses: [
