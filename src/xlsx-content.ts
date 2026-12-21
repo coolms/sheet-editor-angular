@@ -21,7 +21,16 @@ export interface XlsxLoss {
     readonly count: number;
     readonly reason?: string | null;
     readonly kept: boolean;
+    /**
+     * What `count` counts, for one of the items a save of this workbook would change (decided 2026-12-21: one line per
+     * item, in the server's order, so a line goes when its item is done). Absent on the reader's other notes.
+     */
+    readonly unit?: 'cell' | 'sheet' | 'column' | 'row' | 'link' | null;
 }
+
+const UNITS: Readonly<Record<string, readonly [string, string]>> = {
+    cell: ['cell', 'cells'], sheet: ['sheet', 'sheets'], column: ['column', 'columns'], row: ['row', 'rows'], link: ['link', 'links'],
+};
 
 /** One read of an `.xlsx`: the grid, the version it is at, where it came from, and what it could not carry. */
 export interface XlsxRead {
@@ -52,7 +61,12 @@ export function xlsxContentUrl(path: string): string {
  */
 export function xlsxLossLines(read: Pick<XlsxRead, 'source' | 'losses'>): string[] {
     if (read.source === 'part' || !read.losses?.length) return [];
-    return [...read.losses]
+    // The items a save would change come first, in the server's order, each "what: N cells".
+    const items = read.losses.filter(l => l.unit && UNITS[l.unit]).map(l => {
+        const [one, many] = UNITS[l.unit!];
+        return `${l.what}: ${l.count} ${l.count === 1 ? one : many}`;
+    });
+    return [...items, ...[...read.losses].filter(l => !(l.unit && UNITS[l.unit]))
         // A whole sentence the server says first (what a save of this workbook would lose) keeps its place at the top.
         .sort((a, b) => Number(isSentence(b)) - Number(isSentence(a)) || b.count - a.count)
         .map(l => {
@@ -63,7 +77,7 @@ export function xlsxLossLines(read: Pick<XlsxRead, 'source' | 'losses'>): string
             return l.kept
                 ? `${what}: kept as ${l.count === 1 ? 'it is' : 'they are'}, not editable here`
                 : `${what}: ${l.reason?.trim() || 'a save from the editor drops it'}`;
-        });
+        })];
 }
 
 /** A dropped thing the server names in a whole sentence of its own (it ends with a period). */
