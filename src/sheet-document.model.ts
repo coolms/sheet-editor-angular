@@ -377,7 +377,10 @@ function isBlank(cell: SheetCellDto): boolean {
         && cell.align === undefined
         && cell.wrap !== true
         && cell.valign === undefined
-        && cell.link === undefined;
+        && cell.link === undefined
+        // A cell holding ONLY ruled edges is not blank either: an author who boxed a range drew lines on empty cells,
+        // and the backend keeps them; dropped here, the box went the moment bold or a colour was cleared on it.
+        && (cell.borders === undefined || Object.keys(cell.borders).length === 0);
 }
 
 /**

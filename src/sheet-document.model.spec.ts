@@ -55,6 +55,7 @@ import {
     withoutSheet,
     withRenamedSheet,
     withBold,
+    withItalic,
     withColumnWidth,
     withNumberFormat,
 } from './sheet-document.model';
@@ -220,6 +221,15 @@ describe('sheet document model', () => {
         it('drops a cell once nothing is left worth storing', () => {
             expect(withNumberFormat({ numberFormat: '@' }, undefined)).toBeNull();
             expect(withBold({ bold: true }, false)).toBeNull();
+        });
+
+        it('keeps a cell that holds only ruled edges when its last style goes, as the backend does', () => {
+            // An author boxed a range: the inner cells hold nothing but lines. Clearing bold on one kept its box.
+            const boxed = { bold: true, borders: { top: 'thin #000000' } };
+            expect(withBold(boxed, false)).toEqual({ borders: { top: 'thin #000000' } });
+            expect(withItalic({ italic: true, borders: { left: 'thin #000000' } }, false)).toEqual({ borders: { left: 'thin #000000' } });
+            // No edges left, nothing left: the cell goes.
+            expect(withBold({ bold: true, borders: {} }, false)).toBeNull();
         });
 
         it('toggles weight without disturbing the format', () => {

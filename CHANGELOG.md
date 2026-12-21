@@ -11,6 +11,8 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A cell that holds only borders keeps them**: clearing its bold, italic, wrap or colours no longer deletes it with its ruled edges, as the server already keeps it.
+
 - **What a save of a workbook would lose stands first** in the note above the grid, before the other things the read could not carry.
 
 - An Excel file the server opens read only, because it holds what a save would lose, is shown with the reason and cannot be changed or saved.
