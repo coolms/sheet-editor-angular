@@ -2,7 +2,11 @@ import {
     type CellPaint, fontStack, linePx, paintCell, roomBeside, runningSide, type ShownCell, standingPx, UNPAINTED,
 } from './cell-look';
 import { type Row, runsOver } from './running-text';
-import { type OddTrack, pxBefore, trackAt } from './grid-tracks';
+import { type OddTrack, pxBefore, shownAway, trackAt } from './grid-tracks';
+import {
+    hiddenColumnsOf, hiddenRowsOf, hiddenSheetsOf, LAST, shownSheetsOf, shownWithin, withLinesHidden, withLinesShown, withSheetHidden,
+    withSheetShown,
+} from './hidden-lines';
 import { dateToSerial } from './number-format';
 import {
     autoFilterOf,
@@ -1972,5 +1976,73 @@ describe('a number wider than its column', () => {
         expect(place).toEqual({ 'justify-content': 'flex-end', 'align-items': 'flex-start' });
         expect(pieces[0].style).toMatchObject({ color: '#FF0000' });
         expect(paint({ value: '1' }, '12345678901234', { kind: () => 'number' }).text).toMatchObject({ color: 'transparent' });
+    });
+});
+
+describe('what a workbook hides', () => {
+    const SHEET = { cells: { A1: { value: '1' } }, hiddenRows: [2, 3], hiddenColumns: ['B', 'D'] };
+
+    it('hides rows and shows them again, in order, and says nothing when none is left', () => {
+        expect(withLinesHidden(SHEET, 'row', 5, 6).hiddenRows).toEqual([2, 3, 5, 6]);
+        expect(withLinesHidden({ cells: {} }, 'row', 9, 10).hiddenRows).toEqual([9, 10]);
+        expect(withLinesHidden(withLinesHidden(SHEET, 'row', 10, 10), 'row', 1, 1).hiddenRows, 'as numbers').toEqual([1, 2, 3, 10]);
+        expect(withLinesShown(SHEET, 'row', 3, 8).hiddenRows).toEqual([2]);
+        expect(withLinesShown(SHEET, 'row', 1, LAST.row)).toEqual({ cells: SHEET.cells, hiddenColumns: SHEET.hiddenColumns });
+        expect(SHEET.hiddenRows, 'the sheet given stays').toEqual([2, 3]);
+    });
+
+    it('says columns hidden to the last one by the first of them, as the file does', () => {
+        const { hiddenColumns, hiddenColumnsFrom } = withLinesHidden(SHEET, 'column', columnToIndex('E'), LAST.column);
+        expect([hiddenColumns, hiddenColumnsFrom], 'D stands right before them').toEqual([['B'], 'D']);
+        const from = { cells: {}, hiddenColumnsFrom: 'D' };
+        expect([...hiddenColumnsOf(from)].slice(0, 2)).toEqual([4, 5]);
+        expect(hiddenColumnsOf(from).size).toBe(LAST.column - 3);
+        const shown = withLinesShown(from, 'column', 6, 6);
+        expect([shown.hiddenColumns, shown.hiddenColumnsFrom]).toEqual([['D', 'E'], 'G']);
+        expect(withLinesShown(from, 'column', 4, LAST.column)).toEqual({ cells: {} });
+        expect(withLinesHidden({ cells: {} }, 'column', 27, 28).hiddenColumns).toEqual(['AA', 'AB']);
+    });
+
+    it('is the same sheet when nothing changes, and stays inside it', () => {
+        expect(withLinesHidden(SHEET, 'row', 2, 3)).toBe(SHEET);
+        expect(withLinesShown(SHEET, 'row', 4, 9)).toBe(SHEET);
+        expect(withLinesHidden(SHEET, 'row', -3, 0)).toBe(SHEET);
+        expect(withLinesHidden({ cells: {} }, 'row', LAST.row, LAST.row + 5).hiddenRows).toEqual([LAST.row]);
+        expect([hiddenRowsOf(undefined).size, hiddenColumnsOf({ cells: {} }).size]).toEqual([0, 0]);
+    });
+
+    it('counts the lines shown among some, few hidden or many', () => {
+        const many = new Set(Array.from({ length: 100 }, (_, i) => i + 5));
+        expect(shownWithin(1, 6, many)).toBe(4);
+        expect(shownWithin(1, 200, many)).toBe(100);
+        expect(shownWithin(4, 6, new Set([5, 90]))).toBe(2);
+        expect(shownWithin(1, 0, many), 'none before the first').toBe(0);
+    });
+
+    it('steps over hidden lines without counting them, and stops at the ends', () => {
+        const hidden = new Set([2, 3, 9, 10]);
+        expect(shownAway(1, 1, 10, hidden)).toBe(4);
+        expect(shownAway(4, -1, 10, hidden)).toBe(1);
+        expect(shownAway(1, 3, 10, hidden)).toBe(6);
+        expect(shownAway(0, 1, 10, new Set([1]))).toBe(2);
+        expect(shownAway(4, 0, 10, hidden)).toBe(4);
+        expect(shownAway(50, 1, 10, new Set()), 'from past the end').toBe(10);
+    });
+
+    it('hides a sheet unless it is the last one shown, and offers those hidden, but not one kept from the list', () => {
+        const book = {
+            version: 1 as const,
+            sheets: { A: { cells: {} }, B: { cells: {} }, C: { cells: {} } },
+            sheetOrder: ['C', 'B', 'A'],
+            sheetStates: { B: 'veryHidden' as const },
+        };
+        const one = withSheetHidden(book, 'C');
+        expect([shownSheetsOf(book), shownSheetsOf(one), hiddenSheetsOf(one)]).toEqual([['C', 'A'], ['A'], ['C']]);
+        expect(withSheetHidden(one, 'A'), 'the last one shown').toBe(one);
+        expect(withSheetHidden(one, 'C'), 'hidden already').toBe(one);
+        expect(withSheetShown(one, 'B'), 'kept from the list').toBe(one);
+        expect(withSheetShown(one, 'C')).toEqual(book);
+        const { sheetStates: _states, ...plain } = book;
+        expect(withSheetShown({ ...plain, sheetStates: { C: 'hidden' } }, 'C'), 'no empty list of states').toEqual(plain);
     });
 });

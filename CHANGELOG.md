@@ -11,6 +11,10 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **Hidden sheets, rows and columns stay hidden, and can be hidden and shown again**: the sheets to choose from are those
+  shown, with Hide sheet and Unhide sheet beside them; a right-click on a row or column header opens its menu with Hide
+  and Unhide; a double line marks where something is hidden. The keys go over what is hidden, formulas still read it, and
+  a merged cell is drawn in the part of it that is shown.
 - **A cell is drawn with its whole format, as in Excel**: single, double and accounting lines under the text, a line
   through it, raised and lowered text, indents, text turned to any angle or set one letter under the other, text shrunk
   to its column, repeated over it, spread over its width or centred across the empty cells beside it, text in several

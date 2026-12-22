@@ -66,7 +66,6 @@ import {
     refsInRange,
     type MergeBox,
     mergeCovering,
-    mergeSpan,
     NUMBER_FORMATS,
     parseRange,
     parseRef,
@@ -113,7 +112,11 @@ import { ConfirmDialogService, NativeDialogService, ToastService, UnsavedChanges
 import { NgStyle, NgTemplateOutlet } from '@angular/common';
 import { CmsLoaderComponent } from '@coolms/core-angular';
 import { caretAt, isSecondTap } from './caret-at';
-import { type OddTrack, pxBefore, trackAt } from './grid-tracks';
+import { type OddTrack, pxBefore, shownAway, trackAt } from './grid-tracks';
+import {
+    type Axis, hiddenColumnsOf, hiddenRowsOf, hiddenSheetsOf, LAST, shownSheetsOf, shownWithin, withLinesHidden, withLinesShown,
+    withSheetHidden, withSheetShown,
+} from './hidden-lines';
 
 /**
  * A grid surface for a native `.dsheet` template.
@@ -201,7 +204,7 @@ export function locationOf(path: string): string | null {
                             aria-label="Active sheet"
                             [value]="activeSheet()"
                             (change)="selectSheet($any($event.target).value)">
-                        @for (name of sheetNames(); track name) {
+                        @for (name of shownSheets(); track name) {
                             <option [value]="name" [selected]="name === activeSheet()">{{ name }}</option>
                         }
                     </select>
@@ -217,6 +220,38 @@ export function locationOf(path: string): string | null {
                             (click)="deleteSheet()">
                         <i class="bi bi-trash"></i>
                     </button>
+                    <button class="cms-btn cms-btn-sm"
+                            title="Hide sheet"
+                            aria-label="Hide sheet"
+                            [disabled]="!canDeleteSheet() || readOnly()"
+                            (click)="hideSheet()">
+                        <i class="bi bi-eye-slash"></i>
+                    </button>
+                    <button class="cms-btn cms-btn-sm" #unhideButton
+                            title="Unhide sheet"
+                            aria-label="Unhide sheet"
+                            aria-haspopup="menu"
+                            [attr.aria-expanded]="unhideOpen()"
+                            [disabled]="0 === hiddenSheets().length || readOnly()"
+                            (click)="unhideOpen.set(!unhideOpen())">
+                        <i class="bi bi-eye"></i>
+                    </button>
+                    @if (unhideOpen()) {
+                        <ng-template cdkConnectedOverlay
+                                     [cdkConnectedOverlayOrigin]="unhideButton"
+                                     [cdkConnectedOverlayOpen]="true"
+                                     [cdkConnectedOverlayPositions]="cellMenuPositions"
+                                     [cdkConnectedOverlayPush]="true"
+                                     (overlayOutsideClick)="closeUnhide($event, unhideButton)"
+                                     (detach)="unhideOpen.set(false)">
+                            <div class="sheet-editor__context sheet-editor__context--sheets" role="menu" aria-label="Unhide sheet">
+                                @for (name of hiddenSheets(); track name) {
+                                    <button type="button" role="menuitem" class="sheet-editor__option"
+                                            (click)="unhideSheet(name)">{{ name }}</button>
+                                }
+                            </div>
+                        </ng-template>
+                    }
                 </span>
                 <div class="sheet-editor__actions">
                     @if (dirty()) {
@@ -868,8 +903,10 @@ export function locationOf(path: string): string | null {
                                         role="button"
                                         [style.left.px]="frozenLeftPx(col)"
                                         [class.sheet-editor__head--selected]="isColumnSelected(col)"
+                                        [class.sheet-editor__head--after-hidden]="hiddenBefore('column', col)"
                                         [attr.aria-label]="'Select column ' + col"
                                         [title]="headerHint"
+                                        (contextmenu)="openHeadMenu('column', col, $any($event))"
                                         (mousedown)="selectColumn(col, $any($event))">{{ col }}<!--
                                         --><span class="sheet-editor__grip"
                                               role="separator"
@@ -881,8 +918,10 @@ export function locationOf(path: string): string | null {
                                     <th class="sheet-editor__col-head"
                                         role="button"
                                         [class.sheet-editor__head--selected]="isColumnSelected(col)"
+                                        [class.sheet-editor__head--after-hidden]="hiddenBefore('column', col)"
                                         [attr.aria-label]="'Select column ' + col"
                                         [title]="headerHint"
+                                        (contextmenu)="openHeadMenu('column', col, $any($event))"
                                         (mousedown)="selectColumn(col, $any($event))">{{ col }}<!--
                                         --><span class="sheet-editor__grip"
                                               role="separator"
@@ -904,31 +943,33 @@ export function locationOf(path: string): string | null {
                             <ng-template #cellTpl let-col let-row="row">
                                         <!-- A cell swallowed by a merge emits NO <td> at all. Rendering
                                              one and hiding it with CSS would leave a focusable input
-                                             inside a region that does not exist in the workbook. -->
-                                        @if (!isCovered(col + row)) {
+                                             inside a region that does not exist in the workbook.
+                                             A merge whose first rows or columns are hidden is drawn in
+                                             the first place of it that is shown, as in Excel. -->
+                                        @if (drawnAt(col, row); as ref) {
                                         <!-- ONE call per cell, not one per property: separate bindings each
                                              re-read the cell and built a fresh object on every change
                                              detection, which multiplies by every rendered cell. -->
-                                        @let paint = paintAt(col + row);
-                                        @let span = spanAt(col + row);
+                                        @let paint = paintAt(ref);
+                                        @let span = spanAt(ref);
                                         <td class="sheet-editor__cell" #cellEl
-                                            (contextmenu)="openContextMenu(col + row, $any($event))"
+                                            (contextmenu)="openContextMenu(ref, $any($event))"
                                             [class.sheet-editor__cell--bold]="paint.bold"
-                                            [class.sheet-editor__cell--formula]="isFormula(col + row)"
-                                            [class.sheet-editor__cell--error]="isFormulaError(col + row)"
-                                            [class.sheet-editor__cell--unresolved]="isUnresolvedFormula(col + row)"
-                                            [attr.title]="titleAt(col + row)"
-                                            [class.sheet-editor__cell--merged]="isMerged(col + row)"
-                                            [class.sheet-editor__cell--in-range]="isInSelection(col + row)"
-                                            [class.sheet-editor__cell--active]="activeRef() === col + row"
-                                            [class.sheet-editor__cell--match]="isMatch(col + row)"
+                                            [class.sheet-editor__cell--formula]="isFormula(ref)"
+                                            [class.sheet-editor__cell--error]="isFormulaError(ref)"
+                                            [class.sheet-editor__cell--unresolved]="isUnresolvedFormula(ref)"
+                                            [attr.title]="titleAt(ref)"
+                                            [class.sheet-editor__cell--merged]="isMerged(ref)"
+                                            [class.sheet-editor__cell--in-range]="isInSelection(ref)"
+                                            [class.sheet-editor__cell--active]="activeRef() === ref"
+                                            [class.sheet-editor__cell--match]="isMatch(ref)"
                                             [class.sheet-editor__cell--frozen-row]="isFrozenRow(row)"
                                             [class.sheet-editor__cell--frozen-col]="isFrozenColumn(col)"
                                             [style.top.px]="isFrozenRow(row) ? frozenTopPx(row) : null"
                                             [style.left.px]="isFrozenColumn(col) ? frozenLeftPx(col) : null"
                                             [attr.colspan]="span.colspan"
                                             [attr.rowspan]="span.rowspan"
-                                            [style.--row.px]="span.rowspan > 1 ? boxOf(col + row).height : null"
+                                            [style.--row.px]="span.rowspan > 1 ? boxOf(ref).height : null"
                                             [style.outline-offset.px]="-2"
                                             [ngStyle]="paint.box">
                                             <!-- A checkbox cell draws the CONTROL rather than
@@ -936,13 +977,13 @@ export function locationOf(path: string): string | null {
                                                  is not what an author drew a tick box for. The
                                                  value underneath is still TRUE/FALSE, which is
                                                  exactly what the workbook carries. -->
-                                            @if (isCheckbox(col + row)) {
+                                            @if (isCheckbox(ref)) {
                                             <input class="sheet-editor__checkbox"
                                                    type="checkbox"
-                                                   [attr.aria-label]="col + row"
-                                                   [checked]="isChecked(col + row)"
-                                                   (focus)="focusCell(col + row)"
-                                                   (change)="toggleCheckbox(col + row, $any($event.target).checked)" />
+                                                   [attr.aria-label]="ref"
+                                                   [checked]="isChecked(ref)"
+                                                   (focus)="focusCell(ref)"
+                                                   (change)="toggleCheckbox(ref, $any($event.target).checked)" />
                                             } @else {
                                             <!-- A wrapped cell is a TEXTAREA,
                                                  because an <input> is
@@ -954,37 +995,37 @@ export function locationOf(path: string): string | null {
                                             @if (paint.wrap) {
                                             <textarea class="sheet-editor__input sheet-editor__input--wrap"
                                                       [readOnly]="readOnly()"
-                                                      [attr.aria-label]="col + row"
+                                                      [attr.aria-label]="ref"
                                                       [style]="paint.text"
-                                                      [value]="valueAt(col + row)"
-                                                      (focus)="focusCell(col + row, $any($event.target))"
+                                                      [value]="valueAt(ref)"
+                                                      (focus)="focusCell(ref, $any($event.target))"
                                                       (input)="onCellInput($any($event.target))"
                                                       (keyup)="trackCaret($any($event.target))"
                                                       (click)="trackCaret($any($event.target))"
-                                                      (keydown)="onCellKey(col + row, $any($event))"
-                                                      (blur)="commitCell(col + row, $any($event.target))"
-                                                      (change)="commitCell(col + row, $any($event.target))"
-                                                      [attr.inputmode]="keyboardFor(col + row)"
-                                                      (dblclick)="editAtPointer(col + row, $any($event))"
-                                                      (pointerup)="onCellTap(col + row, $any($event))"
-                                                      (mousedown)="extendTo(col + row, $any($event))"></textarea>
+                                                      (keydown)="onCellKey(ref, $any($event))"
+                                                      (blur)="commitCell(ref, $any($event.target))"
+                                                      (change)="commitCell(ref, $any($event.target))"
+                                                      [attr.inputmode]="keyboardFor(ref)"
+                                                      (dblclick)="editAtPointer(ref, $any($event))"
+                                                      (pointerup)="onCellTap(ref, $any($event))"
+                                                      (mousedown)="extendTo(ref, $any($event))"></textarea>
                                             } @else {
                                             <input class="sheet-editor__input"
                                                    [readOnly]="readOnly()"
-                                                   [attr.aria-label]="col + row"
+                                                   [attr.aria-label]="ref"
                                                    [style]="paint.text"
-                                                   [value]="valueAt(col + row)"
-                                                   (focus)="focusCell(col + row, $any($event.target))"
-                                                   (mousedown)="extendTo(col + row, $any($event))"
-                                                   [attr.inputmode]="keyboardFor(col + row)"
-                                                   (dblclick)="editAtPointer(col + row, $any($event))"
-                                                   (pointerup)="onCellTap(col + row, $any($event))"
+                                                   [value]="valueAt(ref)"
+                                                   (focus)="focusCell(ref, $any($event.target))"
+                                                   (mousedown)="extendTo(ref, $any($event))"
+                                                   [attr.inputmode]="keyboardFor(ref)"
+                                                   (dblclick)="editAtPointer(ref, $any($event))"
+                                                   (pointerup)="onCellTap(ref, $any($event))"
                                                    (input)="onCellInput($any($event.target))"
                                                    (keyup)="trackCaret($any($event.target))"
                                                    (click)="trackCaret($any($event.target))"
-                                                   (keydown)="onCellKey(col + row, $any($event))"
-                                                   (blur)="commitCell(col + row, $any($event.target))"
-                                                   (change)="commitCell(col + row, $any($event.target))" />
+                                                   (keydown)="onCellKey(ref, $any($event))"
+                                                   (blur)="commitCell(ref, $any($event.target))"
+                                                   (change)="commitCell(ref, $any($event.target))" />
                                             }
                                             <!-- What a text control cannot show, drawn over it: the control
                                                  keeps the focus, the keys and the text being edited. -->
@@ -999,15 +1040,15 @@ export function locationOf(path: string): string | null {
                                             <!-- A dropdown cell keeps its text input — an author
                                                  may still need to type a token into it — and gains
                                                  an arrow that offers the allowed values. -->
-                                            @if (hasOptions(col + row)) {
+                                            @if (hasOptions(ref)) {
                                                 <button type="button"
                                                         class="sheet-editor__options-btn"
-                                                        [attr.aria-label]="'Options for ' + col + row"
-                                                        [attr.aria-expanded]="openOptionsRef() === col + row"
-                                                        (mousedown)="toggleOptions(col + row, $any($event))">
+                                                        [attr.aria-label]="'Options for ' + ref"
+                                                        [attr.aria-expanded]="openOptionsRef() === ref"
+                                                        (mousedown)="toggleOptions(ref, $any($event))">
                                                     <i class="bi bi-caret-down-fill"></i>
                                                 </button>
-                                                @if (openOptionsRef() === col + row) {
+                                                @if (openOptionsRef() === ref) {
                                                     <!-- In the overlay layer, against the cell: below it,
                                                          above it when there is no room below. -->
                                                     <ng-template cdkConnectedOverlay
@@ -1018,15 +1059,15 @@ export function locationOf(path: string): string | null {
                                                                  (detach)="closeOptions()">
                                                     <div class="sheet-editor__filter-menu sheet-editor__popup--overlay"
                                                          role="listbox"
-                                                         [attr.aria-label]="'Options for ' + col + row"
+                                                         [attr.aria-label]="'Options for ' + ref"
                                                          (mousedown)="$any($event).stopPropagation()">
                                                         <div class="sheet-editor__filter-list">
-                                                            @for (option of optionsAt(col + row); track option) {
+                                                            @for (option of optionsAt(ref); track option) {
                                                                 <button type="button"
                                                                         role="option"
                                                                         class="sheet-editor__option"
-                                                                        [attr.aria-selected]="valueAt(col + row) === option"
-                                                                        (click)="chooseOption(col + row, option)">{{ option }}</button>
+                                                                        [attr.aria-selected]="valueAt(ref) === option"
+                                                                        (click)="chooseOption(ref, option)">{{ option }}</button>
                                                             }
                                                         </div>
                                                     </div>
@@ -1036,7 +1077,7 @@ export function locationOf(path: string): string | null {
                                             <!-- In the overlay layer, against the cell: below it,
                                                  above it when there is no room below, so the grid's
                                                  scroll box never clips its last entries. -->
-                                            @if (contextRef() === col + row) {
+                                            @if (contextRef() === ref) {
                                                 <ng-template cdkConnectedOverlay
                                                              [cdkConnectedOverlayOrigin]="cellEl"
                                                              [cdkConnectedOverlayOpen]="true"
@@ -1045,7 +1086,7 @@ export function locationOf(path: string): string | null {
                                                              (detach)="closeContextMenu()">
                                                 <div class="sheet-editor__context"
                                                      role="menu"
-                                                     [attr.aria-label]="'Actions for ' + col + row"
+                                                     [attr.aria-label]="'Actions for ' + ref"
                                                      (mousedown)="$any($event).stopPropagation()">
                                                     <!-- Every item carries its glyph: the rest of this
                                                          editor's controls do, and a menu of bare labels
@@ -1120,7 +1161,7 @@ export function locationOf(path: string): string | null {
                                                  when the grid scrolls. Positioning it from a bounding
                                                  rect would need re-measuring on every scroll and would
                                                  still drift during one. -->
-                                            @if (activeRef() === col + row) {
+                                            @if (activeRef() === ref) {
                                                 @if (helperState(); as state) {
                                                     <div class="sheet-editor__helper"
                                                          (mousedown)="$any($event).preventDefault()">
@@ -1146,7 +1187,7 @@ export function locationOf(path: string): string | null {
                                             <!-- The filter dropdown, anchored inside the header cell
                                                  for the same reason as the helper above: it travels
                                                  with the cell instead of being re-measured on scroll. -->
-                                            @if (hasFilterButton(col + row)) {
+                                            @if (hasFilterButton(ref)) {
                                                 <button type="button"
                                                         class="sheet-editor__filter-btn"
                                                         [class.sheet-editor__filter-btn--on]="isColumnFiltered(col)"
@@ -1199,8 +1240,10 @@ export function locationOf(path: string): string | null {
                                         [class.sheet-editor__row-head--frozen]="isFrozenRow(row)"
                                         [style.top.px]="isFrozenRow(row) ? frozenTopPx(row) : null"
                                         [class.sheet-editor__head--selected]="isRowSelected(row)"
+                                        [class.sheet-editor__head--after-hidden]="hiddenBefore('row', row)"
                                         [attr.aria-label]="'Select row ' + row"
                                         [title]="headerHint"
+                                        (contextmenu)="openHeadMenu('row', row, $any($event))"
                                         (mousedown)="selectRow(row, $any($event))">{{ row }}<!--
                                         --><span class="sheet-editor__grip sheet-editor__grip--row"
                                               role="separator"
@@ -1237,6 +1280,55 @@ export function locationOf(path: string): string | null {
                             }
                         </tbody>
                     </table>
+                    @if (headMenu(); as head) {
+                        <ng-template cdkConnectedOverlay
+                                     [cdkConnectedOverlayOrigin]="head.origin"
+                                     [cdkConnectedOverlayOpen]="true"
+                                     [cdkConnectedOverlayPositions]="cellMenuPositions"
+                                     [cdkConnectedOverlayPush]="true"
+                                     (detach)="closeContextMenu()">
+                            <div class="sheet-editor__context"
+                                 role="menu"
+                                 [attr.aria-label]="'Actions for ' + head.axis + ' ' + head.name"
+                                 (mousedown)="$any($event).stopPropagation()">
+                                @if (head.axis === 'row') {
+                                    <button type="button" role="menuitem" class="sheet-editor__option" (click)="insertRow('above')">
+                                        <i class="bi bi-arrow-bar-up"></i>Insert row above
+                                    </button>
+                                    <button type="button" role="menuitem" class="sheet-editor__option" (click)="insertRow('below')">
+                                        <i class="bi bi-arrow-bar-down"></i>Insert row below
+                                    </button>
+                                    <button type="button" role="menuitem" class="sheet-editor__option" (click)="deleteRow()">
+                                        <i class="bi bi-trash"></i>Delete row {{ head.name }}
+                                    </button>
+                                } @else {
+                                    <button type="button" role="menuitem" class="sheet-editor__option" (click)="insertColumn('left')">
+                                        <i class="bi bi-arrow-bar-left"></i>Insert column left
+                                    </button>
+                                    <button type="button" role="menuitem" class="sheet-editor__option" (click)="insertColumn('right')">
+                                        <i class="bi bi-arrow-bar-right"></i>Insert column right
+                                    </button>
+                                    <button type="button" role="menuitem" class="sheet-editor__option" (click)="deleteColumn()">
+                                        <i class="bi bi-trash"></i>Delete column {{ head.name }}
+                                    </button>
+                                }
+                                <button type="button" role="menuitem" class="sheet-editor__option" (click)="clearContents()">
+                                    <i class="bi bi-eraser"></i>Clear contents
+                                </button>
+                                <hr class="sheet-editor__context-rule" />
+                                <button type="button" role="menuitem" class="sheet-editor__option"
+                                        [disabled]="!canHideLines(head.axis)"
+                                        (click)="hideLines(head.axis)">
+                                    <i class="bi bi-eye-slash"></i>{{ hideLabel(head.axis) }}
+                                </button>
+                                <button type="button" role="menuitem" class="sheet-editor__option"
+                                        [disabled]="!canUnhideLines(head.axis)"
+                                        (click)="unhideLines(head.axis)">
+                                    <i class="bi bi-eye"></i>Unhide {{ head.axis }}s
+                                </button>
+                            </div>
+                        </ng-template>
+                    }
                 }
             </div>
 
@@ -1449,6 +1541,9 @@ export function locationOf(path: string): string | null {
             background: var(--cms-selected);
             color: var(--cms-selected-fg);
         }
+        /* A double line where rows or columns are hidden before this one. */
+        .sheet-editor__col-head.sheet-editor__head--after-hidden { border-left: 3px double var(--cms-text-muted); }
+        .sheet-editor__row-head.sheet-editor__head--after-hidden { border-top: 3px double var(--cms-text-muted); }
         /* The resize target, sitting on the column's right edge and overhanging
            it by half its width so the grab area straddles the border the author
            is actually aiming at. position:sticky on the header is what makes
@@ -1677,6 +1772,7 @@ export function locationOf(path: string): string | null {
         .sheet-editor__context .sheet-editor__option:disabled {
             opacity: .45; cursor: default; background: transparent;
         }
+        .sheet-editor__context--sheets { max-height: 50vh; overflow: auto; }
         .sheet-editor__context-rule {
             margin: 4px 0; border: 0; border-top: 1px solid var(--cms-border);
         }
@@ -1870,7 +1966,48 @@ export class SheetEditorDialogComponent {
      */
     protected readonly losses = signal<string[]>([]);
 
-    protected readonly sheetNames = computed(() => sheetNamesOf(this.doc()));
+    /** The sheets to choose from: those shown, and the one on screen whatever the file says of it. */
+    protected readonly shownSheets = computed(() => {
+        const doc = this.doc();
+
+        return sheetNamesOf(doc).filter(name => undefined === doc?.sheetStates?.[name] || name === this.activeSheet());
+    });
+
+    /** The sheets Unhide offers. */
+    protected readonly hiddenSheets = computed(() => hiddenSheetsOf(this.doc()));
+
+    protected readonly unhideOpen = signal(false);
+
+    protected readonly floatingUnhide = inject(FloatingMenus).track(
+        () => this.unhideOpen(),
+        () => this.unhideOpen.set(false),
+    );
+
+    /** A click on the button itself is the button's own. */
+    protected closeUnhide(event: Event, button: HTMLElement): void {
+        if (!button.contains(event.target as Node | null)) this.unhideOpen.set(false);
+    }
+
+    protected hideSheet(): void {
+        const name = this.activeSheet();
+        const beside = this.sheetBeside(name);
+        this.mutateDoc(doc => withSheetHidden(doc, name));
+        if (undefined !== this.doc()?.sheetStates?.[name]) this.selectSheet(beside);
+    }
+
+    protected unhideSheet(name: string): void {
+        this.unhideOpen.set(false);
+        this.mutateDoc(doc => withSheetShown(doc, name));
+        this.selectSheet(name);
+    }
+
+    /** The shown sheet that takes the place of one that goes: the next, or the one before when it was the last. */
+    private sheetBeside(name: string): string {
+        const shown = this.shownSheets();
+        const at = shown.indexOf(name);
+
+        return shown[at + 1] ?? shown[at - 1] ?? '';
+    }
 
     /** Not the last sheet that is shown: Excel opens no workbook without one. */
     protected readonly canDeleteSheet = computed(() => canDeleteSheet(this.doc(), this.activeSheet()));
@@ -1960,8 +2097,10 @@ export class SheetEditorDialogComponent {
     private readonly extent = computed(() => {
         const sheet = this.doc()?.sheets[this.activeSheet()];
         const base = sheet ? gridExtent(sheet) : { rows: 1000, cols: 26 };
+        // Where the file hides every further column the sheet ends, as in Excel.
+        const end = undefined === sheet?.hiddenColumnsFrom ? LAST.column : columnToIndex(sheet.hiddenColumnsFrom) - 1;
 
-        return { rows: base.rows + this.grownRows(), cols: base.cols + this.grownCols() };
+        return { rows: base.rows + this.grownRows(), cols: Math.max(1, Math.min(base.cols + this.grownCols(), end)) };
     });
 
     /**
@@ -2033,7 +2172,7 @@ export class SheetEditorDialogComponent {
             }
         }
 
-        // A filtered-out row is height ZERO, and that is the whole mechanism.
+        // A hidden row is height ZERO, and that is the whole mechanism.
         // The docblock above says the offset arithmetic, the scroll height and
         // the row itself only work while all three agree -- so hiding a row by
         // giving it no height makes all three agree for free, where a separate
@@ -2107,11 +2246,7 @@ export class SheetEditorDialogComponent {
             const at = parseRef(ref);
             if (!breaksLines(cell) || '' === text || !at) continue;
 
-            const { colspan } = this.spanAt(ref);
-            const left = columnToIndex(at.column);
-            let width = 0;
-            for (let i = 0; i < colspan; i++) width += this.columnPx(indexToColumn(left + i));
-            out.set(ref, this.measureWrapped(text, width, cell));
+            out.set(ref, this.measureWrapped(text, this.boxWidthPx(ref), cell));
         }
 
         return out;
@@ -2171,12 +2306,7 @@ export class SheetEditorDialogComponent {
     }
 
     /** Total scrollable height of every row, rendered or not. */
-    private readonly totalHeight = computed(() => {
-        const d = this.usualRowPx();
-        const extra = this.heightOverrides().reduce((sum, o) => sum + (o.px - d), 0);
-
-        return this.extent().rows * d + extra;
-    });
+    private readonly totalHeight = computed(() => this.offsetOf(this.extent().rows + 1));
 
     /**
      * How many rows and columns this sheet holds in place.
@@ -2198,13 +2328,13 @@ export class SheetEditorDialogComponent {
     protected readonly frozenRows = computed(() => {
         const { rows } = this.frozen();
 
-        return Array.from({ length: Math.min(rows, this.extent().rows) }, (_, i) => i + 1);
+        return this.shownFrom(1, Math.min(rows, this.extent().rows), this.hiddenRows());
     });
 
     protected readonly frozenColumns = computed(() => {
         const { columns } = this.frozen();
 
-        return Array.from({ length: Math.min(columns, this.extent().cols) }, (_, i) => indexToColumn(i + 1));
+        return this.shownFrom(1, Math.min(columns, this.extent().cols), this.hiddenColumns()).map(indexToColumn);
     });
 
     /**
@@ -2225,9 +2355,10 @@ export class SheetEditorDialogComponent {
         // a guess from the usual height is off by the sum of every taller row
         // above, and a screenful of those is a blank grid.
         const at = (px: number): number => trackAt(px, this.usualRowPx(), this.heightOverrides());
-        const [top, bottom] = [at(this.scrollTop()), at(this.scrollTop() + this.viewportHeight())];
-        let first = Math.max(1, top - buffer);
-        let last = Math.min(rows, bottom + buffer);
+        // The buffer is counted over the rows that are THERE, or a run of hidden ones would use it up.
+        const hidden = this.hiddenRows();
+        let first = shownAway(at(this.scrollTop()), -buffer, rows, hidden);
+        let last = shownAway(at(this.scrollTop() + this.viewportHeight()), buffer, rows, hidden);
 
         const sheet = this.doc()?.sheets[this.activeSheet()];
         for (const range of sheet?.merges ?? []) {
@@ -2243,29 +2374,13 @@ export class SheetEditorDialogComponent {
         // twin in `visibleColumns` spells out.
         first = Math.max(first, this.frozen().rows + 1);
 
-        const window = Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => first + i);
-
-        const hidden = this.hiddenRows();
-        if (0 === hidden.size) return window;
-
-        // With rows collapsed to nothing the buffer has to be counted over the
-        // rows that are still THERE, or a run of hidden ones uses it up. Only
-        // pays the full walk while a filter is actually hiding something.
-        const shown: number[] = [];
-        for (let row = this.frozen().rows + 1; row <= rows; row++) {
-            if (!hidden.has(row)) shown.push(row);
-        }
-
-        const from = (row: number): number => {
-            const index = shown.findIndex(one => one >= row);
-
-            return -1 === index ? shown.length - 1 : index;
-        };
-        const firstIndex = Math.max(0, from(top) - buffer);
-        const lastIndex = Math.min(shown.length - 1, from(bottom) + buffer);
-
-        return shown.slice(firstIndex, lastIndex + 1);
+        return this.shownFrom(first, last, hidden);
     });
+
+    /** The rows or columns `from` to `to` that are not hidden. */
+    private shownFrom(from: number, to: number, hidden: ReadonlySet<number>): number[] {
+        return Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i).filter(line => !hidden.has(line));
+    }
 
     /**
      * Columns that state a width, sorted by INDEX -- the column axis's twin of
@@ -2273,15 +2388,16 @@ export class SheetEditorDialogComponent {
      */
     private readonly widthOverrides = computed(() => {
         const sheet = this.doc()?.sheets[this.activeSheet()];
-        const out: Array<{ index: number; px: number }> = [];
+        const out = new Map<number, number>();
         for (const [letters, width] of Object.entries(sheet?.columnWidths ?? {})) {
             const index = columnToIndex(letters);
-            if (index > 0) {
-                out.push({ index, px: columnWidthToPx(width) });
-            }
+            if (index > 0) out.set(index, columnWidthToPx(width));
         }
+        // No width at all, whatever a hidden column states: what is added up and what is drawn stay one number.
+        const { cols } = this.extent();
+        for (const index of this.hiddenColumns()) if (index <= cols) out.set(index, 0);
 
-        return out.sort((a, b) => a.index - b.index);
+        return [...out].map(([index, px]) => ({ index, px })).sort((a, b) => a.index - b.index);
     });
 
     /** Pixels from the left of the grid to the left edge of column `index` (1-based). */
@@ -2289,12 +2405,7 @@ export class SheetEditorDialogComponent {
         return pxBefore(index, this.usualColumnPx(), this.widthOverrides());
     }
 
-    private readonly totalWidth = computed(() => {
-        const d = this.usualColumnPx();
-        const extra = this.widthOverrides().reduce((sum, o) => sum + (o.px - d), 0);
-
-        return this.extent().cols * d + extra;
-    });
+    private readonly totalWidth = computed(() => this.colOffsetOf(this.extent().cols + 1));
 
     /**
      * The columns actually rendered -- the horizontal twin of
@@ -2307,8 +2418,9 @@ export class SheetEditorDialogComponent {
         const buffer = SheetEditorDialogComponent.COL_BUFFER;
         const at = (px: number): number => trackAt(px, this.usualColumnPx(), this.widthOverrides());
 
-        let first = Math.max(1, at(this.scrollLeft()) - buffer);
-        let last = Math.min(cols, at(this.scrollLeft() + this.viewportWidth()) + buffer);
+        const hidden = this.hiddenColumns();
+        let first = shownAway(at(this.scrollLeft()), -buffer, cols, hidden);
+        let last = shownAway(at(this.scrollLeft() + this.viewportWidth()), buffer, cols, hidden);
 
         const sheet = this.doc()?.sheets[this.activeSheet()];
         for (const range of sheet?.merges ?? []) {
@@ -2326,7 +2438,7 @@ export class SheetEditorDialogComponent {
         // still drawn, by the frozen block.
         first = Math.max(first, this.frozen().columns + 1);
 
-        return Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => indexToColumn(first + i));
+        return this.shownFrom(first, last, hidden).map(indexToColumn);
     });
 
     /** Whether this row is one of the ones held at the top. */
@@ -3152,11 +3264,9 @@ export class SheetEditorDialogComponent {
         const next = withoutSheet(doc, name);
         if (next === doc) return;
 
+        const beside = this.sheetBeside(name);
         this.commit(next);
-        // The sheet that takes its place, or the one before when it was the last, as in Excel.
-        const shown = (of: SheetDocumentDto): string[] => sheetNamesOf(of).filter(key => key === name || !of.sheetStates?.[key]);
-        const left = shown(next);
-        this.selectSheet(left[Math.min(shown(doc).indexOf(name), left.length - 1)] ?? '');
+        this.selectSheet(beside);
     }
 
     /**
@@ -3444,14 +3554,8 @@ export class SheetEditorDialogComponent {
      * shape shift-click and dragging already use -- three gestures, one idea.
      */
     private moveTo(ref: string, step: 'up' | 'down' | 'left' | 'right', extend: boolean): void {
-        const cell = parseRef(ref);
-        if (!cell) return;
-
-        const column = columnToIndex(cell.column) + ('left' === step ? -1 : 'right' === step ? 1 : 0);
-        const row = cell.row + ('up' === step ? -1 : 'down' === step ? 1 : 0);
-        if (column < 1 || row < 1) return;
-
-        const target = indexToColumn(column) + row;
+        const target = this.cellBeside(ref, step);
+        if (null === target) return;
         if (extend) {
             // Named so the focus that follows on the next frame preserves the
             // anchor rather than collapsing what was just extended.
@@ -3544,16 +3648,10 @@ export class SheetEditorDialogComponent {
      * what the author typed.
      */
     private commitAndMove(ref: string, step: 'up' | 'down' | 'left' | 'right'): void {
-        const cell = parseRef(ref);
-        if (!cell) return;
-
         this.inputFor(ref)?.blur();
 
-        const column = columnToIndex(cell.column) + ('left' === step ? -1 : 'right' === step ? 1 : 0);
-        const row = cell.row + ('up' === step ? -1 : 'down' === step ? 1 : 0);
-        if (column < 1 || row < 1) return;
-
-        const target = indexToColumn(column) + row;
+        const target = this.cellBeside(ref, step);
+        if (null === target) return;
         this.extendingFor = null;
         this.focusCell(target);
 
@@ -4195,13 +4293,21 @@ export class SheetEditorDialogComponent {
     protected boxOf(ref: string): { width: number; height: number } {
         const at = parseRef(ref);
         if (null === at) return { width: 0, height: 0 };
-        const { colspan, rowspan } = this.spanAt(ref);
-        const left = columnToIndex(at.column);
-        let [width, height] = [0, 0];
-        for (let i = 0; i < colspan; i++) width += this.columnPx(indexToColumn(left + i));
-        for (let i = 0; i < rowspan; i++) height += this.rowPx(at.row + i);
+        const { top, bottom } = this.mergedAt(ref) ?? { top: at.row, bottom: at.row };
+        let height = 0;
+        for (let row = top; row <= bottom; row++) height += this.rowPx(row);
 
-        return { width, height };
+        return { width: this.boxWidthPx(ref), height };
+    }
+
+    /** The width of that box. Apart from its height, which a row fitted to its text takes from this. */
+    private boxWidthPx(ref: string): number {
+        const column = columnToIndex(parseRef(ref)?.column ?? '');
+        const { left, right } = this.mergedAt(ref) ?? { left: column, right: column };
+        let width = 0;
+        for (let index = left; index <= right; index++) width += this.columnPx(indexToColumn(index));
+
+        return width;
     }
 
     /** The width text centred across a selection has: its cell and the empty ones after it that say the same. */
@@ -4417,7 +4523,7 @@ export class SheetEditorDialogComponent {
 
     /** The context menu and the option list each hold the app's one floating menu while open. */
     protected readonly floatingContext = inject(FloatingMenus).track(
-        () => null !== this.contextRef(),
+        () => null !== this.contextRef() || null !== this.headMenu(),
         () => this.closeContextMenu(),
     );
 
@@ -4429,7 +4535,7 @@ export class SheetEditorDialogComponent {
     /** A cell popup whose cell has scrolled out of the grid closes, rather than float over the toolbar. */
     private closeCellMenusScrolledAway(body: HTMLElement): void {
         const origin = this.cellMenuOrigin;
-        if (null === origin || (null === this.contextRef() && null === this.openOptionsRef())) return;
+        if (null === origin || (null === this.contextRef() && null === this.headMenu() && null === this.openOptionsRef())) return;
 
         const cell = origin.getBoundingClientRect();
         const box = body.getBoundingClientRect();
@@ -4452,16 +4558,20 @@ export class SheetEditorDialogComponent {
         this.closeOptions();
         this.closeBorderMenu();
         this.closeFunctionMenu();
+        this.headMenu.set(null);
         this.cellMenuOrigin = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
         this.contextRef.set(ref);
     }
 
     protected closeContextMenu(): void {
+        this.headMenu.set(null);
         this.contextRef.set(null);
     }
 
     /** The row and column the menu is acting on. */
     private contextCell(): { column: string; row: number } | null {
+        const head = this.headMenu();
+        if (null !== head) return 'row' === head.axis ? { column: 'A', row: Number(head.name) } : { column: head.name, row: 1 };
         const ref = this.contextRef();
 
         return null === ref ? null : parseRef(ref);
@@ -4849,6 +4959,9 @@ export class SheetEditorDialogComponent {
         this.dismissHelper();
         this.editing = false;
         this.closeContextMenu();
+        // The sheet on screen may be one that is not there any more, or not shown.
+        const shown = shownSheetsOf(this.doc());
+        if (shown.length > 0 && !shown.includes(this.activeSheet())) this.selectSheet(shown[0] ?? '');
     }
 
     /** Whether the names panel is showing. */
@@ -5152,6 +5265,129 @@ export class SheetEditorDialogComponent {
         () => this.closeFilterMenu(),
     );
 
+    /** The rows not shown: those the file hides, and those the filter does. */
+    private readonly hiddenRows = computed<ReadonlySet<number>>(() => {
+        const own = hiddenRowsOf(this.doc()?.sheets[this.activeSheet()]);
+        const filtered = this.filteredRows();
+
+        return 0 === filtered.size ? own : new Set([...own, ...filtered]);
+    });
+
+    /** The columns not shown, counted from 1. */
+    private readonly hiddenColumns = computed(() => hiddenColumnsOf(this.doc()?.sheets[this.activeSheet()]));
+
+    /** Whether the row or the column before this one is hidden. */
+    protected hiddenBefore(axis: Axis, line: string | number): boolean {
+        return 'row' === axis ? this.hiddenRows().has(Number(line) - 1) : this.hiddenColumns().has(columnToIndex(String(line)) - 1);
+    }
+
+    /** The first cell on screen of a sheet just opened: A1, unless its row or its column is hidden. */
+    private firstShownCell(): string {
+        const { rows, cols } = this.extent();
+        const column = indexToColumn(shownAway(0, 1, cols, this.hiddenColumns()));
+        const row = shownAway(0, 1, rows, this.hiddenRows());
+
+        return this.drawnAt(column, row) ?? column + row;
+    }
+
+    /** The cell a step away over what is hidden; null at the edge of the sheet. */
+    private cellBeside(ref: string, step: 'up' | 'down' | 'left' | 'right'): string | null {
+        const cell = parseRef(ref);
+        if (null === cell) return null;
+
+        const axis = 'left' === step || 'right' === step ? 'column' : 'row';
+        const by = 'left' === step || 'up' === step ? -1 : 1;
+        const hidden = 'column' === axis ? this.hiddenColumns() : this.hiddenRows();
+        let line = ('column' === axis ? columnToIndex(cell.column) : cell.row) + by;
+        while (hidden.has(line)) line += by;
+        if (line < 1 || line > LAST[axis]) return null;
+
+        return 'column' === axis ? indexToColumn(line) + cell.row : cell.column + line;
+    }
+
+    /** The header whose menu is open, if any. */
+    protected readonly headMenu = signal<{ axis: Axis; name: string; origin: HTMLElement } | null>(null);
+
+    /** The menu of a row or a column, on the selection when the header is in it, as in Excel, else on that line alone. */
+    protected openHeadMenu(axis: Axis, line: string | number, event: MouseEvent): void {
+        event.preventDefault();
+        if ('row' === axis) {
+            if (!this.isRowSelected(Number(line))) this.selectRow(Number(line), event);
+        } else if (!this.isColumnSelected(String(line))) this.selectColumn(String(line), event);
+        this.closeFilterMenu();
+        this.closeOptions();
+        this.closeBorderMenu();
+        this.closeFunctionMenu();
+        this.contextRef.set(null);
+        this.cellMenuOrigin = event.currentTarget as HTMLElement;
+        this.headMenu.set({ axis, name: String(line), origin: this.cellMenuOrigin });
+    }
+
+    /** The selected rows or columns, first and last. */
+    private selectedLines(axis: Axis): readonly [number, number] {
+        const box = this.selectionBox();
+        if (null === box) return [0, -1];
+
+        return 'row' === axis ? [box.top, box.bottom] : [box.left, box.right];
+    }
+
+    /**
+     * The rows or columns Unhide shows: the selected ones, and with the first or the last one on screen also those hidden
+     * before or after it, which no click can select.
+     */
+    private linesToShow(axis: Axis): readonly [number, number] {
+        const [from, to] = this.selectedLines(axis);
+        const hidden = 'row' === axis ? this.hiddenRows() : this.hiddenColumns();
+        const last = 'row' === axis ? this.extent().rows : this.extent().cols;
+        const first = 0 === shownWithin(1, from - 1, hidden);
+        const end = 0 === shownWithin(to + 1, last, hidden);
+
+        return [first ? 1 : from, end ? LAST[axis] : to];
+    }
+
+    protected hideLabel(axis: Axis): string {
+        const [from, to] = this.selectedLines(axis);
+        const name = (line: number): string => 'row' === axis ? String(line) : indexToColumn(line);
+
+        return to > from ? `Hide ${axis}s ${name(from)} to ${name(to)}` : `Hide ${axis} ${name(from)}`;
+    }
+
+    /** Not every one: with none on screen there would be no header left to show them from. */
+    protected canHideLines(axis: Axis): boolean {
+        const [from, to] = this.selectedLines(axis);
+        const hidden = 'row' === axis ? this.hiddenRows() : this.hiddenColumns();
+        const last = 'row' === axis ? this.extent().rows : this.extent().cols;
+
+        return !this.readOnly() && to >= from && shownWithin(1, from - 1, hidden) + shownWithin(to + 1, last, hidden) > 0;
+    }
+
+    protected canUnhideLines(axis: Axis): boolean {
+        const [from, to] = this.linesToShow(axis);
+        const sheet = this.doc()?.sheets[this.activeSheet()];
+
+        return !this.readOnly() && undefined !== sheet && withLinesShown(sheet, axis, from, to) !== sheet;
+    }
+
+    protected hideLines(axis: Axis): void {
+        const [from, to] = this.selectedLines(axis);
+        this.mutateSheet(sheet => withLinesHidden(sheet, axis, from, to));
+
+        // The cell in work is out of sight now: the next one on screen takes over, or the one before at the end.
+        const line = (at: number): string => 'row' === axis ? 'A' + at : indexToColumn(at) + '1';
+        const [on, back] = 'row' === axis ? ['down', 'up'] as const : ['right', 'left'] as const;
+        const next = this.cellBeside(line(to), on);
+        const { rows, cols } = this.extent();
+        const beyond = null === next || (parseRef(next)?.row ?? 0) > rows || columnToIndex(parseRef(next)?.column ?? '') > cols;
+        const target = (beyond ? this.cellBeside(line(from), back) : next) ?? this.firstShownCell();
+        this.focusCell(target);
+        requestAnimationFrame(() => this.inputFor(target)?.focus());
+    }
+
+    protected unhideLines(axis: Axis): void {
+        const [from, to] = this.linesToShow(axis);
+        this.mutateSheet(sheet => withLinesShown(sheet, axis, from, to));
+    }
+
     /**
      * Rows the current exclusions hide.
      *
@@ -5160,7 +5396,7 @@ export class SheetEditorDialogComponent {
      * behaves. A stored set of row numbers would go stale the moment the sheet
      * changed under it.
      */
-    private readonly hiddenRows = computed<ReadonlySet<number>>(() => {
+    private readonly filteredRows = computed<ReadonlySet<number>>(() => {
         const range = this.activeFilter();
         const exclusions = this.filterExclusions();
         const hidden = new Set<number>();
@@ -5177,10 +5413,6 @@ export class SheetEditorDialogComponent {
 
         return hidden;
     });
-
-    protected isRowHidden(row: number): boolean {
-        return this.hiddenRows().has(row);
-    }
 
     /**
      * What a cell shows for FILTERING purposes.
@@ -5312,7 +5544,7 @@ export class SheetEditorDialogComponent {
 
     /** How many rows the filter is hiding, for the toolbar's own hint. */
     protected hiddenRowCount(): number {
-        return this.hiddenRows().size;
+        return this.filteredRows().size;
     }
 
     /** The columns whose headers carry a button, for the filter menu's lookup. */
@@ -5343,17 +5575,38 @@ export class SheetEditorDialogComponent {
         return null !== this.lookup().mergeCovering(ref);
     }
 
-    /** A cell swallowed by a merge it does not anchor renders no `<td>` at all. */
-    protected isCovered(ref: string): boolean {
-        const range = this.lookup().mergeCovering(ref);
+    /**
+     * The cell drawn in this place: its own, or the first cell of a merge where this is the first place of it that is
+     * shown. Null where a merge drawn elsewhere covers it: such a place renders no `<td>` at all.
+     */
+    protected drawnAt(column: string, row: number): string | null {
+        const range = this.lookup().mergeCovering(column + row);
+        const box = null === range ? null : parseRange(range);
+        if (null === box) return column + row;
 
-        return null !== range && !isMergeAnchor(range, ref);
+        const at = columnToIndex(column);
+        const before = shownWithin(box.top, row, this.hiddenRows()) + shownWithin(box.left, at, this.hiddenColumns());
+
+        return 2 === before ? indexToColumn(box.left) + box.top : null;
     }
 
-    protected spanAt(ref: string): { colspan: number; rowspan: number } {
+    /** The merge a cell is the first of, or null. */
+    private mergedAt(ref: string): MergeBox | null {
         const range = this.lookup().mergeCovering(ref);
 
-        return null !== range && isMergeAnchor(range, ref) ? mergeSpan(range) : { colspan: 1, rowspan: 1 };
+        return null !== range && isMergeAnchor(range, ref) ? parseRange(range) : null;
+    }
+
+    /** How many rows and columns on screen a cell takes: those of its merge that are shown. */
+    protected spanAt(ref: string): { colspan: number; rowspan: number } {
+        const box = this.mergedAt(ref);
+
+        return null === box
+            ? { colspan: 1, rowspan: 1 }
+            : {
+                colspan: shownWithin(box.left, box.right, this.hiddenColumns()),
+                rowspan: shownWithin(box.top, box.bottom, this.hiddenRows()),
+            };
     }
 
     /**
@@ -5383,6 +5636,8 @@ export class SheetEditorDialogComponent {
      */
     protected selectColumn(column: string, event: MouseEvent): void {
         event.preventDefault();
+        // The right button on a selected column opens the menu of the whole selection.
+        if (2 === event.button && this.isColumnSelected(column)) return;
         const from = event.shiftKey ? (parseRef(this.anchorRef())?.column ?? column) : column;
         this.anchorRef.set(from + this.extent().rows);
         this.activeRef.set(column + 1);
@@ -5391,6 +5646,7 @@ export class SheetEditorDialogComponent {
     /** The row equivalent, spanning every column the grid shows. */
     protected selectRow(row: number, event: MouseEvent): void {
         event.preventDefault();
+        if (2 === event.button && this.isRowSelected(row)) return;
         const from = event.shiftKey ? (parseRef(this.anchorRef())?.row ?? row) : row;
         this.anchorRef.set(indexToColumn(this.extent().cols) + from);
         this.activeRef.set('A' + row);
@@ -5529,6 +5785,7 @@ export class SheetEditorDialogComponent {
      * the grid ignored would look like it had not been saved.
      */
     protected columnPx(column: string): number {
+        if (this.hiddenColumns().has(columnToIndex(column))) return 0;
         const sheet = this.doc()?.sheets[this.activeSheet()];
         const width = sheet ? columnWidthOf(sheet, column) : undefined;
 
@@ -5862,13 +6119,13 @@ export class SheetEditorDialogComponent {
         this.doc.set(doc);
         this.rebase(doc);
         const names = sheetNamesOf(doc);
-        this.activeSheet.set(names.find(name => !doc.sheetStates?.[name]) ?? names[0] ?? '');
+        this.activeSheet.set(shownSheetsOf(doc)[0] ?? names[0] ?? '');
         this.unreadable.set(!ok);
         this.loading.set(false);
 
         this.measureViewport();
         // The sheet opens on its first cell, ready for the keyboard, not on the sheet select.
-        if (ok) requestAnimationFrame(() => this.inputFor('A1')?.focus());
+        if (ok) requestAnimationFrame(() => this.inputFor(this.firstShownCell())?.focus());
 
         if (!ok) {
             this.toast.error(this.inPlace() ? 'This spreadsheet could not be read.' : 'This file is not a readable .dsheet.');

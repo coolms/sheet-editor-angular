@@ -1608,6 +1608,11 @@ describe('SheetEditorDialogComponent', () => {
                 .find(select => Array.from(select.options).some(option => 'Data' === option.value))!;
     }
 
+    /** The sheets there are to choose from. */
+    function sheetsIn(fixture: ReturnType<typeof makeFixture>): string[] {
+        return Array.from(sheetSelect(fixture).options).map(option => option.value);
+    }
+
     /** What a save would write, read from the request itself. */
     function saved(fixture: ReturnType<typeof makeFixture>): typeof BOOK {
         saveButton(fixture).click();
@@ -1623,7 +1628,7 @@ describe('SheetEditorDialogComponent', () => {
         respondWith(BOOK);
         fixture.detectChanges();
 
-        expect(Array.from(sheetSelect(fixture).options).map(option => option.value)).toEqual(['2024', 'Sum', 'Data']);
+        expect(sheetsIn(fixture), '2024 is hidden').toEqual(['Sum', 'Data']);
         expect(cellInput(fixture, 'A1')!.value, 'Sum, not the hidden one before it').toBe('16');
     });
 
@@ -1658,9 +1663,237 @@ describe('SheetEditorDialogComponent', () => {
         await fixture.whenStable();
         fixture.detectChanges();
 
-        expect(Array.from(sheetSelect(fixture).options).map(option => option.value)).toEqual(['2024', 'Data']);
+        expect(sheetsIn(fixture)).toEqual(['Data']);
         expect(cellInput(fixture, 'A1')!.value, 'Data stood after it').toBe('7');
         expect(remove().disabled, 'the other sheet is hidden').toBe(true);
+    });
+
+    // ---- What a workbook hides ---------------------------------------------
+
+    const HIDING = {
+        version: 1,
+        sheets: { S: {
+            cells: {
+                A1: { value: 'a1' }, A2: { value: 'a2' }, A3: { value: 'a3' }, A4: { value: 'a4' },
+                B1: { value: 'b1' }, C1: { value: 'c1' }, C4: { formula: 'A2&A3' },
+            },
+            hiddenRows: [2, 3],
+            hiddenColumns: ['B'],
+        } },
+    };
+
+    type Written = { sheets: Record<string, { hiddenRows?: number[]; hiddenColumns?: string[]; hiddenColumnsFrom?: string }>;
+        sheetStates?: Record<string, string> };
+
+    function opened(doc: unknown): ReturnType<typeof makeFixture> {
+        const fixture = makeFixture();
+        respondWith(doc);
+        fixture.detectChanges();
+
+        return fixture;
+    }
+
+    /** The headers drawn of one kind, by what they say. */
+    function heads(fixture: ReturnType<typeof makeFixture>, axis: 'row' | 'col'): string[] {
+        return Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll(`.sheet-editor__${axis}-head`))
+            .map(head => head.getAttribute('aria-label')!.split(' ').pop()!);
+    }
+
+    function head(fixture: ReturnType<typeof makeFixture>, axis: 'row' | 'col', name: string): HTMLElement {
+        return fixture.nativeElement.querySelector(`.sheet-editor__${axis}-head[aria-label$=" ${name}"]`);
+    }
+
+    /** Right-click on a header, after a press on it, with Shift for the end of a range, as a mouse does it. */
+    function openHead(fixture: ReturnType<typeof makeFixture>, axis: 'row' | 'col', name: string, to = name): void {
+        head(fixture, axis, name).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        if (to !== name) {
+            head(fixture, axis, to).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, shiftKey: true }));
+            fixture.detectChanges();
+        }
+        head(fixture, axis, to).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+    }
+
+    function choose(fixture: ReturnType<typeof makeFixture>, label: string): void {
+        menuItem(fixture, label).click();
+        fixture.detectChanges();
+    }
+
+    it('draws no hidden row or column, marks where they are, reads them in formulas and keeps them in the file', () => {
+        const fixture = opened(HIDING);
+
+        expect(heads(fixture, 'row').slice(0, 3)).toEqual(['1', '4', '5']);
+        expect(heads(fixture, 'col').slice(0, 3)).toEqual(['A', 'C', 'D']);
+        expect([cellInput(fixture, 'A2'), cellInput(fixture, 'B1')]).toEqual([null, null]);
+        const marked = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__head--after-hidden'))
+            .map(element => element.getAttribute('aria-label')!.split(' ').pop());
+        expect(marked.sort()).toEqual(['4', 'C']);
+        expect(cellInput(fixture, 'C4')!.value).toBe('a2a3');
+
+        typeFormula(fixture, 'D1', 'more').blur();
+        fixture.detectChanges();
+        const written = saved(fixture) as unknown as Written;
+        expect(written.sheets['S'].hiddenRows).toEqual([2, 3]);
+        expect(written.sheets['S'].hiddenColumns).toEqual(['B']);
+    });
+
+    /** What is added up is what is drawn: a hidden column has no width, whatever it states. */
+    it('gives a hidden column no room, in the sheet and in a merged cell over it', async () => {
+        const columns = (hiddenColumns: string[]): number => {
+            const fixture = opened({ version: 1, sheets: { S: { cells: {}, columnWidths: { A: 10, B: 50, C: 10 }, hiddenColumns } } });
+            const px = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__body col'))
+                .reduce((sum, col) => sum + (Number.parseFloat(col.style.width) || 0), 0);
+            fixture.destroy();
+
+            return px;
+        };
+        expect(columns([]) - columns(['B'])).toBe(columnWidthToPx(50));
+
+        const wide = { cells: { A1: { value: '1234567890123456' } }, merges: ['A1:B1'], columnWidths: { A: 40, B: 6 } };
+        const said = async (sheet: object): Promise<string> => {
+            const fixture = opened({ version: 1, sheets: { S: sheet } });
+            await vi.waitFor(() => { fixture.detectChanges(); expect(fixture.componentInstance['fontsSettled']()).toBe(true); });
+            fixture.detectChanges();
+            const text = cellInput(fixture, 'A1')!.closest('td')!.textContent!.trim();
+            fixture.destroy();
+
+            return text;
+        };
+        expect(await said(wide)).not.toContain('#');
+        expect(await said({ ...wide, hiddenColumns: ['A'] }), 'six characters are left').toMatch(/^#+$/);
+    });
+
+    it('goes over hidden rows and columns with the keys', () => {
+        const fixture = opened(HIDING);
+        const go = (from: string, key: string, more: KeyboardEventInit = {}): string => {
+            const cell = cellInput(fixture, from)!;
+            cell.focus();
+            fixture.detectChanges();
+            cell.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
+            fixture.detectChanges();
+
+            return activeRef(fixture);
+        };
+
+        expect(go('A1', 'ArrowDown')).toBe('A4');
+        expect(go('A4', 'ArrowUp')).toBe('A1');
+        expect(go('A1', 'ArrowRight')).toBe('C1');
+        expect(go('C1', 'ArrowLeft')).toBe('A1');
+        expect(go('A1', 'Enter')).toBe('A4');
+    });
+
+    it('opens on the first cell that is shown', async () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: { C3: { value: 'x' } }, hiddenRows: [1], hiddenColumns: ['A', 'B'] } } });
+
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        fixture.detectChanges();
+        expect(activeRef(fixture)).toBe('C2');
+    });
+
+    it('hides the rows selected and goes on to the next one shown; Unhide over the gap brings them back', () => {
+        const fixture = opened(HIDING);
+
+        openHead(fixture, 'row', '4', '5');
+        choose(fixture, 'Hide rows 4 to 5');
+        expect(heads(fixture, 'row').slice(0, 3)).toEqual(['1', '6', '7']);
+        expect(activeRef(fixture)).toBe('A6');
+        expect(document.querySelector('.sheet-editor__context'), 'the menu closes').toBeNull();
+
+        openHead(fixture, 'row', '1');
+        expect(menuItem(fixture, 'Unhide rows').disabled, 'nothing hidden in the selection').toBe(true);
+        openHead(fixture, 'row', '1', '6');
+        choose(fixture, 'Unhide rows');
+        expect(heads(fixture, 'row').slice(0, 4)).toEqual(['1', '2', '3', '4']);
+        expect((saved(fixture) as unknown as Written).sheets['S'].hiddenRows).toBeUndefined();
+    });
+
+    it('hides a column, and Undo shows it again', () => {
+        const fixture = opened(HIDING);
+
+        openHead(fixture, 'col', 'C');
+        choose(fixture, 'Hide column C');
+        expect(heads(fixture, 'col').slice(0, 2)).toEqual(['A', 'D']);
+        expect(activeRef(fixture)).toBe('D1');
+
+        fixture.nativeElement.querySelector('button[title^="Undo"]').click();
+        fixture.detectChanges();
+        expect(heads(fixture, 'col').slice(0, 3)).toEqual(['A', 'C', 'D']);
+    });
+
+    it('shows what is hidden before the first header and after the last one, which no click can select', () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: { B3: { value: 'x' } }, hiddenRows: [1, 2], hiddenColumnsFrom: 'C' } } });
+        expect(heads(fixture, 'col'), 'the sheet ends where the rest is hidden').toEqual(['A', 'B']);
+
+        openHead(fixture, 'row', '3');
+        choose(fixture, 'Unhide rows');
+        expect(heads(fixture, 'row')[0]).toBe('1');
+
+        openHead(fixture, 'col', 'A');
+        expect(menuItem(fixture, 'Unhide columns').disabled, 'A is not the last one').toBe(true);
+        openHead(fixture, 'col', 'A', 'B');
+        expect(menuItem(fixture, 'Hide columns A to B').disabled, 'nothing would be left to click').toBe(true);
+        choose(fixture, 'Unhide columns');
+        expect(heads(fixture, 'col').slice(0, 4)).toEqual(['A', 'B', 'C', 'D']);
+        expect((saved(fixture) as unknown as Written).sheets['S'].hiddenColumnsFrom).toBeUndefined();
+    });
+
+    it('draws a merged cell in the first place of it that is shown, over what is left of it', () => {
+        const fixture = opened({ version: 1, sheets: { S: {
+            cells: { A1: { value: 'whole' }, C1: { value: 'c' } }, merges: ['A1:B4'], hiddenRows: [1, 3], hiddenColumns: ['A'],
+        } } });
+
+        const cell = cellInput(fixture, 'A1')!;
+        expect(cell.value).toBe('whole');
+        const td = cell.closest('td')!;
+        expect([td.getAttribute('rowspan') ?? '1', td.getAttribute('colspan') ?? '1'], 'rows 2 and 4 of column B').toEqual(['2', '1']);
+        expect(td.closest('tr')!.querySelector('.sheet-editor__row-head')!.getAttribute('aria-label')).toBe('Select row 2');
+        expect(cellInput(fixture, 'B2'), 'no second cell in its place').toBeNull();
+    });
+
+    it('takes the menu\'s row, not the cell in work, for its other actions', () => {
+        const fixture = opened(HIDING);
+
+        openHead(fixture, 'row', '4');
+        choose(fixture, 'Delete row 4');
+
+        expect(cellInput(fixture, 'A4')!.value).toBe('');
+        expect((saved(fixture) as unknown as Written).sheets['S'].hiddenRows, 'those above stay hidden').toEqual([2, 3]);
+    });
+
+    it('hides a sheet, offers it under Unhide with the others, and never one kept from that list', () => {
+        const fixture = opened({ ...BOOK, sheets: { ...BOOK.sheets, Secret: { cells: {} } }, sheetStates: { 2024: 'hidden', Secret: 'veryHidden' } });
+        const button = (title: string): HTMLButtonElement => fixture.nativeElement.querySelector(`button[title="${title}"]`);
+
+        button('Hide sheet').click();
+        fixture.detectChanges();
+        expect([sheetsIn(fixture), sheetSelect(fixture).value]).toEqual([['Data'], 'Data']);
+        expect(button('Hide sheet').disabled, 'the last one shown').toBe(true);
+
+        button('Unhide sheet').click();
+        fixture.detectChanges();
+        const offered = Array.from(document.querySelectorAll('.sheet-editor__context button')).map(item => item.textContent!.trim());
+        expect(offered).toEqual(['2024', 'Sum']);
+        expect(document.querySelector('.sheet-editor__context')!.closest('.cdk-overlay-container')).not.toBeNull();
+        choose(fixture, 'Sum');
+
+        expect([sheetsIn(fixture), sheetSelect(fixture).value]).toEqual([['Sum', 'Data'], 'Sum']);
+        expect((saved(fixture) as unknown as Written).sheetStates).toEqual({ 2024: 'hidden', Secret: 'veryHidden' });
+    });
+
+    it('leaves a sheet that Undo hides again', () => {
+        const fixture = opened(BOOK);
+        const button = (title: string): HTMLButtonElement => fixture.nativeElement.querySelector(`button[title^="${title}"]`);
+
+        button('Unhide sheet').click();
+        fixture.detectChanges();
+        choose(fixture, '2024');
+        expect(sheetSelect(fixture).value).toBe('2024');
+        expect(button('Unhide sheet').disabled, 'none is left to offer').toBe(true);
+
+        button('Undo').click();
+        fixture.detectChanges();
+        expect([sheetsIn(fixture), sheetSelect(fixture).value]).toEqual([['Sum', 'Data'], 'Sum']);
     });
 
     /**
