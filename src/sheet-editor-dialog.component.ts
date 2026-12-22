@@ -3013,8 +3013,20 @@ export class SheetEditorDialogComponent {
         // text already stored and does nothing. It also means blur, which fires
         // for every cell an author merely passes through, cannot mark a
         // document dirty for having been looked at.
-        if (input.value !== this.editTextFor(ref)) this.edit(ref, input.value);
+        //
+        // The selection can move on while the focus stays: a drag, a press on a
+        // header, a pasted block. The cell is then drawn as any other, by its
+        // result and in its format, and that is not something typed either.
+        const untouched = input.value === this.editTextFor(ref) || input.value === this.valueAt(ref);
+        if (!untouched) this.edit(ref, input.value);
         this.dismissHelper();
+    }
+
+    /** What is typed in the active cell, taken before the selection moves away from it and leaves the focus there. */
+    private takeTyped(): void {
+        const ref = this.activeRef();
+        const input = '' === ref ? null : this.inputFor(ref);
+        if (input && input === input.ownerDocument.activeElement) this.commitCell(ref, input);
     }
 
     /** What a cell shows while it is being edited -- see {@link literalAt}. */
@@ -3399,8 +3411,9 @@ export class SheetEditorDialogComponent {
             this.mutateSheet(sheet => withClearedRange(sheet, range));
             // The DOM still holds what was cleared: the input is not re-bound
             // while it has the focus, so without this the cell reads as full
-            // until the author clicks away and back.
-            input.value = '';
+            // until the author clicks away and back. The cell with the focus
+            // need not be one of those cleared.
+            input.value = this.valueAt(ref);
 
             return true;
         }
@@ -3661,6 +3674,7 @@ export class SheetEditorDialogComponent {
         // range. The `extending` flag stays as a guard for any browser that
         // focuses anyway.
         event.preventDefault();
+        this.takeTyped();
         this.extendingFor = ref;
         this.activeRef.set(ref);
     }
@@ -5209,6 +5223,7 @@ export class SheetEditorDialogComponent {
     protected selectColumn(column: string, event: MouseEvent): void {
         event.preventDefault();
         const from = event.shiftKey ? (parseRef(this.anchorRef())?.column ?? column) : column;
+        this.takeTyped();
         this.anchorRef.set(from + this.extent().rows);
         this.activeRef.set(column + 1);
     }
@@ -5217,6 +5232,7 @@ export class SheetEditorDialogComponent {
     protected selectRow(row: number, event: MouseEvent): void {
         event.preventDefault();
         const from = event.shiftKey ? (parseRef(this.anchorRef())?.row ?? row) : row;
+        this.takeTyped();
         this.anchorRef.set(indexToColumn(this.extent().cols) + from);
         this.activeRef.set('A' + row);
     }
@@ -5224,6 +5240,7 @@ export class SheetEditorDialogComponent {
     /** The corner selects the whole grid, as it does in every spreadsheet. */
     protected selectAll(event: MouseEvent): void {
         event.preventDefault();
+        this.takeTyped();
         const { rows, cols } = this.extent();
         this.anchorRef.set(indexToColumn(cols) + rows);
         this.activeRef.set('A1');

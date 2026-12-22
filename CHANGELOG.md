@@ -11,6 +11,10 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **Selecting a cell never changes it**: a formula was replaced by its result, and a formatted number by the text drawn for
+  it, when the selection moved on before the focus did: with an arrow key, by dragging, Shift and a click, a row's or a
+  column's header, or a pasted block. What was typed is now kept when a header is pressed next, and Delete on a selected
+  column no longer empties the cell the cursor was in.
 - **Editing a cell as in Excel**: a double click edits the cell with the caret where it was clicked; Enter on a selected cell commits and moves down, and F2, a double click or typing start the edit; the bottom bar shows Ready or Edit. On a phone a tap selects and a second tap edits, and the keyboard comes up only for the edit.
 - **Numbers as Excel shows them**: a number is shown at 15 significant digits (a stored 40.299999999999997 reads 40.3), in General and before a mask, and a mask rounds half away from zero on the decimal digits (2.005 under 0.00 reads 2.01). The stored value, what is edited and what is saved stay exactly as the file holds them.
 - **The note on opening a workbook lists each item a save would change on a line of its own**: in the order the server gives, with what its count counts ("print settings: 8 sheets", "hidden columns: 1 column"), so a line goes when its item is kept.
