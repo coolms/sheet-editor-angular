@@ -15,7 +15,13 @@ predate this file would be a worse record than not having them.
   it, when the selection moved on before the focus did: with an arrow key, by dragging, Shift and a click, a row's or a
   column's header, or a pasted block. What was typed is now kept when a header is pressed next, and Delete on a selected
   column no longer empties the cell the cursor was in. A number or a result typed again just as the cell shows it is
-  stored as typed.
+  stored as typed. F2, a double click or a second tap after a drag,
+  Shift and a click or a press on a header edits what the cell stores, not what it shows.
+- **A formula that is only selected is never changed by a click or by Enter**: with `=A1*B2` selected, a click on another
+  cell wrote that cell in the place of `B2`, and Enter on a formula that ends with a name took the function offered for it.
+  A click writes into a formula, and functions are offered, only while it is being edited; one only opened keeps its
+  references until something is changed in it. The same after Escape, and after another box took the focus: a click on a
+  cell then goes to that cell.
 - **A workbook keeps the order of its sheets and which are hidden**: the sheets stand as the workbook has them (one named
   with a number no longer comes first), a renamed sheet stays in its place and stays hidden, and the last sheet that is
   shown is never deleted.
