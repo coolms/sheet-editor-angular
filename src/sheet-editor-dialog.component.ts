@@ -3209,6 +3209,14 @@ export class SheetEditorDialogComponent {
     }
 
     protected selectSheet(name: string): void {
+        // The cell in work is left while its own sheet is on screen. Left later, when the grid takes it off the page, it
+        // would give its text to the same cell of the sheet shown next.
+        const left = document.activeElement;
+        if (left instanceof HTMLElement && this.bodyBox()?.nativeElement.contains(left)) {
+            left.blur();
+            requestAnimationFrame(() => this.inputFor(this.firstShownCell())?.focus());
+        }
+
         this.activeSheet.set(name);
         this.activeRef.set('');
         this.anchorRef.set('');
