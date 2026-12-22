@@ -1238,6 +1238,47 @@ describe('SheetEditorDialogComponent', () => {
         }
     });
 
+    it('leaves a formula alone that was only selected, also where a reference could be added to it', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { D1: { formula: 'A1*(B2+1)' } } } } });
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'D1')!;
+        input.focus();
+        fixture.detectChanges();
+        // A press puts the caret where the pointer is, here between the sign and the bracket: a formula being typed takes a
+        // reference there.
+        input.setSelectionRange(4, 4);
+        input.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        fixture.detectChanges();
+        expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented).toBe(false);
+        expect(input.value).toBe('=A1*(B2+1)');
+        // The control: opened, the same place takes one.
+        press(input, 'F2');
+        input.setSelectionRange(4, 4);
+        expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented).toBe(true);
+        expect(input.value).toBe('=A1*C5(B2+1)');
+    });
+
+    it('leaves a formula alone that was only selected and opened after another cell was typed into', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: '2' }, D1: { formula: 'A1*B2' } } } } });
+        fixture.detectChanges();
+        const other = cellInput(fixture, 'A1')!;
+        other.focus();
+        other.value = '3';
+        other.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'D1')!;
+        input.focus();
+        fixture.detectChanges();
+        press(input, 'F2');
+        input.setSelectionRange(6, 6);
+        fixture.detectChanges();
+        expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented).toBe(false);
+        expect(input.value).toBe('=A1*B2');
+        expect(savedCell(fixture, 'A1')?.value).toBe('3');
+    });
+
     it('swaps the reference the caret is at once the formula is being changed', () => {
         const fixture = makeFixture();
         respondWith({ version: 1, sheets: { S: { cells: { D1: { formula: 'A1*B2' } } } } });
@@ -2879,6 +2920,7 @@ describe('SheetEditorDialogComponent', () => {
                 fixture.detectChanges();
                 expect(input.value, `${ref} edited by ${key} after ${how}`).toBe(stored);
                 if ('F2' === key) expect(input.selectionStart, 'the caret at its end').toBe(stored.length);
+                if ('a double click' === key) expect(input.selectionStart, 'the caret at the pointer, left of the text').toBe(0);
                 expect(activeRef(fixture), 'the selection closes onto it').toBe(ref);
                 expect(inSelection(fixture, 'C3')).toBe(false);
 
@@ -2892,16 +2934,19 @@ describe('SheetEditorDialogComponent', () => {
     });
 
     it('keeps what was typed after a header was pressed, when F2, a double click or a press on the cell follows', () => {
-        for (const [how, next] of Object.entries<(input: HTMLInputElement) => void>({
+        const ways = Object.entries<(input: HTMLInputElement) => void>({
             F2: input => { press(input, 'F2'); },
             'a double click': input => { input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); },
             'a press': input => {
                 input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
                 document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
             },
-        })) {
+        });
+        // The second is drawn by its result: shown as it is stored again, it would lose what was typed.
+        const kinds = [{ value: '1' }, { formula: '1*2' }];
+        for (const [[how, next], cell] of ways.flatMap(way => kinds.map(kind => [way, kind] as const))) {
             const fixture = makeFixture();
-            respondWith({ version: 1, sheets: { S: { cells: { A1: { value: '1' } } } } });
+            respondWith({ version: 1, sheets: { S: { cells: { A1: cell } } } });
             fixture.detectChanges();
             const input = cellInput(fixture, 'A1')!;
             input.focus();
