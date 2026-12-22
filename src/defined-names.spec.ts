@@ -60,6 +60,7 @@ describe('the range a name stands for', () => {
     it('quotes a sheet name that needs it', () => {
         expect(scopedRange('Line items', 'B2:B4')).toBe("'Line items'!$B$2:$B$4");
         expect(scopedRange("Ann's", 'A1')).toBe("'Ann''s'!$A$1");
+        expect(scopedRange('2024', 'A1'), 'a number is no name to Excel').toBe("'2024'!$A$1");
     });
 });
 

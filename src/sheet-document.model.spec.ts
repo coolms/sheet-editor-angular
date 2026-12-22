@@ -22,6 +22,12 @@ import {
     withDeletedRow,
     withInsertedColumn,
     withInsertedRow,
+    withLineDeleted,
+    withLineInserted,
+    canDeleteSheet,
+    offsetFormula,
+    sheetLabel,
+    sheetNamesOf,
     withAutoFilter,
     withoutAutoFilter,
     withValidation,
@@ -152,6 +158,7 @@ describe('sheet document model', () => {
         /** ...unless it still carries formatting the author set deliberately. */
         it('keeps an emptied cell that carries formatting', () => {
             expect(inputToCell('', { value: 'gone', numberFormat: '@' })).toEqual({ numberFormat: '@' });
+            expect(inputToCell('', { value: 'gone', bold: false, borders: {} }), 'what is off says nothing').toBeNull();
         });
 
         /**
@@ -197,6 +204,23 @@ describe('sheet document model', () => {
             };
 
             expect(inputToCell('after', styled)).toEqual({ ...styled, value: 'after' });
+        });
+
+        /** They describe the value before: kept, a number typed over a text would be saved as that text's kind. */
+        it('drops the kind, the pieces and the array of the value typed over', () => {
+            expect(inputToCell('5', {
+                value: '007', valueType: 'text', runs: [{ text: '00', bold: true }, { text: '7' }], underline: 'double',
+            })).toEqual({ value: '5', underline: 'double' });
+            expect(inputToCell('=A1', { formula: 'B1:B2', arrayRange: 'A3:A4', arrayResult: '1', indent: 2 }))
+                .toEqual({ formula: 'A1', indent: 2 });
+        });
+
+        /** A field forgotten in a list of names here once lost a cell that held nothing else. */
+        it.each([
+            { underline: 'single' }, { strike: true }, { script: 'superscript' }, { indent: 1 }, { rotation: 45 },
+            { verticalText: true }, { shrink: true }, { fillPattern: 'gray125' }, { patternColor: '#FF0000' },
+        ] as const)('keeps a cell that holds only %o when its bold is cleared', look => {
+            expect(withBold({ ...look, bold: true }, false)).toEqual(look);
         });
     });
 
@@ -480,6 +504,114 @@ describe('sheet document model', () => {
 
             expect(Object.keys(parseSheetDocument(serialiseSheetDocument(doc)).doc.sheets))
                 .toEqual(['First', 'Second', 'Third']);
+        });
+    });
+
+    describe('the order of the sheets, and which are hidden', () => {
+        const book = (): SheetDocumentDto => ({
+            version: 1,
+            sheets: { 2024: { cells: {} }, Data: { cells: { A1: { value: '7' } } }, Sum: { cells: { A1: { formula: 'Data!A1*2' } } } },
+            sheetOrder: ['Data', '2024', 'Sum'],
+            sheetStates: { 2024: 'hidden' },
+            definedNames: { all: 'Data!$A$1:$A$9', other: 'Sum!$A$1' },
+        });
+
+        /** A key that is a number comes first in an object, wherever the sheet stands in the workbook. */
+        it('reads the order the workbook states, and puts a sheet it leaves out last', () => {
+            expect(Object.keys(book().sheets)[0], 'what the keys say').toBe('2024');
+            expect(sheetNamesOf(book())).toEqual(['Data', '2024', 'Sum']);
+            expect(sheetNamesOf({ ...book(), sheetOrder: ['Sum', 'Gone', 'Sum'] })).toEqual(['Sum', '2024', 'Data']);
+            expect(sheetNamesOf({ version: 1, sheets: { A: { cells: {} }, B: { cells: {} } } })).toEqual(['A', 'B']);
+            expect(sheetNamesOf(null)).toEqual([]);
+        });
+
+        /** The writer puts a sheet the order does not name last, so an order with the old name moves the sheet. */
+        it('keeps a renamed sheet in its place, and hidden when it was', () => {
+            expect(withRenamedSheet(book(), 'Data', 'Facts').sheetOrder).toEqual(['Facts', '2024', 'Sum']);
+
+            const year = withRenamedSheet(book(), '2024', 'Last year');
+            expect(year.sheetOrder).toEqual(['Data', 'Last year', 'Sum']);
+            expect(year.sheetStates).toEqual({ 'Last year': 'hidden' });
+        });
+
+        it('renames the sheet in every formula and name that points into it', () => {
+            const facts = withRenamedSheet(book(), 'Data', 'Q1 plan');
+
+            expect(facts.sheets['Sum'].cells['A1'].formula).toBe("'Q1 plan'!A1*2");
+            expect(facts.definedNames).toEqual({ all: "'Q1 plan'!$A$1:$A$9", other: 'Sum!$A$1' });
+        });
+
+        it('adds a sheet at the end of the order, and states one where the document had none', () => {
+            expect(withNewSheet(book(), '10').doc.sheetOrder).toEqual(['Data', '2024', 'Sum', '10']);
+
+            const { doc } = withNewSheet({ version: 1, sheets: { Data: { cells: {} } } }, '10');
+            expect(sheetNamesOf(doc), 'a number would come first without it').toEqual(['Data', '10']);
+        });
+
+        it('deletes a sheet from the order and the states, and turns what read it into #REF!', () => {
+            const left = withoutSheet(book(), 'Data');
+            expect(left.sheetOrder).toEqual(['2024', 'Sum']);
+            expect(left.sheets['Sum'].cells['A1'].formula).toBe('#REF!*2');
+            expect(left.definedNames).toEqual({ all: '#REF!', other: 'Sum!$A$1' });
+
+            const shown = withoutSheet(book(), '2024');
+            expect(shown.sheetStates, 'the only state was its own').toBeUndefined();
+            expect(withoutSheet(shown, 'Sum').sheetOrder, 'one sheet needs no order').toBeUndefined();
+            expect(withoutSheet({ ...book(), sheetStates: { 2024: 'hidden', Sum: 'veryHidden' } }, '2024').sheetStates)
+                .toEqual({ Sum: 'veryHidden' });
+        });
+
+        /** Excel opens no workbook whose sheets are all hidden. */
+        it('never deletes the last sheet that is shown', () => {
+            const one = withoutSheet(book(), 'Sum');
+
+            expect(canDeleteSheet(one, 'Data')).toBe(false);
+            expect(withoutSheet(one, 'Data')).toBe(one);
+            expect(canDeleteSheet(one, '2024'), 'a hidden one can go').toBe(true);
+        });
+
+        it('carries the font, the order and the states through a save', () => {
+            const doc = { ...book(), defaultFont: { family: 'Arial', size: 10 } };
+
+            expect(parseSheetDocument(serialiseSheetDocument(doc)).doc).toEqual(doc);
+        });
+    });
+
+    describe('references in a formula', () => {
+        it('writes a sheet\'s name in quotes unless it can only be a name', () => {
+            expect(['Data', 'Sheet1', 'Лист1', 'a_b.c'].map(sheetLabel)).toEqual(['Data', 'Sheet1', 'Лист1', 'a_b.c']);
+            expect(['2024', 'Q1', 'R1C1', 'rc', 'Line items', "Ann's", 'A-B'].map(sheetLabel))
+                .toEqual(["'2024'", "'Q1'", "'R1C1'", "'rc'", "'Line items'", "'Ann''s'", "'A-B'"]);
+        });
+
+        /** A row inserted here says nothing about another sheet's rows. */
+        it('leaves a reference to another sheet alone', () => {
+            expect(shiftFormula('Sheet2!B5+B5', 'row', 2, 1)).toBe('Sheet2!B5+B6');
+            expect(shiftFormula("SUM('Line items'!B5:B9,B5:B9)", 'row', 2, 1)).toBe("SUM('Line items'!B5:B9,B6:B10)");
+        });
+
+        it('never reads a sheet\'s name as a cell', () => {
+            expect(shiftFormula("'Q5 plan'!A1+'Q5'!A1+'Q5 plan'!total+A5", 'row', 2, 1)).toBe("'Q5 plan'!A1+'Q5'!A1+'Q5 plan'!total+A6");
+            expect(offsetFormula("'Q5 plan'!A1", 1, 0), 'a paste moves the cell and keeps the name').toBe("'Q5 plan'!A2");
+        });
+
+        it('leaves names, functions, tokens and table columns that hold a cell\'s letters alone', () => {
+            const formula = 'ITEMS2024+LOG10(9)+a_B5+XYZ100+Sales[B5]+{var:B5}+1E5';
+
+            expect(shiftFormula(formula, 'row', 2, 1)).toBe(formula);
+        });
+
+        it('moves whole columns and rows, and a reference typed in small letters', () => {
+            expect(shiftFormula('SUM(B:C)+SUM($5:$6)', 'column', 2, 1)).toBe('SUM(C:D)+SUM($5:$6)');
+            expect(shiftFormula('SUM(B:C)+SUM($5:$6)', 'row', 2, 1)).toBe('SUM(B:C)+SUM($6:$7)');
+            expect(shiftFormula('sum(b5:$b$9)', 'row', 2, 1)).toBe('sum(B6:$B$10)');
+            expect(shiftFormula('SUM(B:B)', 'column', 2, -1)).toBe('SUM(#REF!)');
+            expect(offsetFormula('SUM(B:B,$B:$B)', 0, 1)).toBe('SUM(C:C,$B:$B)');
+        });
+
+        it('keeps a range written from its far corner, and one that reaches the last row', () => {
+            expect(shiftFormula('SUM(B9:B5)', 'row', 7, 1)).toBe('SUM(B10:B5)');
+            expect(shiftFormula('SUM(A2:A1048576)', 'row', 5, 1)).toBe('SUM(A2:A1048576)');
         });
     });
 
@@ -873,6 +1005,105 @@ describe('sheet document model', () => {
         it('refuses a line number that is not one', () => {
             expect(withInsertedRow(TABLE, 0)).toBe(TABLE);
             expect(withDeletedRow(TABLE, -1)).toBe(TABLE);
+        });
+
+        /** Everything a workbook keeps by its row or column goes with that row or column. */
+        const LAID_OUT: SheetDto = {
+            cells: { B5: { value: '1' }, C2: { formula: 'B5:B9*2', arrayRange: 'C2:C6', arrayResult: '2' } },
+            fittedRowHeights: { 2: 30, 5: 45 },
+            hiddenRows: [2, 5],
+            rowStyles: { 2: { italic: true }, 5: { bold: true } },
+            hiddenColumns: ['A', 'C'],
+            hiddenColumnsFrom: 'F',
+            columnStyles: { A: { italic: true }, C: { bold: true } },
+            columnStylesFrom: { column: 'E', style: { strike: true } },
+            conditionals: { 'B5:B9': [{ when: 'empty', bold: true }] },
+            print: { area: 'A1:C9,E5', titleRows: '1:2', titleColumns: 'A:A', rowBreaks: [1, 5], columnBreaks: [2], paperSize: 9 },
+            validations: { B5: { type: 'whole', operator: 'between', min: 'A5', max: '10' } },
+        };
+
+        it('moves what belongs to a row with it', () => {
+            const next = withInsertedRow(LAID_OUT, 2);
+
+            expect(next.fittedRowHeights).toEqual({ 3: 30, 6: 45 });
+            expect(next.hiddenRows).toEqual([3, 6]);
+            expect(next.rowStyles).toEqual({ 3: { italic: true }, 6: { bold: true } });
+            expect(next.conditionals).toEqual({ 'B6:B10': LAID_OUT.conditionals!['B5:B9'] });
+            expect(next.print).toEqual({
+                area: 'A1:C10,E6', titleRows: '1:3', titleColumns: 'A:A', rowBreaks: [2, 6], columnBreaks: [2], paperSize: 9,
+            });
+            expect(next.validations).toEqual({ B6: { type: 'whole', operator: 'between', min: 'A6', max: '10' } });
+            expect(next.cells['C3']).toEqual({ formula: 'B6:B10*2', arrayRange: 'C3:C7', arrayResult: '2' });
+            expect([next.hiddenColumns, next.columnStyles], 'the columns stay').toEqual([LAID_OUT.hiddenColumns, LAID_OUT.columnStyles]);
+        });
+
+        it('drops what belonged to a deleted row', () => {
+            const next = withDeletedRow(LAID_OUT, 2);
+
+            expect(next.fittedRowHeights).toEqual({ 4: 45 });
+            expect(next.hiddenRows).toEqual([4]);
+            expect(next.rowStyles).toEqual({ 4: { bold: true } });
+            expect(next.print!.titleRows).toBe('1:1');
+            expect(next.print!.rowBreaks, 'the break before the deleted row goes').toEqual([4]);
+            expect(withDeletedRow({ cells: {}, hiddenRows: [2], rowStyles: { 2: { bold: true } }, print: { titleRows: '2:2' } }, 2))
+                .toEqual({ cells: {} });
+        });
+
+        it('moves what belongs to a column, and where a run to the last column starts', () => {
+            const next = withInsertedColumn(LAID_OUT, 'C');
+            expect(next.hiddenColumns).toEqual(['A', 'D']);
+            expect(next.hiddenColumnsFrom).toBe('G');
+            expect(next.columnStyles).toEqual({ A: { italic: true }, D: { bold: true } });
+            expect(next.columnStylesFrom).toEqual({ column: 'F', style: { strike: true } });
+            expect(next.rowStyles, 'the rows stay').toEqual(LAID_OUT.rowStyles);
+
+            const less = withDeletedColumn(LAID_OUT, 'E');
+            expect(less.columnStylesFrom!.column, 'its first column goes, the next takes its place').toBe('E');
+            expect(less.hiddenColumnsFrom).toBe('E');
+            expect(less.print!.area, 'E5 is gone').toBe('A1:C9');
+        });
+
+        it('joins the rules of two ranges a delete makes one', () => {
+            const [red, blue] = [{ when: 'empty', color: '#FF0000' }, { when: 'empty', color: '#0000FF' }] as const;
+
+            expect(withDeletedRow({ cells: {}, conditionals: { 'A1:A2': [red], 'A1:A3': [blue] } }, 3).conditionals)
+                .toEqual({ 'A1:A2': [red, blue] });
+        });
+
+        it('moves the formulas of the other sheets, and the names, that point into the sheet', () => {
+            const book: SheetDocumentDto = {
+                version: 1,
+                sheets: {
+                    Data: { cells: { A1: { formula: 'data!B5+Sum!B5+B5' }, B5: { value: '1' } } },
+                    Sum: { cells: { A1: { formula: 'Data!B5+B5' }, A2: { value: 'x' } } },
+                },
+                definedNames: { all: 'Data!$B$5:$B$9', own: 'Sum!$B$5' },
+            };
+
+            const more = withLineInserted(book, 'Data', 'row', 2);
+            expect(more.sheets['Data'].cells['A1'].formula).toBe('data!B6+Sum!B5+B6');
+            expect(more.sheets['Sum'].cells['A1'].formula).toBe('Data!B6+B5');
+            expect(more.sheets['Sum'].cells['A2'], 'a cell with nothing to change is the same one').toBe(book.sheets['Sum'].cells['A2']);
+            expect(more.definedNames).toEqual({ all: 'Data!$B$6:$B$10', own: 'Sum!$B$5' });
+
+            expect(withLineDeleted(book, 'Data', 'row', 5).sheets['Sum'].cells['A1'].formula).toBe('#REF!+B5');
+            expect(withLineDeleted(book, 'Data', 'column', 1).definedNames!['all']).toBe('Data!$A$5:$A$9');
+            expect(withLineInserted(book, 'Gone', 'row', 2)).toBe(book);
+            expect(book.sheets['Data'].cells['A1'].formula, 'the document before is not touched').toBe('data!B5+Sum!B5+B5');
+        });
+
+        /** Excel's Delete key: the words go, the look of the table stays. */
+        it('clears what a cell holds and keeps how it looks', () => {
+            const sheet: SheetDto = {
+                cells: {
+                    A1: { value: '12', background: '#FFFF00', numberFormat: '0.00', strike: true, link: 'https://example.test' },
+                    A2: { value: 'plain' },
+                    A3: { formula: 'B1:B2', arrayRange: 'A3:A4', arrayResult: '1', valueType: 'text' },
+                },
+            };
+
+            expect(withClearedRange(sheet, 'A1:A3').cells)
+                .toEqual({ A1: { background: '#FFFF00', numberFormat: '0.00', strike: true } });
         });
 
         /** Contents only -- an author clearing cells has not asked to dismantle the table. */
