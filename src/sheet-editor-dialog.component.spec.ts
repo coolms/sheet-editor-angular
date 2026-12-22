@@ -1965,6 +1965,10 @@ describe('SheetEditorDialogComponent', () => {
         expect([at.top >= held.bottom - 1, at.left >= held.right - 1, at.bottom <= pane.bottom, at.right <= pane.right])
             .toEqual([true, true, true, true]);
 
+        const now = (fixture.componentInstance as unknown as { doc(): typeof LINKED }).doc();
+        expect(JSON.stringify(now.sheets), 'nothing is written on the way').toBe(JSON.stringify(LINKED.sheets));
+        expect(fixture.nativeElement.querySelector('.sheet-editor__dirty')).toBeNull();
+
         chooseSheet(fixture, 'S');
         await follow(fixture, 'A8');
         expect(activeRef(fixture), 'the merge that covers C4').toBe('B3');
