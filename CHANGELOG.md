@@ -15,6 +15,9 @@ predate this file would be a worse record than not having them.
   shown, with Hide sheet and Unhide sheet beside them; a right-click on a row or column header opens its menu with Hide
   and Unhide; a double line marks where something is hidden. The keys go over what is hidden, formulas still read it, and
   a merged cell is drawn in the part of it that is shown.
+- **The cell the keys go to is always seen whole**: going up or left it stopped under the headers and the held rows and
+  columns, and a sheet whose title is wider than the screen opened moved to the side.
+- **On a phone the sheets have a row of their own** under the file's name: their buttons lay under Undo and Close.
 - **A cell is drawn with its whole format, as in Excel**: single, double and accounting lines under the text, a line
   through it, raised and lowered text, indents, text turned to any angle or set one letter under the other, text shrunk
   to its column, repeated over it, spread over its width or centred across the empty cells beside it, text in several

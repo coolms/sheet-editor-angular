@@ -867,6 +867,7 @@ export function locationOf(path: string): string | null {
                  the same guard the formula helper uses one cell over. -->
             <div #bodyBox class="sheet-editor__body"
                  cdkScrollable
+                 [style.scroll-padding]="heldPx()"
                  (scroll)="onGridScroll($event)"
                  (mousedown)="closeFilterMenu(); closeOptions(); closeContextMenu(); closeBorderMenu(); closeFunctionMenu()"
                  (copy)="onCopy($any($event), false)"
@@ -1378,6 +1379,7 @@ export function locationOf(path: string): string | null {
             background: var(--cms-surface);
             border-radius: var(--cms-radius-lg);
             overflow: hidden;
+            container: sheet-editor / inline-size;
         }
         /* Full screen means the VIEWPORT, not the OS. A grid is the surface
            that most wants the room -- 1200px shows about eight columns of a
@@ -1421,7 +1423,11 @@ export function locationOf(path: string): string | null {
             display: flex; align-items: center; gap: 8px; min-width: 0;
         }
         .sheet-editor__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .sheet-editor__where { color: var(--cms-text-muted); font-weight: 400; white-space: nowrap; }
+        .sheet-editor__where {
+            color: var(--cms-text-muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        /* The names give way in a narrow window, never the controls. */
+        .sheet-editor__title > select, .sheet-editor__title > button, .sheet-editor__actions { flex-shrink: 0; }
         .sheet-editor__sheet-pick { width: auto; padding: 2px 6px; font-size: .8125rem; }
         .sheet-editor__actions { display: flex; align-items: center; gap: 8px; }
         .sheet-editor__dirty { color: var(--cms-warning-text); font-size: .75rem; }
@@ -1429,6 +1435,16 @@ export function locationOf(path: string): string | null {
         .sheet-editor__mode { min-width: 3.5em; font-weight: 600; }
         .sheet-editor__foot-left { display: flex; align-items: center; gap: 12px; }
         .sheet-editor__zoom { display: flex; align-items: center; gap: 2px; }
+        /* On a phone the sheets get a row of their own: beside the file's name they ran under Undo and Close. */
+        @container sheet-editor (max-width: 640px) {
+            .sheet-editor__header { flex-wrap: wrap; justify-content: flex-start; gap: 4px 8px; }
+            .sheet-editor__header::after { content: ''; order: 2; flex-basis: 100%; }
+            .sheet-editor__title { display: contents; }
+            .sheet-editor__title > select, .sheet-editor__title > button { order: 3; }
+            .sheet-editor__name { flex: 1 1 0; font-size: .875rem; font-weight: 600; }
+            .sheet-editor__where, .sheet-editor__status { display: none; }
+            .sheet-editor__actions { order: 1; margin-left: auto; }
+        }
         /* Fixed width and tabular figures so the footer does not shuffle
            sideways as the number goes 100% -> 95% -> 110% under the pointer. */
         .sheet-editor__zoom-value { min-width: 4rem; font-variant-numeric: tabular-nums; }
@@ -2482,6 +2498,18 @@ export class SheetEditorDialogComponent {
     protected frozenTopPx(row: number): number {
         return SheetEditorDialogComponent.HEADER_PX + this.offsetOf(row) - this.offsetOf(1);
     }
+
+    /**
+     * What the headers and the held rows and columns cover of the grid, as its scroll padding: a cell that takes the
+     * focus is scrolled out from under them, not to the grid's own edge. A pixel more for the line before the cell.
+     */
+    protected readonly heldPx = computed(() => {
+        const { rows, columns } = this.frozen();
+        const top = (this.frozenTopPx(rows + 1) + 1) * this.zoom();
+        const left = (this.frozenLeftPx(indexToColumn(columns + 1)) + 1) * this.zoom();
+
+        return top + 'px 0 0 ' + left + 'px';
+    });
 
     /** The horizontal twin: past the row header, then the frozen columns before it. */
     protected frozenLeftPx(column: string): number {

@@ -1881,6 +1881,68 @@ describe('SheetEditorDialogComponent', () => {
         expect((saved(fixture) as unknown as Written).sheetStates).toEqual({ 2024: 'hidden', Secret: 'veryHidden' });
     });
 
+    /** The browser scrolls to a cell that takes the focus, and stopped where the headers and the held rows cover it. */
+    it('shows the whole cell the keys go to, beside the headers and what is held', async () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'x' } }, freeze: 'B3' } } });
+        const pane = fixture.nativeElement.querySelector('.sheet-editor__body') as HTMLElement;
+        (fixture.nativeElement.querySelector('.sheet-editor') as HTMLElement).style.width = '390px';
+        const to = async (ref: string, key?: string): Promise<DOMRect> => {
+            cellInput(fixture, ref)!.focus({ preventScroll: undefined !== key });
+            fixture.detectChanges();
+            if (undefined !== key) cellInput(fixture, ref)!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            fixture.detectChanges();
+
+            return cellInput(fixture, activeRef(fixture))!.closest('td')!.getBoundingClientRect();
+        };
+        const held = cellInput(fixture, 'A2')!.closest('td')!;
+
+        pane.scrollTo(300, 300);
+        pane.dispatchEvent(new Event('scroll'));
+        fixture.detectChanges();
+        const row = Array.from({ length: 30 }, (_, i) => i + 3)
+            .find(line => (cellInput(fixture, 'F' + line)?.getBoundingClientRect().top ?? 0) >= held.getBoundingClientRect().bottom)!;
+        const above = await to('F' + row, 'ArrowUp');
+        expect(activeRef(fixture)).toBe('F' + (row - 1));
+        expect(above.top, 'under row 2').toBeGreaterThanOrEqual(held.getBoundingClientRect().bottom - 1);
+
+        const before = await to('D' + (row - 1));
+        expect(before.left, 'beside column A').toBeGreaterThanOrEqual(held.getBoundingClientRect().right - 1);
+    });
+
+    it('opens a sheet at its start, though its title is wider than the screen', async () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'Title' }, A2: { value: 'Jan' } }, merges: ['A1:H1'] } } });
+        (fixture.nativeElement.querySelector('.sheet-editor') as HTMLElement).style.width = '390px';
+        cellInput(fixture, 'A2')!.focus();
+        cellInput(fixture, 'A1')!.focus();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+
+        expect(fixture.nativeElement.querySelector('.sheet-editor__body').scrollLeft).toBe(0);
+    });
+
+    /** At 390px Delete sheet stood under Undo, and the two after it under Full screen and Close. */
+    it('keeps every button of its head apart on a phone', () => {
+        const fixture = opened(BOOK);
+        const editor = fixture.nativeElement.querySelector('.sheet-editor') as HTMLElement;
+        typeFormula(fixture, 'D1', 'more').blur();
+        fixture.detectChanges();
+        expect(editor.querySelector('.sheet-editor__dirty'), 'the widest it gets').not.toBeNull();
+        for (const width of [360, 390, 600, 640, 641, 900]) {
+            editor.style.width = width + 'px';
+            const head = editor.querySelector('.sheet-editor__header')!.getBoundingClientRect();
+            const boxes = Array.from(editor.querySelectorAll('.sheet-editor__header button, .sheet-editor__header select'))
+                .map(control => control.getBoundingClientRect());
+            expect(boxes.length).toBe(10);
+            for (const [i, one] of boxes.entries()) {
+                expect([one.left >= head.left, one.right <= head.right, one.top >= head.top, one.bottom <= head.bottom], width + ': ' + i)
+                    .toEqual([true, true, true, true]);
+                const over = boxes.slice(i + 1).findIndex(other => one.left < other.right && other.left < one.right
+                    && one.top < other.bottom && other.top < one.bottom);
+                expect(over, width + ': ' + i + ' under another').toBe(-1);
+            }
+        }
+    });
+
     it('leaves a sheet that Undo hides again', () => {
         const fixture = opened(BOOK);
         const button = (title: string): HTMLButtonElement => fixture.nativeElement.querySelector(`button[title^="${title}"]`);
