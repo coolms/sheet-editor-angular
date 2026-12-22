@@ -2,6 +2,7 @@ import {
     type CellPaint, fontStack, linePx, paintCell, roomBeside, runningSide, type ShownCell, standingPx, UNPAINTED,
 } from './cell-look';
 import { type Row, runsOver } from './running-text';
+import { cleanLink, linkProblem, linkTarget } from './cell-links';
 import { type OddTrack, pxBefore, shownAway, trackAt } from './grid-tracks';
 import {
     hiddenColumnsOf, hiddenRowsOf, hiddenSheetsOf, LAST, shownSheetsOf, shownWithin, withLinesHidden, withLinesShown, withSheetHidden,
@@ -2044,5 +2045,59 @@ describe('what a workbook hides', () => {
         expect(withSheetShown(one, 'C')).toEqual(book);
         const { sheetStates: _states, ...plain } = book;
         expect(withSheetShown({ ...plain, sheetStates: { C: 'hidden' } }, 'C'), 'no empty list of states').toEqual(plain);
+    });
+});
+
+describe('where a cell\'s link leads', () => {
+    const book = {
+        version: 1 as const,
+        sheets: { Data: { cells: {} }, 'Next year': { cells: {} }, "It's": { cells: {} } },
+        definedNames: { Total: "'Next year'!$B$7", Rows: 'Data!$A$2:$C$9', Broken: '#REF!' },
+    };
+    const place = (link: string): string | null => {
+        const target = linkTarget(book, 'Data', link);
+
+        return 'place' === target?.kind ? `${target.sheet}|${target.from}|${target.to}` : target?.kind ?? null;
+    };
+
+    it('reads a jump as Excel writes it: a cell, a range, a name, on this sheet or another', () => {
+        expect(place('#B4')).toBe('Data|B4|B4');
+        expect(place('#$B$4:c9')).toBe('Data|B4|C9');
+        expect(place("#'Next year'!A1:B2")).toBe('Next year|A1|B2');
+        expect(place('#Next year!A1'), 'without the quotes').toBe('Next year|A1|A1');
+        expect(place("#'it''s'!A1"), 'whatever the case').toBe("It's|A1|A1");
+        expect(place('#total')).toBe('Next year|B7|B7');
+        expect(place('#Rows')).toBe('Data|A2|C9');
+        expect(place('#XFD1048576')).toBe('Data|XFD1048576|XFD1048576');
+    });
+
+    it('knows a jump to what the workbook has not', () => {
+        for (const link of ['#', '#Gone!A1', '#gone', '#Broken', '#XFE1', '#A1048577', '#A0', '#[Other.xlsx]Data!A1', '#C:\\x', '#Data!' + 'A'.repeat(300)]) {
+            expect(place(link), link).toBe('nowhere');
+        }
+    });
+
+    it('opens an address only by the rule every client shares, as the browser reads it', () => {
+        expect(linkTarget(book, 'Data', 'HTTPS://example.test/a b')).toEqual({ kind: 'web', address: 'https://example.test/a%20b' });
+        expect(linkTarget(book, 'Data', 'mailto:ann@example.test')).toEqual({ kind: 'web', address: 'mailto:ann@example.test' });
+        for (const link of ['javascript:alert(1)', 'java\tscript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'example.test', '/a', '//example.test', '{var:order.url}', '']) {
+            expect(linkTarget(book, 'Data', link), link).toBeNull();
+        }
+    });
+
+    it('takes from a person what a save keeps, and says why it takes no other', () => {
+        const problem = (link: string): string | null => linkProblem(book, 'Data', cleanLink(link));
+
+        for (const link of ['', '  ', 'https://example.test', 'tel:+15550100', '#B4', '#Total', '{var:order.url}', 'https://example.test/{var:order.id}']) {
+            expect(problem(link), link).toBeNull();
+        }
+        expect(problem('JavaScript:alert(1)')).toBe('Scheme "javascript:" is not allowed');
+        expect(problem('javascript:{var:order.url}'), 'a token opens no way around').toContain('not allowed');
+        expect(problem('\u00a0javascript:alert(1)'), 'asked about what is kept').toContain('not allowed');
+        expect(problem('java\tscript:alert(1)')).toContain('not allowed');
+        expect(problem('example.test')).toContain('https://');
+        expect(problem('//example.test')).toContain('https://');
+        expect(problem('#Gone!A1')).toBe('This workbook has no "Gone!A1"');
+        expect(cleanLink('\u00a0 https://example.test/a\tb \n')).toBe('https://example.test/ab');
     });
 });

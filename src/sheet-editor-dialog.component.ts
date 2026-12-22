@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, NgZone, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, NgZone, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { CdkConnectedOverlay, type ConnectedPosition } from '@angular/cdk/overlay';
 import { CdkScrollable } from '@angular/cdk/scrolling';
@@ -112,6 +112,7 @@ import { ConfirmDialogService, NativeDialogService, ToastService, UnsavedChanges
 import { NgStyle, NgTemplateOutlet } from '@angular/common';
 import { CmsLoaderComponent } from '@coolms/core-angular';
 import { caretAt, isSecondTap } from './caret-at';
+import { cleanLink, linkProblem, linkTarget, type LinkTarget } from './cell-links';
 import { type OddTrack, pxBefore, shownAway, trackAt } from './grid-tracks';
 import {
     type Axis, hiddenColumnsOf, hiddenRowsOf, hiddenSheetsOf, LAST, shownSheetsOf, shownWithin, withLinesHidden, withLinesShown,
@@ -403,18 +404,21 @@ export function locationOf(path: string): string | null {
                         (click)="toggleWrap()">
                     <i class="bi bi-text-wrap"></i>
                 </button>
-                <!-- A LINK is a text field, not a toggle: it carries a
-                     URL, and often a DTMPL token instead of one, so there is
-                     nothing to toggle and nothing to validate here — the
-                     backend's writer is the gate before it enters a workbook.
-                     Clearing the box removes the link. -->
+                <!-- A text field, not a toggle: it carries an address, a place in
+                     the workbook, or a token that becomes one. Clearing the box
+                     removes the link. One a cell cannot have is refused here and
+                     stays in the box to be put right: a save would drop it
+                     without a word. -->
                 <input class="cms-input cms-input-sm sheet-editor__link"
                        type="text"
-                       title="Hyperlink — a URL, or a token such as {var:order.url}"
+                       [title]="linkRefused()?.why ?? linkHint"
                        placeholder="Link"
+                       aria-label="Link"
+                       data-test="cell-link"
                        [disabled]="!activeRef()"
-                       [value]="activeStyle('link')"
-                       (change)="applyStyle('link', $any($event.target).value)" />
+                       [attr.aria-invalid]="linkRefused() === null ? null : true"
+                       [value]="linkRefused()?.typed ?? activeStyle('link')"
+                       (change)="applyLink($any($event.target))" />
                 @for (option of verticalAlignments; track option.value) {
                     <button class="cms-btn cms-btn-sm"
                             [title]="option.label"
@@ -1002,7 +1006,7 @@ export function locationOf(path: string): string | null {
                                                       (focus)="focusCell(ref, $any($event.target))"
                                                       (input)="onCellInput($any($event.target))"
                                                       (keyup)="trackCaret($any($event.target))"
-                                                      (click)="trackCaret($any($event.target))"
+                                                      (click)="onCellClick(ref, $any($event))"
                                                       (keydown)="onCellKey(ref, $any($event))"
                                                       (blur)="commitCell(ref, $any($event.target))"
                                                       (change)="commitCell(ref, $any($event.target))"
@@ -1023,7 +1027,7 @@ export function locationOf(path: string): string | null {
                                                    (pointerup)="onCellTap(ref, $any($event))"
                                                    (input)="onCellInput($any($event.target))"
                                                    (keyup)="trackCaret($any($event.target))"
-                                                   (click)="trackCaret($any($event.target))"
+                                                   (click)="onCellClick(ref, $any($event))"
                                                    (keydown)="onCellKey(ref, $any($event))"
                                                    (blur)="commitCell(ref, $any($event.target))"
                                                    (change)="commitCell(ref, $any($event.target))" />
@@ -1129,6 +1133,15 @@ export function locationOf(path: string): string | null {
                                                         <i class="bi bi-eraser"></i>Clear contents
                                                     </button>
                                                     <hr class="sheet-editor__context-rule" />
+                                                    @if (linkAt(ref); as link) {
+                                                        <button type="button" role="menuitem" class="sheet-editor__option"
+                                                                data-test="follow-link"
+                                                                (click)="closeContextMenu(); follow(link)">
+                                                            <i class="bi" [class.bi-box-arrow-up-right]="link.kind === 'web'"
+                                                               [class.bi-arrow-right-circle]="link.kind !== 'web'"></i>{{ link.kind === 'web' ? 'Open link' : 'Go to the linked place' }}
+                                                        </button>
+                                                        <hr class="sheet-editor__context-rule" />
+                                                    }
                                                     <button type="button" role="menuitem" class="sheet-editor__option"
                                                             [disabled]="!canMerge() && !mergeAtActive()"
                                                             (click)="toggleMerge(); closeContextMenu()">
@@ -1916,6 +1929,7 @@ export class SheetEditorDialogComponent {
     private readonly confirm    = inject(ConfirmDialogService);
     private readonly unsaved    = inject(UnsavedChangesService);
     private readonly destroyRef = inject(DestroyRef);
+    private readonly injector   = inject(Injector);
     private readonly host       = inject(ElementRef<HTMLElement>);
 
     readonly node = this.data.node;
@@ -2949,16 +2963,150 @@ export class SheetEditorDialogComponent {
     }
 
     /**
-     * The hover text: the formula behind the result, and why a result is
-     * missing when one is.
+     * The hover text: the formula behind the result, why a result is missing
+     * when one is, and where the cell's link leads.
      */
     protected titleAt(ref: string): string | null {
         const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
-        if (cell?.formula === undefined) return null;
-        const value = this.evaluated().get(ref);
-        if (value?.kind === 'unresolved') return `=${cell.formula}\n${value.because}`;
+        if (undefined === cell) return null;
+        const lines: string[] = [];
+        if (undefined !== cell.formula) {
+            lines.push('=' + cell.formula);
+            const value = this.evaluated().get(ref);
+            if ('unresolved' === value?.kind) lines.push(value.because);
+        }
+        if (undefined !== cell.link) {
+            lines.push(cell.link);
+            if (null !== this.linkAt(ref)) lines.push('Ctrl+click to follow the link');
+        }
 
-        return `=${cell.formula}`;
+        return 0 === lines.length ? null : lines.join('\n');
+    }
+
+    // -- Links ---------------------------------------------------------------
+
+    protected readonly linkHint = 'Link: an address, a place in this workbook such as #Sheet1!A1, or a token such as {var:order.url}';
+
+    /** A link typed for a cell that cannot have it, kept in the box until it is put right or the cell is left. */
+    private readonly refused = signal<{ sheet: string; ref: string; typed: string; why: string } | null>(null);
+
+    protected readonly linkRefused = computed(() => {
+        const refused = this.refused();
+
+        return refused?.sheet === this.activeSheet() && refused.ref === this.activeRef() ? refused : null;
+    });
+
+    protected applyLink(box: HTMLInputElement): void {
+        const typed = cleanLink(box.value);
+        const why = linkProblem(this.doc(), this.activeSheet(), typed);
+        this.refused.set(null === why ? null : { sheet: this.activeSheet(), ref: this.activeRef(), typed, why });
+        if (null !== why) {
+            this.toast.error(why, 'This link cannot be used');
+
+            return;
+        }
+        // What is kept, not what was typed around it.
+        box.value = typed;
+        if (typed !== this.activeStyle('link')) this.applyStyle('link', typed);
+    }
+
+    /** Where the cell's link leads, or null when there is none to follow: no link, a token, an address none may open. */
+    protected linkAt(ref: string): LinkTarget | null {
+        const link = this.doc()?.sheets[this.activeSheet()]?.cells[ref]?.link;
+
+        return undefined === link ? null : linkTarget(this.doc(), this.activeSheet(), link);
+    }
+
+    /** Ctrl+click follows a cell's link; any other click only puts the caret somewhere. */
+    protected onCellClick(ref: string, event: MouseEvent): void {
+        const target = this.editing || !(event.ctrlKey || event.metaKey) ? null : this.linkAt(ref);
+        if (null !== target) {
+            this.follow(target);
+
+            return;
+        }
+        this.trackCaret(event.target as HTMLInputElement | HTMLTextAreaElement);
+    }
+
+    protected follow(target: LinkTarget): void {
+        if ('web' === target.kind) {
+            window.open(target.address, '_blank', 'noopener,noreferrer');
+
+            return;
+        }
+        if ('nowhere' === target.kind) {
+            this.toast.error(`This workbook has no "${target.name}"`, 'The link leads nowhere');
+
+            return;
+        }
+        if (undefined !== this.doc()?.sheetStates?.[target.sheet]) {
+            this.toast.error(`The sheet "${target.sheet}" is hidden`, 'The link cannot be followed');
+
+            return;
+        }
+        if (target.sheet !== this.activeSheet()) this.selectSheet(target.sheet);
+        this.goToCell(target.from, target.to);
+    }
+
+    /**
+     * Select a cell, or the range from it to `to`, wherever it is on the sheet.
+     *
+     * Rows and columns out of view are not on the page, so there is nothing
+     * there to focus until the grid is scrolled to where they belong, and
+     * nowhere to scroll to until the grid reaches that far.
+     */
+    private goToCell(from: string, to = from): void {
+        const sheet = this.doc()?.sheets[this.activeSheet()];
+        const range = rangeBetween(from, to);
+        const box = null === range ? null : parseRange(range);
+        if (undefined === sheet || null === box) return;
+
+        const { rows, cols } = this.extent();
+        this.grownRows.update(grown => grown + Math.max(0, box.bottom - rows));
+        this.grownCols.update(grown => grown + Math.max(0, box.right - cols));
+
+        // A cell that a merge covers is not drawn: the merge is what is there.
+        const corner = indexToColumn(box.left) + box.top;
+        const at = mergeCovering(sheet, corner)?.split(':')[0] ?? corner;
+        const end = indexToColumn(box.right) + box.bottom;
+        const select = (): void => { if (end !== corner) this.anchorRef.set(end); };
+        this.extendingFor = null;
+        this.focusCell(at);
+        select();
+
+        requestAnimationFrame(() => {
+            this.scrollToCell(at);
+            afterNextRender(() => {
+                const control = this.host.nativeElement.querySelector(`[aria-label="${at}"]`);
+                if (!(control instanceof HTMLElement)) return;
+                // A cell that takes the focus is selected alone.
+                control.focus();
+                select();
+            }, { injector: this.injector });
+        });
+    }
+
+    /** A cell out of view becomes the first one after the headers and what is held; one in view stays where it is. */
+    private scrollToCell(ref: string): void {
+        const cell = parseRef(ref);
+        const body = this.bodyBox()?.nativeElement;
+        if (null === cell || undefined === body) return;
+        const held = this.frozen();
+        const zoom = this.zoom();
+        const placed = (start: number, end: number, covered: number, scrolled: number, view: number): number =>
+            start * zoom >= scrolled + covered * zoom && end * zoom <= scrolled + view ? scrolled : (start - covered) * zoom;
+
+        const column = columnToIndex(cell.column);
+        if (cell.row > held.rows) {
+            body.scrollTop = placed(this.frozenTopPx(cell.row), this.frozenTopPx(cell.row + 1),
+                this.frozenTopPx(held.rows + 1), body.scrollTop, body.clientHeight);
+        }
+        if (column > held.columns) {
+            body.scrollLeft = placed(this.frozenLeftPx(cell.column), this.frozenLeftPx(indexToColumn(column + 1)),
+                this.frozenLeftPx(indexToColumn(held.columns + 1)), body.scrollLeft, body.clientWidth);
+        }
+        this.scrollTopPx.set(body.scrollTop);
+        this.scrollLeftPx.set(body.scrollLeft);
     }
 
     protected isFormula(ref: string): boolean {
@@ -3220,6 +3368,7 @@ export class SheetEditorDialogComponent {
         this.grownRows.set(0);
         this.scrollTopPx.set(0);
         this.scrollLeftPx.set(0);
+        this.bodyBox()?.nativeElement.scrollTo(0, 0);
     }
 
     /**
@@ -4854,9 +5003,7 @@ export class SheetEditorDialogComponent {
         const target = nextMatch(this.findMatchesHere(), this.activeRef());
         if (null === target) return;
 
-        this.extendingFor = null;
-        this.focusCell(target);
-        requestAnimationFrame(() => this.inputFor(target)?.focus());
+        this.goToCell(target);
     }
 
     /**

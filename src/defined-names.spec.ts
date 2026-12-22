@@ -34,6 +34,13 @@ describe('declaring a name', () => {
         expect(nameProblem('Cost')).toBeNull();
     });
 
+    /** A print area, repeated rows: a save refuses one that an author gives. */
+    it('refuses the names a spreadsheet gives itself', () => {
+        expect(nameProblem('_xlnm.Print_Area')).toContain('belong to the spreadsheet');
+        expect(nameProblem('_XLNM.print_titles')).toContain('belong to the spreadsheet');
+        expect(nameProblem('_xlnm_area')).toBeNull();
+    });
+
     it('refuses a shape a spreadsheet cannot store', () => {
         expect(nameProblem('')).toContain('needed');
         expect(nameProblem('   ')).toContain('needed');

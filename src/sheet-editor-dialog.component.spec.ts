@@ -1881,6 +1881,185 @@ describe('SheetEditorDialogComponent', () => {
         expect((saved(fixture) as unknown as Written).sheetStates).toEqual({ 2024: 'hidden', Secret: 'veryHidden' });
     });
 
+    // ---- Links -------------------------------------------------------------
+
+    const LINKED = {
+        version: 1,
+        sheets: {
+            S: { cells: {
+                A1: { value: 'web', link: 'https://example.test/a' },
+                A2: { value: 'far', link: '#Data!Z900' },
+                A3: { value: 'range', link: '#Rows' },
+                A4: { value: 'hidden', link: '#Secret!A1' },
+                A5: { value: 'gone', link: '#Gone!A1' },
+                A6: { value: 'script', link: 'javascript:alert(1)' },
+                A7: { value: 'token', link: '{var:order.url}' },
+                A8: { value: 'merged', link: '#Data!C4' },
+                A9: { formula: '1+1', link: 'https://example.test/b' },
+            } },
+            Data: { cells: { A1: { value: 'start' }, Z900: { value: 'end' } }, merges: ['B3:D5'], freeze: 'B2' },
+            Secret: { cells: {} },
+        },
+        sheetOrder: ['S', 'Data', 'Secret'],
+        sheetStates: { Secret: 'hidden' },
+        definedNames: { Rows: 'S!$B$2:$C$4' },
+    };
+
+    function linkBox(fixture: ReturnType<typeof makeFixture>): HTMLInputElement {
+        return fixture.nativeElement.querySelector('[data-test="cell-link"]');
+    }
+
+    /** Ctrl+click, as a mouse does it: the cell takes the focus first. */
+    async function follow(fixture: ReturnType<typeof makeFixture>, ref: string, ctrlKey = true): Promise<void> {
+        await settled(fixture);
+        cellInput(fixture, ref)!.focus();
+        fixture.detectChanges();
+        cellInput(fixture, ref)!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey }));
+        await settled(fixture);
+    }
+
+    /** Past what the grid does on the next frames: a sheet that opens gives its first cell the focus there. */
+    async function settled(fixture: ReturnType<typeof makeFixture>): Promise<void> {
+        for (let i = 0; i < 4; i++) {
+            fixture.detectChanges();
+            await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+        fixture.detectChanges();
+    }
+
+    it('opens a cell\'s web link by Ctrl+click and from the menu, in a tab of its own, and nothing else', async () => {
+        const open = vi.spyOn(window, 'open').mockReturnValue(null);
+        const fixture = opened(LINKED);
+
+        await follow(fixture, 'A1', false);
+        expect(open, 'a click only selects').not.toHaveBeenCalled();
+        await follow(fixture, 'A1');
+        rightClick(fixture, 'A9');
+        choose(fixture, 'Open link');
+        expect(open.mock.calls).toEqual([
+            ['https://example.test/a', '_blank', 'noopener,noreferrer'],
+            ['https://example.test/b', '_blank', 'noopener,noreferrer'],
+        ]);
+
+        for (const ref of ['A6', 'A7']) {
+            await follow(fixture, ref);
+            rightClick(fixture, ref);
+            expect(fixture.nativeElement.ownerDocument.querySelector('[data-test="follow-link"]'), ref).toBeNull();
+        }
+        expect(open).toHaveBeenCalledTimes(2);
+        const title = (ref: string): string => cellInput(fixture, ref)!.closest('td')!.title;
+        expect(title('A9')).toBe('=1+1\nhttps://example.test/b\nCtrl+click to follow the link');
+        expect(title('A6'), 'leads nowhere, and is not hidden').toBe('javascript:alert(1)');
+    });
+
+    it('goes to the place a link names, however far, and gives it the keys', async () => {
+        const fixture = opened(LINKED);
+
+        await follow(fixture, 'A2');
+        expect([sheetSelect(fixture).value, activeRef(fixture)]).toEqual(['Data', 'Z900']);
+        const cell = cellInput(fixture, 'Z900')!;
+        expect(document.activeElement).toBe(cell);
+        const at = cell.closest('td')!.getBoundingClientRect();
+        const pane = (fixture.nativeElement.querySelector('.sheet-editor__body') as HTMLElement).getBoundingClientRect();
+        const held = cellInput(fixture, 'A1')!.closest('td')!.getBoundingClientRect();
+        expect([at.top >= held.bottom - 1, at.left >= held.right - 1, at.bottom <= pane.bottom, at.right <= pane.right])
+            .toEqual([true, true, true, true]);
+
+        chooseSheet(fixture, 'S');
+        await follow(fixture, 'A8');
+        expect(activeRef(fixture), 'the merge that covers C4').toBe('B3');
+    });
+
+    it('selects the range a link names, on this sheet', async () => {
+        const fixture = opened(LINKED);
+        await follow(fixture, 'A3');
+
+        expect(activeRef(fixture)).toBe('B2');
+        expect(['A2', 'B2', 'C4', 'D4'].map(ref => inSelection(fixture, ref))).toEqual([false, true, true, false]);
+        expect(document.activeElement).toBe(cellInput(fixture, 'B2'));
+    });
+
+    it('says why a link cannot be followed, and stays where it was', async () => {
+        const error = vi.spyOn(TestBed.inject(ToastService), 'error');
+        const fixture = opened(LINKED);
+
+        await follow(fixture, 'A4');
+        await follow(fixture, 'A5');
+        expect(error.mock.calls.map(([why]) => why)).toEqual(['The sheet "Secret" is hidden', 'This workbook has no "Gone!A1"']);
+        expect([sheetSelect(fixture).value, activeRef(fixture)]).toEqual(['S', 'A5']);
+    });
+
+    it('takes no link a save would drop: the cell keeps its own, and the text stays to be put right', () => {
+        const error = vi.spyOn(TestBed.inject(ToastService), 'error');
+        const fixture = opened(LINKED);
+        const type = (text: string): void => {
+            linkBox(fixture).value = text;
+            linkBox(fixture).dispatchEvent(new Event('change'));
+            fixture.detectChanges();
+        };
+        cellInput(fixture, 'A1')!.focus();
+        fixture.detectChanges();
+
+        type('example.test');
+        expect(error).toHaveBeenCalledTimes(1);
+        expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')]).toEqual(['example.test', 'true']);
+        cellInput(fixture, 'B1')!.focus();
+        fixture.detectChanges();
+        expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')], 'the next cell has none').toEqual(['', null]);
+        cellInput(fixture, 'A1')!.focus();
+        fixture.detectChanges();
+        type('javascript:alert(1)');
+        type(' https://example.test/new ');
+        expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')]).toEqual(['https://example.test/new', null]);
+        cellInput(fixture, 'A5')!.focus();
+        fixture.detectChanges();
+        type('');
+
+        const cells = (saved(fixture) as unknown as { sheets: Record<string, SheetDto> }).sheets['S'].cells;
+        expect(cells['A1'].link).toBe('https://example.test/new');
+        expect(cells['A5']).toEqual({ value: 'gone' });
+    });
+
+    /** A row far down is not on the page: the match was selected out of sight, and nothing had the keys. */
+    it('shows a match that is far from the screen', async () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'x' }, T700: { value: 'needle' } } } } });
+        fixture.nativeElement.querySelector('button[title^="Find"]').click();
+        fixture.detectChanges();
+        const box = fixture.nativeElement.querySelector('input[aria-label="Find"]') as HTMLInputElement;
+        box.value = 'needle';
+        box.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await settled(fixture);
+
+        expect(activeRef(fixture)).toBe('T700');
+        expect(document.activeElement).toBe(cellInput(fixture, 'T700'));
+    });
+
+    /** The grid kept its place, and the next sheet was drawn from its first row: an empty pane until it was scrolled. */
+    it('shows the start of a sheet chosen while another was scrolled down', async () => {
+        const rows = Object.fromEntries(Array.from({ length: 900 }, (_, i) => ['A' + (i + 1), { value: 'r' + (i + 1) }]));
+        const fixture = opened({ version: 1, sheets: { S: { cells: rows }, T: { cells: rows } } });
+        const pane = fixture.nativeElement.querySelector('.sheet-editor__body') as HTMLElement;
+        await settled(fixture);
+        pane.scrollTop = 9000;
+        await settled(fixture);
+        expect(cellInput(fixture, 'A1'), 'the control: scrolled away').toBeNull();
+
+        chooseSheet(fixture, 'T');
+        await settled(fixture);
+        expect(pane.scrollTop).toBe(0);
+        expect(cellInput(fixture, 'A1')!.value).toBe('r1');
+    });
+
+    function chooseSheet(fixture: ReturnType<typeof makeFixture>, sheet: string): void {
+        const select: HTMLSelectElement = Array.from<HTMLSelectElement>(fixture.nativeElement.querySelectorAll('select'))
+            .find(one => Array.from(one.options).some(option => sheet === option.value))!;
+        select.value = sheet;
+        select.dispatchEvent(new Event('change'));
+        fixture.detectChanges();
+    }
+
     /** The browser scrolls to a cell that takes the focus, and stopped where the headers and the held rows cover it. */
     it('shows the whole cell the keys go to, beside the headers and what is held', async () => {
         const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'x' } }, freeze: 'B3' } } });

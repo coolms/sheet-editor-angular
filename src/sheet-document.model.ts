@@ -32,10 +32,8 @@ export interface SheetCellDto {
     background?: string;
     align?: CellAlign;
     /**
-     * Hyperlink target. May carry DTMPL tokens -- `{var:order.trackingUrl}` is
-     * the point of putting one in a template -- so it is NOT validated here.
-     * The backend's writer is the gate, at the last moment before the URL
-     * enters a workbook someone will click.
+     * Where the cell leads: a web address, a place in the workbook (`#Sheet2!A1`), or a token that becomes one,
+     * such as `{var:order.trackingUrl}`. A file may hold any other, so what may be opened is asked of `linkTarget`.
      */
     link?: string;
     /**

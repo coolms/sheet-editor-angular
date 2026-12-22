@@ -15,6 +15,15 @@ predate this file would be a worse record than not having them.
   shown, with Hide sheet and Unhide sheet beside them; a right-click on a row or column header opens its menu with Hide
   and Unhide; a double line marks where something is hidden. The keys go over what is hidden, formulas still read it, and
   a merged cell is drawn in the part of it that is shown.
+- **A cell's link can be followed**: Ctrl+click, or the cell's menu. A web address opens in a tab of its own; a place in
+  the workbook (`#Sheet2!A1`, `#'Next year'!B2:C4`, a name) is gone to and selected, however far down it is. The hint of
+  the cell says where its link leads.
+- **A cell takes only a link that a save keeps**: an address by the rule every client shares (`linkMayLead`: `http`,
+  `https`, `mailto`, `tel`), a place that is in the workbook, or a template's token. Any other is refused with the
+  reason, and stays in the box to be put right. Needs `@coolms/ui-client` 0.1.0-alpha.32 or later.
+- **Find shows a match that is far from the screen**, and a sheet chosen while another was scrolled down opens at its
+  start: both left an empty pane.
+- **Names that start with `_xlnm.`** are the spreadsheet's own and are refused for a range.
 - **The cell the keys go to is always seen whole**: going up or left it stopped under the headers and the held rows and
   columns, and a sheet whose title is wider than the screen opened moved to the side.
 - **On a phone the sheets have a row of their own** under the file's name: their buttons lay under Undo and Close.
