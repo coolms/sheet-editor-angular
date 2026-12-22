@@ -16,6 +16,14 @@ predate this file would be a worse record than not having them.
   to its column, repeated over it, spread over its width or centred across the empty cells beside it, text in several
   looks, all 17 pattern fills, lines from corner to corner and every line style. Numbers stand on the right, TRUE,
   FALSE and errors in the middle, and text at the bottom of its row, unless the cell says otherwise.
+- **Text wider than its cell runs on over the empty cells beside it, as in Excel**: from its own side, up to a cell with
+  something in it, a merged cell, the edge of a held part or the end of the sheet, and the lines it crosses are not
+  drawn. What does not fit is cut off at the far end, not at the text's start.
+- **A number, a date, TRUE or an error too wide for its column is shown as # marks**, never as digits cut off at one
+  end; the cell itself still says it whole.
+- **A workbook is drawn in its own fonts on any machine**: the faces it uses are fetched under the names it has for
+  them (a Calibri cell gets the face made to Calibri's measure), each once, so its columns hold what they hold in
+  Excel. A font nobody ships stays this machine's own.
 - **A row's and a column's own format is drawn and kept**: an empty cell looks as its row or column does, what is typed
   there takes that look, and taking the format off one cell leaves the row's as it was.
 - **A cell that names no font is drawn in the workbook's own.**

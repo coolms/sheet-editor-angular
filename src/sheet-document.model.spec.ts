@@ -1,4 +1,7 @@
-import { type CellPaint, fontStack, linePx, paintCell, type ShownCell, standingPx, UNPAINTED } from './cell-look';
+import {
+    type CellPaint, fontStack, linePx, paintCell, roomBeside, runningSide, type ShownCell, standingPx, UNPAINTED,
+} from './cell-look';
+import { type Row, runsOver } from './running-text';
 import { type OddTrack, pxBefore, trackAt } from './grid-tracks';
 import { dateToSerial } from './number-format';
 import {
@@ -1553,6 +1556,9 @@ const shownAs = (text: string, change: Partial<ShownCell> = {}): ShownCell => ({
     textHeight: () => 0,
     across: () => 100,
     measure: said => said.length * 7,
+    runsOver: () => undefined,
+    crossed: false,
+    fontsSettled: true,
     ...change,
 });
 
@@ -1854,5 +1860,117 @@ describe('text drawn over the control', () => {
     it('ignores pieces of a text the cell no longer has', () => {
         expect(paint({ value: 'new', runs: [{ text: 'old', bold: true }] }).drawn).toBeNull();
         expect(paint({ value: 'new', rotation: 45, runs: [{ text: 'old', bold: true }] }).drawn?.pieces[0].text).toBe('new');
+    });
+});
+
+describe('text wider than its cell', () => {
+    /** Columns 50 wide; the named ones are taken; four columns are held, and there are twelve. */
+    const row = (taken: number[] = [], widths: Record<number, number> = {}): Row => ({
+        taken: column => taken.includes(column),
+        width: column => widths[column] ?? 50,
+        bounds: column => column <= 4 ? [1, 4] : [5, 12],
+    });
+    const run = (column: number, over: number, side: 'left' | 'center' | 'right', of = row()): [number, number, number[]] => {
+        const { over: found, crossed } = runsOver([{ column, over, side }], of);
+
+        return [found.get(column)!.left, found.get(column)!.right, [...crossed].sort((a, b) => a - b)];
+    };
+
+    it('runs on over the empty cells after it, before it, or on both sides, as far as it needs', () => {
+        expect(run(6, 70, 'left')).toEqual([0, 70, [6, 7]]);
+        expect(run(8, 70, 'right')).toEqual([70, 0, [6, 7]]);
+        expect(run(8, 70, 'center')).toEqual([35, 35, [7, 8]]);
+        expect(run(6, 50, 'left'), 'no line is crossed that the text only reaches').toEqual([0, 50, [6]]);
+    });
+
+    it('is cut off at a cell with something in it, on that side alone', () => {
+        expect(run(6, 70, 'left', row([8]))).toEqual([0, 50, [6]]);
+        expect(run(6, 70, 'left', row([7]))).toEqual([0, 0, []]);
+        expect(run(8, 200, 'center', row([7]))).toEqual([0, 100, [8, 9]]);
+    });
+
+    it('stays in its part of a sheet that is held in place, and in the sheet', () => {
+        expect(run(3, 200, 'left')).toEqual([0, 50, [3]]);
+        expect(run(5, 200, 'right')).toEqual([0, 0, []]);
+        expect(run(2, 200, 'right')).toEqual([50, 0, [1]]);
+        expect(run(11, 200, 'left')).toEqual([0, 50, [11]]);
+    });
+
+    it('passes a hidden column', () => {
+        expect(run(6, 70, 'left', row([], { 7: 0 }))).toEqual([0, 70, [6, 7, 8]]);
+    });
+
+    it('starts from its own side, and never where the cell breaks, shrinks, repeats, turns or spreads it', () => {
+        expect([{}, { align: 'right' }, { align: 'center' }, { align: 'left', indent: 2 }].map(cell => runningSide(cell as SheetCellDto)))
+            .toEqual(['left', 'right', 'center', 'left']);
+        for (const cell of [
+            { wrap: true }, { shrink: true }, { align: 'fill' }, { align: 'centerContinuous' }, { align: 'justify' }, { valign: 'distributed' },
+            { rotation: 45 }, { verticalText: true },
+        ]) expect(runningSide(cell as SheetCellDto), JSON.stringify(cell)).toBeNull();
+        expect(runningSide({ rotation: 0 })).toBe('left');
+        expect([roomBeside({}), roomBeside({ indent: 2 })]).toEqual([5, 23]);
+    });
+
+    it('is drawn over the cells beside its own, and what is left of it is cut off there', () => {
+        const drawn = paint({ value: 'long', bold: true }, 'long', { runsOver: () => ({ left: 0, right: 30.004 }) }).drawn!;
+        expect(drawn.place).toMatchObject({ right: '-30px', 'z-index': '1', 'justify-content': 'flex-start' });
+        expect(drawn.place).not.toHaveProperty('left');
+        expect(drawn.pieces).toEqual([{ text: 'long', style: { 'font-weight': '700', 'font-style': 'normal' } }]);
+        expect(paint({ value: 'long', align: 'center' }, 'long', { runsOver: () => ({ left: 12, right: 0 }) }).drawn!.place)
+            .toMatchObject({ left: '-12px', 'justify-content': 'center' });
+    });
+
+    it('is left to the control where it runs over nothing, unless its start is what would be cut off', () => {
+        const nowhere = { runsOver: () => ({ left: 0, right: 0 }) };
+        expect(paint({ value: 'long' }, 'long', nowhere).drawn).toBeNull();
+        const { place } = paint({ value: 'long', align: 'right' }, 'long', nowhere).drawn!;
+        expect(place).toMatchObject({ 'justify-content': 'flex-end' });
+        expect(place).not.toHaveProperty('z-index');
+        expect(paint({ value: 'long', align: 'right' }, 'long', { ...nowhere, editing: true }).drawn, 'while it is edited').toBeNull();
+    });
+
+    it('takes the line it crosses off an empty cell too, and never a line somebody drew', () => {
+        const crossed = (cells: SheetDto['cells']): Readonly<Record<string, string>> => paintCell({ cells }, 'B2', shownAs('', { crossed: true })).box;
+        expect(crossed({})).toEqual({ 'border-right-color': 'transparent' });
+        expect(crossed({ B2: { background: '#FFFF00' } })).toMatchObject({ 'border-right-color': 'transparent' });
+        const ruled = crossed({ C2: { borders: { left: 'thin #000000' } } });
+        expect(ruled['border-right']).toContain('solid');
+        expect(ruled).not.toHaveProperty('border-right-color');
+    });
+});
+
+describe('a number wider than its column', () => {
+    const marks = (cell: SheetCellDto, text: string, change: Partial<ShownCell> = {}): string | undefined =>
+        paint(cell, text, { kind: () => 'number', ...change }).drawn?.pieces.map(piece => piece.text).join('');
+
+    it('is shown as marks that fill the column, as a date, TRUE and an error are', () => {
+        // Thirteen sevens fit in 100 - 5, and a pixel is given.
+        expect(marks({ value: '1' }, '1234567890123')).toBeUndefined();
+        expect(marks({ value: '1' }, '12345678901234')).toBe('#############');
+        const measured = (px: number): Partial<ShownCell> => ({ measure: said => '#' === said ? 7 : px });
+        expect(marks({ value: '1' }, '12', measured(96)), 'a pixel over is given').toBeUndefined();
+        expect(marks({ value: '1' }, '12', measured(96.5))).toBe('#############');
+        expect(marks({ value: '1' }, '12345678901234', { kind: () => 'error' })).toBe('#############');
+        expect(marks({ value: '1' }, '12345678901234', { kind: () => 'text' })).toBeUndefined();
+        expect(marks({ value: '1', indent: 3 }, '1234567890')).toBe('#########');
+        expect(marks({ value: '1' }, '12', { box: () => ({ width: 6, height: 20 }) }), 'one at least').toBe('#');
+        expect(marks({ value: '1' }, '12', { box: () => ({ width: 0, height: 20 }) }), 'nothing in a hidden column').toBeUndefined();
+    });
+
+    it('keeps its digits where it shrinks, turns or repeats, while it is edited, and until the fonts are here', () => {
+        const long = '12345678901234';
+        for (const cell of [{ shrink: true }, { rotation: 90 }, { verticalText: true }, { align: 'fill' }]) {
+            expect(marks({ value: '1', ...cell } as SheetCellDto, long) ?? '', JSON.stringify(cell)).not.toContain('#');
+        }
+        expect(marks({ value: '1' }, long, { editing: true })).toBeUndefined();
+        expect(marks({ value: '1' }, long, { fontsSettled: false })).toBeUndefined();
+    });
+
+    it('counts the stretch it is centred across, and keeps its look and its side', () => {
+        expect(marks({ value: '1', align: 'centerContinuous' }, '12345678901234', { across: () => 200 })).not.toContain('#');
+        const { place, pieces } = paint({ value: '1', color: '#FF0000', valign: 'top' }, '12345678901234', { kind: () => 'number' }).drawn!;
+        expect(place).toEqual({ 'justify-content': 'flex-end', 'align-items': 'flex-start' });
+        expect(pieces[0].style).toMatchObject({ color: '#FF0000' });
+        expect(paint({ value: '1' }, '12345678901234', { kind: () => 'number' }).text).toMatchObject({ color: 'transparent' });
     });
 });

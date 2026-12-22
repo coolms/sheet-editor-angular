@@ -17,7 +17,7 @@ import {
     definedNamesOf, nameProblem, scopedRange, withDefinedName, withoutDefinedName,
 } from './defined-names';
 import { asNumber, editForm, formatCellValue } from './number-format';
-import { offeredFamilies } from './font-families';
+import { type Face, loadFaces, offeredFamilies } from './font-families';
 import { isEditedAsXlsx, xlsxContentUrl, xlsxLossLines, type XlsxRead } from './xlsx-content';
 import {
     findMatches, nextMatch, withReplacedAll, withReplacedIn, type FindOptions,
@@ -27,8 +27,10 @@ import {
     withConditional, withoutConditional, type ConditionalWhen,
 } from './conditional';
 import {
-    breaksLines, type CellPaint, fontStack, LINE, linePx, paintCell, type ShownKind, standingPx, UNPAINTED,
+    breaksLines, type CellPaint, fontStack, LINE, linePx, paintCell, piecesOf, roomBeside, runningSide, scriptScale, type ShownKind,
+    standingPx, UNPAINTED,
 } from './cell-look';
+import { runsOver, type RunsOver, type WideCell } from './running-text';
 import {
     pasteOffset, pastedRange, parseClipboardText, rangeCorner, toClipboardText,
 } from './clipboard';
@@ -2097,6 +2099,7 @@ export class SheetEditorDialogComponent {
      * will, because it IS the same engine doing it.
      */
     private readonly wrappedPx = computed<ReadonlyMap<string, number>>(() => {
+        this.fontsArrived();
         const sheet = this.doc()?.sheets[this.activeSheet()];
         const out = new Map<string, number>();
         for (const [ref, cell] of Object.entries(sheet?.cells ?? {})) {
@@ -4081,12 +4084,112 @@ export class SheetEditorDialogComponent {
             textHeight: () => this.wrappedPx().get(ref) ?? 0,
             across: () => this.acrossPx(sheet, ref),
             measure: (text, cell) => this.textWidth(text, cell),
+            runsOver: () => this.runningText().over.get(ref),
+            crossed: this.runningText().crossed.has(ref),
+            fontsSettled: this.fontsSettled(),
         });
 
         const pointed = this.pointedAt(ref);
 
         return null === pointed ? paint : { ...paint, box: { ...paint.box, outline: `2px solid ${pointed}` } };
     }
+
+    /** The columns with something in them, row by row. */
+    private readonly filledColumns = computed<ReadonlyMap<number, ReadonlySet<number>>>(() => {
+        const out = new Map<number, Set<number>>();
+        for (const [ref, cell] of Object.entries(this.doc()?.sheets[this.activeSheet()]?.cells ?? {})) {
+            if ('' === (cell.value ?? '') && undefined === cell.formula) continue;
+            const at = parseRef(ref);
+            if (null === at) continue;
+            const columns = out.get(at.row) ?? new Set<number>();
+            out.set(at.row, columns.add(columnToIndex(at.column)));
+        }
+
+        return out;
+    });
+
+    /** Where text wider than its cell runs to, on the rows being drawn, and the cells whose line on the right it crosses. */
+    private readonly runningText = computed<{ over: ReadonlyMap<string, RunsOver>; crossed: ReadonlySet<string> }>(() => {
+        const [over, crossed] = [new Map<string, RunsOver>(), new Set<string>()];
+        const sheet = this.doc()?.sheets[this.activeSheet()];
+        if (undefined === sheet) return { over, crossed };
+        const edited = this.editingNow() ? this.activeRef() : '';
+        const [held, last] = [this.frozen().columns, this.extent().cols];
+
+        for (const row of [...this.frozenRows(), ...this.visibleRows()]) {
+            const filled = this.filledColumns().get(row);
+            if (undefined === filled) continue;
+            const wide = [...filled].map(column => this.wideCell(sheet, column, row)).filter(cell => null !== cell);
+            if (0 === wide.length) continue;
+
+            const found = runsOver(wide, {
+                taken: (column) => {
+                    const ref = indexToColumn(column) + row;
+
+                    return filled.has(column) || ref === edited || null !== this.lookup().mergeCovering(ref);
+                },
+                width: column => this.columnPx(indexToColumn(column)),
+                bounds: column => column <= held ? [1, held] : [held + 1, last],
+            });
+            for (const [column, runs] of found.over) over.set(indexToColumn(column) + row, runs);
+            for (const column of found.crossed) crossed.add(indexToColumn(column) + row);
+        }
+
+        return { over, crossed };
+    });
+
+    /** A cell whose text, and not a number, is wider than the cell it may run out of; null for any other. */
+    private wideCell(sheet: SheetDto, column: number, row: number): WideCell | null {
+        const letters = indexToColumn(column);
+        const ref = letters + row;
+        const cell = cellIn(sheet, ref);
+        const side = undefined === cell ? null : runningSide(cell);
+        if (undefined === cell || null === side || 'text' !== this.kindAt(ref) || null !== this.lookup().mergeCovering(ref)) return null;
+        const over = this.textWidth(this.shownAt(ref), cell) + roomBeside(cell) - this.columnPx(letters);
+
+        return over > 0 && this.columnPx(letters) > 0 ? { column, over, side } : null;
+    }
+
+    /** Every font the sheet on screen is written in. */
+    private readonly usedFaces = computed<ReadonlyMap<string, Face>>(() => {
+        const out = new Map<string, Face>();
+        const doc = this.doc();
+        const sheet = doc?.sheets[this.activeSheet()];
+        const add = (font: { fontFamily?: string; bold?: boolean; italic?: boolean }): void => {
+            const family = font.fontFamily ?? doc?.defaultFont?.family;
+            if (undefined === family) return;
+            const face = { family, bold: true === font.bold, italic: true === font.italic };
+            out.set(`${family}|${face.bold}|${face.italic}`, face);
+        };
+        add({});
+        for (const style of [...Object.values(sheet?.rowStyles ?? {}), ...Object.values(sheet?.columnStyles ?? {})]) add(style);
+        for (const cell of Object.values(sheet?.cells ?? {})) {
+            add(cell);
+            for (const run of cell.runs ?? []) add(run);
+        }
+
+        return out;
+    });
+
+    /** Counts the times the page got a font of the workbook: what was measured before that was of another. */
+    private readonly fontsArrived = signal(0);
+    private readonly fontsSettled = signal(false);
+
+    /** Each font is asked for once while the sheet is open: one that did not come is not fetched at every edit. */
+    private readonly askedFaces = new Set<string>();
+
+    private readonly loadUsedFonts = effect(() => {
+        if (null === this.doc()) return;
+        const faces = [...this.usedFaces()].filter(([key]) => !this.askedFaces.has(key));
+        for (const [key] of faces) this.askedFaces.add(key);
+        void loadFaces(faces.map(([, face]) => face)).then((arrived) => {
+            if (arrived) {
+                this.widths.clear();
+                this.fontsArrived.update(times => times + 1);
+            }
+            this.fontsSettled.set(true);
+        });
+    });
 
     /** A cell's box on screen, a merged one counted whole. */
     protected boxOf(ref: string): { width: number; height: number } {
@@ -4135,14 +4238,24 @@ export class SheetEditorDialogComponent {
     /** What has been measured, by font and text: one pass over the grid asks for the same few again and again. */
     private readonly widths = new Map<string, number>();
 
-    /** The width of a text in a cell's font, in grid pixels. */
+    /** The width of a text in a cell's font, piece by piece where it is in several, in grid pixels. */
     private textWidth(text: string, cell: SheetCellDto): number {
+        this.fontsArrived();
+        const pieces = piecesOf(cell, text);
+
+        return null === pieces
+            ? this.stretchWidth(text, cell)
+            // A piece that states nothing has the cell's font; one that states something has only that.
+            : pieces.reduce((sum, { text: part, ...own }) => sum + this.stretchWidth(part, 0 === Object.keys(own).length ? cell : own), 0);
+    }
+
+    private stretchWidth(text: string, cell: SheetCellDto): number {
         this.pen ??= document.createElement('canvas').getContext('2d');
         if (null === this.pen) return 0;
         const family = undefined === cell.fontFamily
             ? this.usualFamily() ?? (this.pageFamily ??= getComputedStyle(this.host.nativeElement).fontFamily)
             : fontStack(cell.fontFamily);
-        const points = cell.fontSize ?? this.doc()?.defaultFont?.size ?? SheetEditorDialogComponent.GRID_POINTS;
+        const points = (cell.fontSize ?? this.doc()?.defaultFont?.size ?? SheetEditorDialogComponent.GRID_POINTS) * scriptScale(cell);
         const font = `${true === cell.italic ? 'italic ' : ''}${true === cell.bold ? '700 ' : ''}${(points * 96) / 72}px ${family}`;
 
         const key = `${font}\n${text}`;

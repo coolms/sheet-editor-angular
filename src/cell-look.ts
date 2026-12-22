@@ -1,4 +1,5 @@
 import { ConditionalLook } from './conditional';
+import { type RunsOver } from './running-text';
 import { borderCssAt, borderLine, cellIn, SheetCellDto, SheetDto, SheetTextRunDto } from './sheet-document.model';
 
 /**
@@ -8,7 +9,8 @@ import { borderCssAt, borderLine, cellIn, SheetCellDto, SheetDto, SheetTextRunDt
  * the BOX carries the fill, the pattern, the lines and the vertical place; the
  * TEXT control carries the font, the lines under and through it and the side it
  * sits on; and what no text control can show (turned text, letters one under
- * the other, text in several looks, text drawn across the cells beside it) is
+ * the other, text in several looks, text that runs on over the cells beside it, the
+ * marks for a number that does not fit) is
  * DRAWN over the control, whose own text is then hidden.
  *
  * Nothing here touches the page: what has to be measured is given in, so the
@@ -54,6 +56,12 @@ export interface ShownCell {
     readonly across: () => number;
     /** The width of a text in the cell's font, in pixels. */
     readonly measure: (text: string, cell: SheetCellDto) => number;
+    /** How far the text runs over the cells beside it; undefined when it fits its own. */
+    readonly runsOver: () => RunsOver | undefined;
+    /** Text from another cell crosses the line on this one's right. */
+    readonly crossed: boolean;
+    /** The workbook's fonts are here, or are known not to come: before that a width says nothing. */
+    readonly fontsSettled: boolean;
 }
 
 /** The room beside a cell's text, and with the line of the cell: what a column has less for its text. */
@@ -75,6 +83,7 @@ const INDENT_PX = 9;
 
 /** Raised and lowered text, beside the size it is written in. */
 const SCRIPT_SCALE = 0.65;
+export const scriptScale = (cell: Pick<SheetCellDto, 'script'>): number => undefined === cell.script ? 1 : SCRIPT_SCALE;
 
 export const UNPAINTED: CellPaint = { box: {}, text: null, bold: false, wrap: false, drawn: null };
 
@@ -88,6 +97,7 @@ export function breaksLines(cell: SheetCellDto | undefined): boolean {
 export function paintCell(sheet: SheetDto, ref: string, shown: ShownCell): CellPaint {
     const own = cellIn(sheet, ref);
     const lines = borderCssAt(sheet, ref);
+    if (shown.crossed && undefined === lines['border-right']) lines['border-right-color'] = 'transparent';
     if (undefined === own && null === shown.look) {
         return 0 === Object.keys(lines).length ? UNPAINTED : { ...UNPAINTED, box: lines };
     }
@@ -212,6 +222,21 @@ const SIDES: Readonly<Record<string, Side>> = {
     justify: 'justify', distributed: 'justify',
 };
 
+/**
+ * The side a cell's text runs on from when it is wider than the cell, or null for text that never does: broken into
+ * lines, shrunk, repeated, turned, stacked, spread or centred over its own stretch of cells.
+ */
+export function runningSide(cell: SheetCellDto): 'left' | 'center' | 'right' | null {
+    const stands = (undefined !== cell.rotation && 0 !== cell.rotation) || true === cell.verticalText;
+    if (stands || true === cell.shrink || breaksLines(cell) || 'fill' === cell.align || 'centerContinuous' === cell.align) return null;
+    const side = SIDES[cell.align ?? 'left'] ?? 'left';
+
+    return 'justify' === side ? 'left' : side;
+}
+
+/** What a line of text needs beside its own width: the room at its sides and its indent. */
+export const roomBeside = (cell: SheetCellDto): number => TEXT_PADDING_PX + (cell.indent ?? 0) * INDENT_PX;
+
 const USUAL_SIDE: Readonly<Record<ShownKind, Side>> = { number: 'right', boolean: 'center', error: 'center', text: 'left' };
 
 /** The side text sits on: the cell's own, else a number to the right, TRUE and an error in the middle. */
@@ -263,7 +288,7 @@ const round = (value: number): number => Math.round(value * 100) / 100;
 /** The text control's own style, or null when the cell says nothing about its text. */
 function controlCss(cell: SheetCellDto, shown: ShownCell, wrap: boolean, hidden: boolean): Record<string, string> | null {
     const side = sideOf(cell, shown);
-    const small = undefined === cell.script ? 1 : SCRIPT_SCALE;
+    const small = scriptScale(cell);
     const out: Record<string, string> = {
         ...(undefined === cell.fontFamily ? {} : { 'font-family': fontStack(cell.fontFamily) }),
         ...sizeCss(cell.fontSize, small * (wrap || shown.editing ? 1 : fitted(cell, shown))),
@@ -348,15 +373,17 @@ function drawnText(cell: SheetCellDto, shown: ShownCell, wrap: boolean): DrawnTe
     const turns = undefined !== cell.rotation && 0 !== cell.rotation;
     const across = 'centerContinuous' === cell.align;
     const repeated = 'fill' === cell.align;
-    const parts = cell.runs ?? [];
-    if (!turns && !across && !repeated && 0 === parts.length && true !== cell.verticalText) return null;
+    const marks = turns || true === cell.verticalText ? null : marksFor(cell, shown);
+    if (null !== marks) return marks;
+
+    const over = shown.runsOver();
+    const inParts = null !== partsOf(cell, shown);
+    // A text control cuts its text off at the end; text that starts from the right or the middle loses its start.
+    const cut = undefined !== over && (over.left > 0 || over.right > 0 || 'left' !== runningSide(cell));
+    if (!turns && !across && !repeated && !inParts && !cut && true !== cell.verticalText) return null;
 
     const shownText = shown.text();
     if ('' === shownText) return null;
-
-    // Pieces of another text say nothing about this one.
-    const inParts = parts.length > 0 && parts.map(run => run.text).join('') === shownText;
-    if (parts.length > 0 && !inParts && !turns && !across && !repeated && true !== cell.verticalText) return null;
 
     const side = sideOf(cell, shown);
     const place: Record<string, string> = {
@@ -366,12 +393,14 @@ function drawnText(cell: SheetCellDto, shown: ShownCell, wrap: boolean): DrawnTe
         ...(wrap ? { 'white-space': 'pre-wrap' } : {}),
         ...indentCss(cell, side),
         ...(across ? { width: `${shown.across()}px`, right: 'auto', 'z-index': '1' } : {}),
+        ...(undefined === over || 0 === over.left ? {} : { left: `${-round(over.left)}px`, 'z-index': '1' }),
+        ...(undefined === over || 0 === over.right ? {} : { right: `${-round(over.right)}px`, 'z-index': '1' }),
     };
 
     const wide = repeated ? shown.measure(shownText, cell) : 0;
     const text = wide > 0 ? shownText.repeat(Math.max(1, Math.floor((shown.box().width - TEXT_PADDING_PX) / wide))) : shownText;
 
-    const small = undefined === cell.script ? 1 : SCRIPT_SCALE;
+    const small = scriptScale(cell);
     const block: Record<string, string> = {
         ...(undefined === cell.fontFamily ? {} : { 'font-family': fontStack(cell.fontFamily) }),
         ...sizeCss(cell.fontSize, inParts ? 1 : small),
@@ -379,7 +408,47 @@ function drawnText(cell: SheetCellDto, shown: ShownCell, wrap: boolean): DrawnTe
         ...(true === cell.verticalText && !turns ? { 'writing-mode': 'vertical-rl', 'text-orientation': 'upright' } : {}),
     };
 
-    return { place, block, pieces: inParts ? parts.map(run => piece(run, cell)) : [{ text, style: fontCss(cell) }] };
+    return { place, block, pieces: partsOf(cell, shown)?.map(run => piece(run, cell)) ?? [{ text, style: fontCss(cell) }] };
+}
+
+/** The pieces a cell's text is written in, or null when it is in one. Pieces of another text say nothing about this one. */
+function partsOf(cell: SheetCellDto, shown: ShownCell): readonly SheetTextRunDto[] | null {
+    return undefined === cell.runs || 0 === cell.runs.length ? null : piecesOf(cell, shown.text());
+}
+
+/** The pieces a text of the cell is written in, or null when the cell's pieces are not of this text. */
+export function piecesOf(cell: SheetCellDto, text: string): readonly SheetTextRunDto[] | null {
+    const parts = cell.runs ?? [];
+
+    return parts.length > 0 && parts.map(run => run.text).join('') === text ? parts : null;
+}
+
+/**
+ * The # marks a number, a date, TRUE or an error is shown as when its column is too narrow for it, as in Excel: digits
+ * cut off at one end would read as another number.
+ */
+function marksFor(cell: SheetCellDto, shown: ShownCell): DrawnText | null {
+    if (!shown.fontsSettled || true === cell.shrink || 'fill' === cell.align) return null;
+    const text = shown.text();
+    if ('' === text || 'text' === shown.kind()) return null;
+    const box = 'centerContinuous' === cell.align ? shown.across() : shown.box().width;
+    const room = box - roomBeside(cell);
+    // A pixel over: a width measured here and the one the column was made for are rounded apart.
+    if (box <= 0 || shown.measure(text, cell) <= room + 1) return null;
+
+    const count = Math.max(1, Math.floor(room / Math.max(1, shown.measure('#', cell))));
+
+    return {
+        place: {
+            'justify-content': ACROSS[sideOf(cell, shown)],
+            'align-items': DOWN[VERTICAL[cell.valign ?? 'bottom']] ?? 'flex-end',
+        },
+        block: {
+            ...(undefined === cell.fontFamily ? {} : { 'font-family': fontStack(cell.fontFamily) }),
+            ...sizeCss(cell.fontSize, scriptScale(cell)),
+        },
+        pieces: [{ text: '#'.repeat(count), style: fontCss(cell) }],
+    };
 }
 
 /**
@@ -415,7 +484,7 @@ function piece(run: SheetTextRunDto, cell: SheetCellDto): DrawnPiece {
     const { text, ...own } = run;
     if (0 === Object.keys(own).length) return { text, style: fontCss(cell) };
 
-    const small = undefined === own.script ? 1 : SCRIPT_SCALE;
+    const small = scriptScale(own);
 
     return {
         text,

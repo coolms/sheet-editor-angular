@@ -276,6 +276,70 @@ describe('SheetEditorDialogComponent', () => {
             expect(Math.round(place.width)).toBe(3 * 70);
         });
 
+        const settled = async (fixture: ReturnType<typeof makeFixture>): Promise<void> => {
+            await new Promise(done => setTimeout(done, 0));
+            fixture.detectChanges();
+        };
+        const place = (fixture: ReturnType<typeof makeFixture>, ref: string): DOMRect | undefined =>
+            fixture.nativeElement.querySelector(`td [aria-label="${ref}"]`).closest('td').querySelector('.sheet-editor__drawn')?.getBoundingClientRect();
+
+        it('lets text run on over the empty cells beside it, up to one with something in it', async () => {
+            const long = 'Words that take far more room than one narrow column has';
+            const fixture = open({
+                cells: {
+                    A1: { value: long }, A2: { value: long }, C2: { value: 'x' }, D3: { value: long, align: 'right' }, A4: { value: long }, B4: { background: '#FFFF00' },
+                    A5: { value: long }, A6: { value: 'short' }, A7: { value: long, wrap: true },
+                    A8: { value: 'short', runs: [{ text: 'short', fontSize: 40 }] },
+                },
+                merges: ['C5:D5'], columnWidths: { A: 10, B: 10, C: 10, D: 10 },
+            });
+            await settled(fixture);
+            const left = (ref: string): number => box(fixture, ref).getBoundingClientRect().left;
+            const right = (ref: string): number => box(fixture, ref).getBoundingClientRect().right;
+            expect(place(fixture, 'A1')!.right, 'as far as its text').toBeGreaterThan(right('C1'));
+            expect(place(fixture, 'A2')!.right).toBeCloseTo(right('B2'), -0.5);
+            expect(place(fixture, 'D3')!.left).toBeLessThan(left('B3'));
+            expect(place(fixture, 'A4')!.right, 'over a fill').toBeGreaterThan(right('B4'));
+            expect(place(fixture, 'A5')!.right, 'up to a merged cell').toBeCloseTo(right('B5'), -0.5);
+            expect([place(fixture, 'A6'), place(fixture, 'A7')]).toEqual([undefined, undefined]);
+            expect(place(fixture, 'A8')!.right, 'measured in the look of its pieces').toBeGreaterThan(right('A8') + 1);
+
+            const line = (ref: string): string => getComputedStyle(box(fixture, ref)).borderRightColor;
+            expect([line('A1'), line('B1'), line('A2')].every(colour => 'rgba(0, 0, 0, 0)' === colour)).toBe(true);
+            expect(line('B2')).not.toBe('rgba(0, 0, 0, 0)');
+
+            // What is typed beside it cuts it off, already while it is typed.
+            const input = cellInput(fixture, 'B1')!;
+            input.focus();
+            input.dispatchEvent(new Event('focus'));
+            input.value = 'y';
+            input.dispatchEvent(new Event('input'));
+            fixture.detectChanges();
+            expect(place(fixture, 'A1'), 'the control cuts it off').toBeUndefined();
+        });
+
+        it('keeps text of a column held in place out of the ones that scroll', async () => {
+            const fixture = open({ cells: { A1: { value: 'Words that take far more room than one column' } }, freeze: 'C1', columnWidths: { A: 5, B: 5, C: 5 } });
+            await settled(fixture);
+            expect(place(fixture, 'A1')!.right).toBeCloseTo(box(fixture, 'B1').getBoundingClientRect().right, -0.5);
+        });
+
+        it('shows marks for a number its column is too narrow for, and the number once the column is wide enough', async () => {
+            const cells = { A1: { value: '12' }, A2: { value: '1234567.891', numberFormat: '#,##0.00' }, A3: { formula: 'A2*1000', numberFormat: '0.00' } };
+            const shown = (fixture: ReturnType<typeof makeFixture>, ref: string): string | undefined =>
+                box(fixture, ref).querySelector('.sheet-editor__drawn')?.textContent.trim();
+            const fixture = open({ cells, columnWidths: { A: 6 } });
+            await settled(fixture);
+            expect(shown(fixture, 'A2')).toMatch(/^#{2,}$/);
+            expect(shown(fixture, 'A3')).toMatch(/^#{2,}$/);
+            expect(shown(fixture, 'A1')).toBeUndefined();
+            expect(cellInput(fixture, 'A2')!.value, 'the control still says the number').toBe('1,234,567.89');
+
+            const wide = open({ cells, columnWidths: { A: 30 } });
+            await settled(wide);
+            expect(shown(wide, 'A2')).toBeUndefined();
+        });
+
         it('makes text smaller until it fits its column', () => {
             const words = 'Far too long for a column this narrow';
             const fixture = open({
