@@ -11,6 +11,11 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **Selecting a cell never changes it**: a formula was replaced by its result, and a formatted number by the text drawn for
+  it, when the selection moved on before the focus did: with an arrow key, by dragging, Shift and a click, a row's or a
+  column's header, or a pasted block. What was typed is now kept when a header is pressed next, and Delete on a selected
+  column no longer empties the cell the cursor was in. A number or a result typed again just as the cell shows it is
+  stored as typed.
 - **A workbook keeps the order of its sheets and which are hidden**: the sheets stand as the workbook has them (one named
   with a number no longer comes first), a renamed sheet stays in its place and stays hidden, and the last sheet that is
   shown is never deleted.
