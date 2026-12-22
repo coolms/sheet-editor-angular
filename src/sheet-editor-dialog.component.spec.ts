@@ -2064,6 +2064,42 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
     }
 
+    /** The cell lost the focus only when the next sheet was shown, and gave its text to the same cell there. */
+    it('writes nothing into the sheet shown next, and keeps what was typed in its own', async () => {
+        const fixture = opened({ ...BOOK, sheets: { ...BOOK.sheets, 2024: { cells: { A1: { value: 'year' }, A90: { value: 'low' } } } } });
+        const doc = (): typeof BOOK => (fixture.componentInstance as unknown as { doc(): typeof BOOK }).doc();
+        const frames = async (): Promise<void> => {
+            for (let i = 0; i < 3; i++) {
+                fixture.detectChanges();
+                await new Promise(resolve => requestAnimationFrame(resolve));
+            }
+            fixture.detectChanges();
+        };
+        await frames();
+        fixture.nativeElement.querySelector('button[title^="Unhide sheet"]').click();
+        fixture.detectChanges();
+        choose(fixture, '2024');
+        await frames();
+        fixture.nativeElement.querySelector('.sheet-editor__body').scrollTop = 1900;
+        await frames();
+        cellInput(fixture, 'A90')!.focus();
+        fixture.detectChanges();
+        cellInput(fixture, 'A90')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+        await frames();
+        expect(sheetSelect(fixture).value).toBe('Sum');
+        expect(doc().sheets.Sum).toEqual(BOOK.sheets.Sum);
+        expect(fixture.nativeElement.querySelector('.sheet-editor__body').contains(document.activeElement), 'the keys stay in the grid').toBe(true);
+
+        const cell = cellInput(fixture, 'B2')!;
+        cell.focus();
+        cell.value = 'typed';
+        cell.dispatchEvent(new Event('input'));
+        (fixture.componentInstance as unknown as { selectSheet(name: string): void }).selectSheet('Data');
+        await frames();
+        expect(doc().sheets.Sum.cells).toEqual({ ...BOOK.sheets.Sum.cells, B2: { value: 'typed' } });
+        expect(doc().sheets.Data).toEqual(BOOK.sheets.Data);
+    });
+
     /** The browser scrolls to a cell that takes the focus, and stopped where the headers and the held rows cover it. */
     it('shows the whole cell the keys go to, beside the headers and what is held', async () => {
         const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'x' } }, freeze: 'B3' } } });
