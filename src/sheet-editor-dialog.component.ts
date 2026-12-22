@@ -3016,8 +3016,9 @@ export class SheetEditorDialogComponent {
         //
         // The selection can move on while the focus stays: a drag, a press on a
         // header, a pasted block. The cell is then drawn as any other, by its
-        // result and in its format, and that is not something typed either.
-        const untouched = input.value === this.editTextFor(ref) || input.value === this.valueAt(ref);
+        // result and in its format, and that is not something typed either. While
+        // the cell is being edited it is: 12.35 typed over a 12.346 shown as 12.35.
+        const untouched = input.value === this.editTextFor(ref) || (!this.editing && input.value === this.valueAt(ref));
         if (!untouched) this.edit(ref, input.value);
         this.dismissHelper();
     }
@@ -3027,6 +3028,8 @@ export class SheetEditorDialogComponent {
         const ref = this.activeRef();
         const input = '' === ref ? null : this.inputFor(ref);
         if (input && input === input.ownerDocument.activeElement) this.commitCell(ref, input);
+        // The cell keeps the focus and is drawn by its result from here on, so leaving it later must not store that.
+        this.editing = false;
     }
 
     /** What a cell shows while it is being edited -- see {@link literalAt}. */
@@ -3511,6 +3514,8 @@ export class SheetEditorDialogComponent {
             : null;
 
         this.mutateSheet(sheet => withPastedBlock(sheet, at, block, offset));
+        // The block takes the place of what was being typed, and the cell keeps the focus without being edited.
+        this.editing = false;
 
         // Select what arrived, which is both a confirmation and what an author
         // reaches for next -- to format it, or to move it again.
@@ -3782,6 +3787,7 @@ export class SheetEditorDialogComponent {
 
         // `anchorRef` is where the mousedown left it, so moving the active end
         // is the whole of extending -- the same shape shift-click already uses.
+        this.takeTyped();
         this.extendingFor = ref;
         this.activeRef.set(ref);
     }

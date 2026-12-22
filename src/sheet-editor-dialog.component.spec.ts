@@ -2512,6 +2512,78 @@ describe('SheetEditorDialogComponent', () => {
         }
     });
 
+    /** The number is shown rounded and the formula by its result: typing just that is still typing, and it is stored. */
+    it('stores what was typed where the cell showed the same, however the selection leaves it', () => {
+        const headed = (head: string) => (fixture: ReturnType<typeof makeFixture>): unknown => fixture.nativeElement.querySelector(head)!
+            .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        const leaving: Record<string, (fixture: ReturnType<typeof makeFixture>, ref: string) => unknown> = {
+            'the focus': () => undefined,
+            'a column header': headed('.sheet-editor__col-head'),
+            'a row header': headed('.sheet-editor__row-head'),
+            'the corner': headed('.sheet-editor__corner'),
+            'Shift and a click': fixture => cellInput(fixture, 'D4')!.dispatchEvent(
+                new MouseEvent('mousedown', { bubbles: true, cancelable: true, shiftKey: true })),
+            'a drag': (fixture, ref) => dragOver(fixture, ref, 'D4'),
+        };
+        const typed: Record<string, [string, object]> = {
+            A1: ['12.35', { value: '12.35', numberFormat: '0.00' }],
+            B2: ['24.69', { value: '24.69', numberFormat: '0.00' }],
+        };
+        for (const [how, leave] of Object.entries(leaving)) {
+            for (const [ref, [shown, stored]] of Object.entries(typed)) {
+                const cells = { A1: { value: '12.346', numberFormat: '0.00' }, B2: { formula: 'A1*2', numberFormat: '0.00' } };
+                const fixture = makeFixture();
+                respondWith({ version: 1, sheets: { S: { cells } } });
+                fixture.detectChanges();
+                const input = cellInput(fixture, ref)!;
+                expect(input.value, `${ref} as it is drawn`).toBe(shown);
+                input.focus();
+                fixture.detectChanges();
+                input.value = shown;
+                input.dispatchEvent(new Event('input'));
+                fixture.detectChanges();
+                leave(fixture, ref);
+                fixture.detectChanges();
+                document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+                cellInput(fixture, 'D5')!.focus();
+                fixture.detectChanges();
+                const doc = (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc();
+                expect(doc.sheets.S.cells, `${ref}, ${how}`).toEqual({ ...cells, [ref]: stored });
+                fixture.destroy();
+            }
+        }
+    });
+
+    it('leaves a formula alone when the cell was opened for editing and only then dragged from, or had a block pasted over it', () => {
+        const cells = { A1: { value: '12.346', numberFormat: '0.00' }, B2: { formula: 'A1*2', numberFormat: '0.00' } };
+        const opened = (): ReturnType<typeof makeFixture> => {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells } } });
+            fixture.detectChanges();
+            cellInput(fixture, 'B2')!.focus();
+            fixture.detectChanges();
+            press(cellInput(fixture, 'B2')!, 'F2');
+            fixture.detectChanges();
+            return fixture;
+        };
+        const left = (fixture: ReturnType<typeof makeFixture>): unknown => {
+            document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+            cellInput(fixture, 'D5')!.focus();
+            fixture.detectChanges();
+            return (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc().sheets.S.cells;
+        };
+
+        const dragged = opened();
+        dragOver(dragged, 'B2', 'D4');
+        expect(left(dragged), 'dragged from').toEqual(cells);
+        dragged.destroy();
+
+        const pasted = opened();
+        grid(pasted).dispatchEvent(clipboardEvent('paste', '7.126\t8'));
+        pasted.detectChanges();
+        expect((left(pasted) as Record<string, { value?: string }>)['B2'].value, 'pasted over').toBe('7.126');
+    });
+
     it('clears the selected cells and not the one that kept the focus', () => {
         const fixture = makeFixture();
         respondWith({ version: 1, sheets: { S: { cells: { B2: { formula: 'A1*2' }, C3: { value: 'x' } } } } });
