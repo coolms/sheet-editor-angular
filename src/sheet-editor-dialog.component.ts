@@ -3241,7 +3241,8 @@ export class SheetEditorDialogComponent {
         // to follow what is being typed, and the model only learns about it on
         // `change`.
         this.editingText.set(input.value);
-        const next = helperAt(input.value, input.selectionStart ?? input.value.length);
+        // A formula that is only selected offers nothing: Enter leaves it, and would take the offer instead.
+        const next: HelperState = this.editing ? helperAt(input.value, input.selectionStart ?? input.value.length) : { kind: 'none' };
         const previous = this.helper();
         this.helper.set(next);
         // Keep the highlight where it was while the same prefix is being typed;
@@ -3289,6 +3290,8 @@ export class SheetEditorDialogComponent {
         // there. With nothing to revert it still closes the editor.
         if ('Escape' === event.key) {
             const stored = this.editTextFor(ref);
+            // Cancelled: a click on another cell goes there, and writes nothing into this one.
+            this.editing = false;
             if (input.value === stored) return;
             event.preventDefault();
             event.stopPropagation();
@@ -3303,7 +3306,7 @@ export class SheetEditorDialogComponent {
         // Enter, as in Excel, commits and moves down whether or not the cell was being edited.
         if ('F2' === event.key) {
             event.preventDefault();
-            this.editing = true;
+            this.editHere(ref, input);
 
             return;
         }
@@ -3334,9 +3337,30 @@ export class SheetEditorDialogComponent {
      * (unusable as an editor).
      */
     private get editing(): boolean { return this.editingNow(); }
-    private set editing(on: boolean) { this.editingNow.set(on); }
+    private set editing(on: boolean) {
+        this.editingNow.set(on);
+        if (!on) this.changed = false;
+    }
+    /** Something was typed, pointed at or chosen since the editing began: until then the cell was only opened to look. */
+    private changed = false;
     /** The focused cell is being edited (shown with a caret), not merely selected. */
     protected readonly editingNow = signal(false);
+
+    /**
+     * Editing starts in the cell that has the focus. After a drag, a shift-click or a press on a header the selection
+     * is elsewhere and this cell is drawn by its result: the selection closes onto it, and it shows what it stores.
+     * A cell that is being edited already keeps what was typed.
+     */
+    private editHere(ref: string, input: HTMLInputElement | HTMLTextAreaElement): void {
+        if (this.editing) return;
+        if (ref !== this.activeRef()) {
+            input.value = this.editTextFor(ref);
+            input.setSelectionRange(input.value.length, input.value.length);
+            this.focusCell(ref, input);
+        }
+        this.editing = true;
+        this.trackCaret(input);
+    }
 
     /** A phone's keyboard comes up for the cell being edited, not for one merely selected (a tap selects). */
     protected keyboardFor(ref: string): string | null {
@@ -3350,7 +3374,7 @@ export class SheetEditorDialogComponent {
     protected editAtPointer(ref: string, event: MouseEvent): void {
         if (this.readOnly()) return;
         const input = event.target as HTMLInputElement | HTMLTextAreaElement;
-        this.editing = true;
+        this.editHere(ref, input);
         const style = getComputedStyle(input);
         const box = input.getBoundingClientRect();
         const x = event.clientX - box.left - (Number.parseFloat(style.paddingLeft) || 0) + input.scrollLeft;
@@ -3359,7 +3383,6 @@ export class SheetEditorDialogComponent {
         const at = caretAt(input.value, x, (run) => context?.measureText(run).width ?? run.length * 7);
         input.setSelectionRange(at, at);
         this.trackCaret(input);
-        void ref;
     }
 
     /** On a phone, a tap selects and a second tap on the same cell edits, as a double click does. */
@@ -3378,6 +3401,7 @@ export class SheetEditorDialogComponent {
     /** Typing is what turns a selected cell into an edited one. */
     protected onCellInput(input: HTMLInputElement | HTMLTextAreaElement): void {
         this.editing = true;
+        this.changed = true;
         this.trackCaret(input);
     }
 
@@ -3609,6 +3633,7 @@ export class SheetEditorDialogComponent {
         const result = applyCompletion(input.value, state, fn);
         input.value = result.text;
         input.setSelectionRange(result.caret, result.caret);
+        this.changed = true;
         this.trackCaret(input);
     }
 
@@ -3674,6 +3699,11 @@ export class SheetEditorDialogComponent {
             // land on C2:D4, replacing the dropdown that was in D. Silent
             // damage to cells nobody selected.
             this.extendingFor = null;
+            // After a drag or a press on a header the cell may have the focus already, and then none follows.
+            const input = event.target as HTMLInputElement | HTMLTextAreaElement;
+            if (0 === event.button && !this.editing && ref !== this.activeRef() && input === document.activeElement) {
+                this.focusCell(ref, input);
+            }
 
             return;
         }
@@ -3916,12 +3946,22 @@ export class SheetEditorDialogComponent {
     /**
      * Where a click on another cell would write its reference, or null when a
      * click should keep its ordinary meaning.
+     *
+     * A formula that is only selected takes none: the caret is in it all the
+     * same, mostly at the reference it ends with, and going to another cell
+     * would put that cell in its place. Nor does one opened with F2 or a double
+     * click lose a reference while nothing was changed in it yet. Asked by a
+     * mark and not by comparing with what is stored: a reference taken out and
+     * pointed at again makes the same text, and can still grow into a range.
      */
     private pointTarget(): { from: number; to: number } | null {
         const input = this.editingInput;
-        if (undefined === input) return null;
+        // Left for a box of the toolbar, the cell is stored: only the one that has the focus is written into.
+        if (undefined === input || !this.editing || input !== document.activeElement) return null;
 
-        return pointInsertAt(input.value, input.selectionStart ?? input.value.length);
+        const span = pointInsertAt(input.value, input.selectionStart ?? input.value.length);
+
+        return null !== span && span.from < span.to && !this.changed ? null : span;
     }
 
     /**
@@ -3941,6 +3981,8 @@ export class SheetEditorDialogComponent {
         const caret = span.from + ref.length;
         input.setSelectionRange(caret, caret);
         input.focus();
+        this.editing = true;
+        this.changed = true;
 
         this.editingText.set(input.value);
         this.trackCaret(input);
@@ -4217,6 +4259,9 @@ export class SheetEditorDialogComponent {
 
         input.value = before + insert + after;
         input.focus();
+        // After the focus, which begins as a selection: what comes next is the function's first argument.
+        this.editing = true;
+        this.changed = true;
         const at = before.length + fn.name.length + 1;
         input.setSelectionRange(at, at);
 
