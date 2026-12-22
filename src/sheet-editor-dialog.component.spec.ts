@@ -1197,6 +1197,165 @@ describe('SheetEditorDialogComponent', () => {
         expect(editing.value, 'the formula is untouched').toBe('=SUM(A1:A3)');
     });
 
+    /**
+     * A selected cell has the caret too. `=A1*B2` ends with a reference, so a
+     * click on any other cell put that cell in its place, with nothing typed.
+     */
+    it('leaves a formula alone that was only selected, or opened and not changed, when another cell is clicked', () => {
+        const formulas = ['A1*B2', 'SUM(A1,B2)', 'SUM(A1:B2)', 'B2'];
+        const open: Record<string, (input: HTMLInputElement) => void> = {
+            selected: () => undefined,
+            'opened with F2': input => { press(input, 'F2'); },
+            'opened with a double click': input => { input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); },
+        };
+        for (const [how, begin] of Object.entries(open)) {
+            const fixture = makeFixture();
+            const cells = Object.fromEntries([['A1', { value: '2' }], ['B2', { value: '3' }], ...formulas.map((formula, i) => [`D${i + 1}`, { formula }])]);
+            respondWith({ version: 1, sheets: { S: { cells } } });
+            fixture.detectChanges();
+            formulas.forEach((formula, i) => {
+                const input = cellInput(fixture, `D${i + 1}`)!;
+                // Wherever the caret touches a reference, which is where a click would swap it.
+                for (const caret of [formula.indexOf('B2') + 1, formula.indexOf('B2') + 3, 0]) {
+                    input.focus();
+                    fixture.detectChanges();
+                    begin(input);
+                    input.setSelectionRange(caret, caret);
+                    input.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+                    fixture.detectChanges();
+                    const event = pointClick(cellInput(fixture, 'C5')!);
+                    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+                    fixture.detectChanges();
+                    expect(event.defaultPrevented, `=${formula} ${how}, the caret at ${caret}: the click goes there`).toBe(false);
+                    expect(input.value).toBe('=' + formula);
+                    cellInput(fixture, 'C5')!.focus();
+                    fixture.detectChanges();
+                }
+            });
+            const doc = (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc();
+            expect(doc.sheets.S.cells, how).toEqual(cells);
+            fixture.destroy();
+        }
+    });
+
+    it('swaps the reference the caret is at once the formula is being changed', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { D1: { formula: 'A1*B2' } } } } });
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'D1')!;
+        input.focus();
+        fixture.detectChanges();
+        press(input, 'F2');
+        input.value = '=A1*B3';
+        input.setSelectionRange(6, 6);
+        input.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented).toBe(true);
+        expect(input.value).toBe('=A1*C5');
+    });
+
+    it('leaves a formula alone after Escape, and after another box took the focus, when a cell is clicked', () => {
+        const typed = (input: HTMLInputElement, text: string): void => {
+            input.value = text;
+            input.setSelectionRange(text.length, text.length);
+            input.dispatchEvent(new Event('input'));
+        };
+        const ways: Record<string, [string, (input: HTMLInputElement, page: HTMLElement) => void]> = {
+            'Escape': ['A1*B2', input => {
+                typed(input, '=A1*B3');
+                press(input, 'Escape');
+            }],
+            'Escape, the text typed back before it': ['A1*B2', input => {
+                typed(input, '=A1*B');
+                typed(input, '=A1*B2');
+                press(input, 'Escape');
+            }],
+            'the font size box': ['A1*B3', (input, page) => {
+                typed(input, '=A1*B3');
+                page.querySelector<HTMLInputElement>('[aria-label="Font size in points"]')!.focus();
+            }],
+        };
+        for (const [how, [formula, leave]] of Object.entries(ways)) {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells: { D1: { formula: 'A1*B2' } } } } });
+            fixture.detectChanges();
+            const input = cellInput(fixture, 'D1')!;
+            input.focus();
+            fixture.detectChanges();
+            press(input, 'F2');
+            leave(input, fixture.nativeElement as HTMLElement);
+            fixture.detectChanges();
+            expect(input.value, how).toBe('=' + formula);
+            expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented, `${how}: the click goes there`).toBe(false);
+            document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+            cellInput(fixture, 'C5')!.focus();
+            fixture.detectChanges();
+            const doc = (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc();
+            expect(doc.sheets.S.cells, how).toEqual({ D1: { formula } });
+            fixture.destroy();
+        }
+    });
+
+    it('grows a reference into a range though it was pointed at again and the text is the stored one', () => {
+        for (const how of ['a drag', 'a shift-click']) {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells: { D1: { formula: 'SUM(B2)' } } } } });
+            fixture.detectChanges();
+            const input = cellInput(fixture, 'D1')!;
+            input.focus();
+            fixture.detectChanges();
+            press(input, 'F2');
+            input.value = '=SUM()';
+            input.setSelectionRange(5, 5);
+            input.dispatchEvent(new Event('input'));
+            fixture.detectChanges();
+            pointClick(cellInput(fixture, 'B2')!);
+            fixture.detectChanges();
+            expect(input.value).toBe('=SUM(B2)');
+            if ('a drag' === how) {
+                cellInput(fixture, 'B5')!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 1 }));
+            } else {
+                pointClick(cellInput(fixture, 'B5')!, true);
+            }
+            document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+            fixture.detectChanges();
+            expect(input.value, how).toBe('=SUM(B2:B5)');
+            fixture.destroy();
+        }
+    });
+
+    /** `DAYS` may be a name of this workbook as well as a function, and Enter on the cell means the next row. */
+    it('offers no function on a formula that is only selected, and gives the one chosen its argument by a click', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { D1: { formula: 'A1*DAYS' } } } } });
+        fixture.detectChanges();
+        const helper = (): Element | null => fixture.nativeElement.querySelector('.sheet-editor__helper');
+        const input = cellInput(fixture, 'D1')!;
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+        fixture.detectChanges();
+        input.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        fixture.detectChanges();
+        expect(helper(), 'selected').toBeNull();
+        press(input, 'Enter');
+        fixture.detectChanges();
+        expect(activeRef(fixture)).toBe('D2');
+        expect((fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc().sheets.S.cells).toEqual({ D1: { formula: 'A1*DAYS' } });
+
+        input.focus();
+        fixture.detectChanges();
+        press(input, 'F2');
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.dispatchEvent(new Event('keyup'));
+        fixture.detectChanges();
+        expect(helper(), 'edited').not.toBeNull();
+        press(input, 'Enter');
+        fixture.detectChanges();
+        expect(input.value).toBe('=A1*DAYS(');
+        pointClick(cellInput(fixture, 'C5')!);
+        expect(input.value).toBe('=A1*DAYS(C5');
+    });
+
     /** And a cell that is not a formula at all never enters point mode. */
     it('leaves an ordinary click alone when the cell holds plain text', () => {
         const fixture = makeFixture();
@@ -2001,6 +2160,9 @@ describe('SheetEditorDialogComponent', () => {
         expect(input.value).toBe('=SUM(');
         expect(input.selectionStart).toBe('=SUM('.length);
         expect(document.activeElement, 'the caret is where the argument goes').toBe(input);
+
+        pointClick(cellInput(fixture, 'B4')!);
+        expect(input.value, 'and a click on a cell gives it').toBe('=SUM(B4');
     });
 
     /**
@@ -2554,6 +2716,26 @@ describe('SheetEditorDialogComponent', () => {
         }
     });
 
+    it('stores what is typed into the cell that kept the focus after a header was pressed, though the cell shows the same', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: '12.346', numberFormat: '0.00' } } } } });
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'A1')!;
+        input.focus();
+        fixture.detectChanges();
+        const heads = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__col-head'));
+        heads.find(one => 'C' === one.textContent!.trim())!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        expect(input.value).toBe('12.35');
+        input.value = '12.35';
+        input.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        cellInput(fixture, 'D5')!.focus();
+        fixture.detectChanges();
+        const doc = (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc();
+        expect(doc.sheets.S.cells).toEqual({ A1: { value: '12.35', numberFormat: '0.00' } });
+    });
+
     it('leaves a formula alone when the cell was opened for editing and only then dragged from, or had a block pasted over it', () => {
         const cells = { A1: { value: '12.346', numberFormat: '0.00' }, B2: { formula: 'A1*2', numberFormat: '0.00' } };
         const opened = (): ReturnType<typeof makeFixture> => {
@@ -2582,6 +2764,122 @@ describe('SheetEditorDialogComponent', () => {
         grid(pasted).dispatchEvent(clipboardEvent('paste', '7.126\t8'));
         pasted.detectChanges();
         expect((left(pasted) as Record<string, { value?: string }>)['B2'].value, 'pasted over').toBe('7.126');
+    });
+
+    it('edits what a cell stores after the selection moved on from it, by F2, a double click or a second tap', () => {
+        const cells = { A1: { value: '12.346', numberFormat: '0.00' }, B2: { formula: 'A1*2', numberFormat: '0.00' } };
+        const doc = (fixture: ReturnType<typeof makeFixture>): unknown =>
+            (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc().sheets.S.cells;
+        const ways: Record<string, (fixture: ReturnType<typeof makeFixture>, ref: string) => void> = {
+            'a drag': (fixture, ref) => {
+                dragOver(fixture, ref, 'D4');
+                document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+            },
+            'a shift-click': fixture => shiftClick(cellInput(fixture, 'D4')!),
+            'a header': fixture => {
+                const heads = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__col-head'));
+                heads.pop()!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            },
+        };
+        const tap = (input: HTMLInputElement): void => {
+            input.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }));
+        };
+        const begins: Record<string, (input: HTMLInputElement) => void> = {
+            F2: input => { press(input, 'F2'); },
+            'a double click': input => { input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); },
+            'a second tap': input => { tap(input); tap(input); },
+        };
+        for (const [[how, move], [key, begin]] of Object.entries(ways).flatMap(way => Object.entries(begins).map(one => [way, one] as const))) {
+            for (const [ref, shown, stored] of [['A1', '12.35', '12.346'], ['B2', '24.69', '=A1*2']]) {
+                const fixture = makeFixture();
+                respondWith({ version: 1, sheets: { S: { cells } } });
+                fixture.detectChanges();
+                const input = cellInput(fixture, ref)!;
+                input.focus();
+                fixture.detectChanges();
+                move(fixture, ref);
+                fixture.detectChanges();
+                expect(input.value, `${ref} after ${how}`).toBe(shown);
+
+                begin(input);
+                fixture.detectChanges();
+                expect(input.value, `${ref} edited by ${key} after ${how}`).toBe(stored);
+                if ('F2' === key) expect(input.selectionStart, 'the caret at its end').toBe(stored.length);
+                expect(activeRef(fixture), 'the selection closes onto it').toBe(ref);
+                expect(inSelection(fixture, 'C3')).toBe(false);
+
+                cellInput(fixture, 'D5')!.focus();
+                fixture.detectChanges();
+                expect(doc(fixture), `${ref} left after ${how}`).toEqual(cells);
+                expect(cellInput(fixture, ref)!.value, 'and shows its result again').toBe(shown);
+                fixture.destroy();
+            }
+        }
+    });
+
+    it('keeps what was typed after a header was pressed, when F2, a double click or a press on the cell follows', () => {
+        for (const [how, next] of Object.entries<(input: HTMLInputElement) => void>({
+            F2: input => { press(input, 'F2'); },
+            'a double click': input => { input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); },
+            'a press': input => {
+                input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+            },
+        })) {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells: { A1: { value: '1' } } } } });
+            fixture.detectChanges();
+            const input = cellInput(fixture, 'A1')!;
+            input.focus();
+            fixture.detectChanges();
+            const heads = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__col-head'));
+            heads.pop()!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            input.value = '12.4';
+            input.dispatchEvent(new Event('input'));
+            fixture.detectChanges();
+            next(input);
+            fixture.detectChanges();
+            expect(input.value, how).toBe('12.4');
+            cellInput(fixture, 'D5')!.focus();
+            fixture.detectChanges();
+            expect(savedCell(fixture, 'A1')?.value, how).toBe('12.4');
+            fixture.destroy();
+        }
+    });
+
+    it('closes the selection onto the cell with the cursor when that cell is clicked again', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: '2' }, B2: { formula: 'A1*2' } } } } });
+        fixture.detectChanges();
+        dragOver(fixture, 'B2', 'D4');
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'B2')!;
+        expect(input.value).toBe('4');
+        input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 }));
+        fixture.detectChanges();
+        expect(inSelection(fixture, 'C3'), 'the other button leaves the selection to its menu').toBe(true);
+        input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        fixture.detectChanges();
+        expect(activeRef(fixture)).toBe('B2');
+        expect(inSelection(fixture, 'C3')).toBe(false);
+        expect(input.value).toBe('=A1*2');
+    });
+
+    it('keeps what was typed when F2 is pressed in the middle of it', () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'B2')!;
+        input.focus();
+        input.value = '=SUM(A1';
+        input.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        press(input, 'F2');
+        fixture.detectChanges();
+        expect(input.value).toBe('=SUM(A1');
     });
 
     it('clears the selected cells and not the one that kept the focus', () => {
