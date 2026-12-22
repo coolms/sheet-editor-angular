@@ -22,6 +22,23 @@ predate this file would be a worse record than not having them.
   A click writes into a formula, and functions are offered, only while it is being edited; one only opened keeps its
   references until something is changed in it. The same after Escape, and after another box took the focus: a click on a
   cell then goes to that cell.
+- **A workbook keeps the order of its sheets and which are hidden**: the sheets stand as the workbook has them (one named
+  with a number no longer comes first), a renamed sheet stays in its place and stays hidden, and the last sheet that is
+  shown is never deleted.
+- **Renaming or deleting a sheet reaches the formulas that read it**: in every sheet and in the defined names, a renamed
+  sheet is read under its new name, and a reference to a deleted one becomes #REF!, as in Excel.
+- **Inserting or deleting a row or a column moves everything that belongs to it**: its format, its fitted height, whether
+  it is hidden, conditional formats, an array formula's range, a rule's limits that name cells, print areas, titles and
+  page breaks, and the formulas and names in the rest of the workbook that point into the sheet. A reference to another
+  sheet stays as it is, whole columns and rows (`B:C`, `5:6`) move, and a sheet called `Q1` or a name like
+  `ITEMS2024` is never read as a cell.
+- **Clearing cells keeps how they look**, as Excel's Delete key: only the content goes, with its link.
+- **Typing over a cell replaces all of its content**: the kind of the value before, the pieces of its text and an array
+  formula's range and result no longer stay behind. A cell that holds only a line under the text, a strike, a rotation or
+  a pattern fill is kept when its bold or colour is cleared.
+- **A sheet's name in any alphabet is read without quotes in a formula**, as Excel writes it, and a name Excel would take
+  for a number or a cell is written in quotes.
+- **General numbers fit their column, as in Excel**: as many decimals as fit, then scientific (1.23E+11) once the whole part does not; never more than 11 characters, however wide the column.
 - **Editing a cell as in Excel**: a double click edits the cell with the caret where it was clicked; Enter on a selected cell commits and moves down, and F2, a double click or typing start the edit; the bottom bar shows Ready or Edit. On a phone a tap selects and a second tap edits, and the keyboard comes up only for the edit.
 - **Numbers as Excel shows them**: a number is shown at 15 significant digits (a stored 40.299999999999997 reads 40.3), in General and before a mask, and a mask rounds half away from zero on the decimal digits (2.005 under 0.00 reads 2.01). The stored value, what is edited and what is saved stay exactly as the file holds them.
 - **The note on opening a workbook lists each item a save would change on a line of its own**: in the order the server gives, with what its count counts ("print settings: 8 sheets", "hidden columns: 1 column"), so a line goes when its item is kept.

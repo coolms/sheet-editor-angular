@@ -84,21 +84,21 @@ import {
     withBorderPreset,
     withAutoFilter,
     withClearedRange,
-    withDeletedColumn,
-    withDeletedRow,
-    withInsertedColumn,
-    withInsertedRow,
     withStyle,
     withValidation,
     withoutValidation,
     withPastedBlock,
     withWrap,
+    withLineDeleted,
+    withLineInserted,
     withNewSheet,
     withNumberFormat,
     withoutAutoFilter,
     withoutMerge,
     withoutSheet,
     withRenamedSheet,
+    canDeleteSheet,
+    sheetNamesOf,
 } from './sheet-document.model';
 import { ConfirmDialogService, NativeDialogService, ToastService, UnsavedChangesService, type VfsNodeDto } from '@coolms/ui-angular';
 import { NgStyle, NgTemplateOutlet } from '@angular/common';
@@ -203,7 +203,7 @@ export function locationOf(path: string): string | null {
                     </button>
                     <button class="cms-btn cms-btn-sm"
                             title="Delete sheet"
-                            [disabled]="sheetNames().length <= 1"
+                            [disabled]="!canDeleteSheet()"
                             (click)="deleteSheet()">
                         <i class="bi bi-trash"></i>
                     </button>
@@ -1842,7 +1842,10 @@ export class SheetEditorDialogComponent {
      */
     protected readonly losses = signal<string[]>([]);
 
-    protected readonly sheetNames = computed(() => Object.keys(this.doc()?.sheets ?? {}));
+    protected readonly sheetNames = computed(() => sheetNamesOf(this.doc()));
+
+    /** Not the last sheet that is shown: Excel opens no workbook without one. */
+    protected readonly canDeleteSheet = computed(() => canDeleteSheet(this.doc(), this.activeSheet()));
 
     /**
      * Rendered height of a row with no stated height, in CSS pixels.
@@ -2682,7 +2685,13 @@ export class SheetEditorDialogComponent {
 
         // A computed value wears the cell's format too: a SUM under
         // `#,##0.00` shows as money, exactly as it will in the document.
-        return formatCellValue(displayValue(value), cell.numberFormat);
+        return formatCellValue(displayValue(value), cell.numberFormat, this.widthCharsOf(ref));
+    }
+
+    /** The width of a cell's column in Excel's characters (its default, 8.43, when the sheet states none). */
+    private widthCharsOf(ref: string): number {
+        const letters = /^[A-Z]+/.exec(ref)?.[0] ?? '';
+        return this.doc()?.sheets[this.activeSheet()]?.columnWidths?.[letters] ?? 8.43;
     }
 
     /**
@@ -2705,7 +2714,7 @@ export class SheetEditorDialogComponent {
 
         return this.activeRef() === ref
             ? editForm(raw, cell?.numberFormat)
-            : formatCellValue(raw, cell?.numberFormat);
+            : formatCellValue(raw, cell?.numberFormat, this.widthCharsOf(ref));
     }
 
     /**
@@ -3128,7 +3137,7 @@ export class SheetEditorDialogComponent {
     protected async deleteSheet(): Promise<void> {
         const doc = this.doc();
         const name = this.activeSheet();
-        if (!doc || Object.keys(doc.sheets).length <= 1) return;
+        if (!doc || !canDeleteSheet(doc, name)) return;
 
         const ok = await this.dialogs.confirm({
             title: 'Delete sheet',
@@ -3142,7 +3151,10 @@ export class SheetEditorDialogComponent {
         if (next === doc) return;
 
         this.commit(next);
-        this.selectSheet(Object.keys(next.sheets)[0] ?? '');
+        // The sheet that takes its place, or the one before when it was the last, as in Excel.
+        const shown = (of: SheetDocumentDto): string[] => sheetNamesOf(of).filter(key => key === name || !of.sheetStates?.[key]);
+        const left = shown(next);
+        this.selectSheet(left[Math.min(shown(doc).indexOf(name), left.length - 1)] ?? '');
     }
 
     /**
@@ -4357,26 +4369,32 @@ export class SheetEditorDialogComponent {
     protected insertRow(where: 'above' | 'below'): void {
         const cell = this.contextCell();
         if (null === cell) return;
-        this.mutateSheet(sheet => withInsertedRow(sheet, 'above' === where ? cell.row : cell.row + 1));
+        this.changeLines(withLineInserted, 'row', 'above' === where ? cell.row : cell.row + 1);
     }
 
     protected insertColumn(where: 'left' | 'right'): void {
         const cell = this.contextCell();
         if (null === cell) return;
         const index = columnToIndex(cell.column);
-        this.mutateSheet(sheet => withInsertedColumn(sheet, indexToColumn('left' === where ? index : index + 1)));
+        this.changeLines(withLineInserted, 'column', 'left' === where ? index : index + 1);
     }
 
     protected deleteRow(): void {
         const cell = this.contextCell();
         if (null === cell) return;
-        this.mutateSheet(sheet => withDeletedRow(sheet, cell.row));
+        this.changeLines(withLineDeleted, 'row', cell.row);
     }
 
     protected deleteColumn(): void {
         const cell = this.contextCell();
         if (null === cell) return;
-        this.mutateSheet(sheet => withDeletedColumn(sheet, cell.column));
+        this.changeLines(withLineDeleted, 'column', columnToIndex(cell.column));
+    }
+
+    /** On the workbook and not the sheet alone: the formulas of the other sheets, and the names, point into this one. */
+    private changeLines(change: typeof withLineInserted, axis: 'row' | 'column', at: number): void {
+        this.closeContextMenu();
+        this.mutateDoc(doc => change(doc, this.activeSheet(), axis, at));
     }
 
     /** Contents only -- the layout around the cells is not what was selected. */
@@ -5754,7 +5772,8 @@ export class SheetEditorDialogComponent {
         const { doc, ok } = parseSheetDocument(content);
         this.doc.set(doc);
         this.rebase(doc);
-        this.activeSheet.set(Object.keys(doc.sheets)[0] ?? '');
+        const names = sheetNamesOf(doc);
+        this.activeSheet.set(names.find(name => !doc.sheetStates?.[name]) ?? names[0] ?? '');
         this.unreadable.set(!ok);
         this.loading.set(false);
 

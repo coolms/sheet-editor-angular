@@ -43,6 +43,9 @@ describe('formula tokeniser', () => {
             expect.objectContaining({ kind: 'ref', text: 'B4', sheet: 'Line items' }));
         expect(significant(tokenise('Sheet2!B4'))[0]).toEqual(
             expect.objectContaining({ kind: 'ref', text: 'B4', sheet: 'Sheet2' }));
+        // Excel writes a name in any alphabet without quotes.
+        expect(significant(tokenise('Лист1!B4'))[0]).toEqual(
+            expect.objectContaining({ kind: 'ref', text: 'B4', sheet: 'Лист1' }));
     });
 
     it('takes `""` inside a string as one quote', () => {

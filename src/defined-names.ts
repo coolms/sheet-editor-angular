@@ -16,7 +16,7 @@
  * it meant. These follow Excel's rules rather than inventing gentler ones,
  * because the workbook this produces is opened by Excel.
  */
-import { parseRef, type SheetDocumentDto } from './sheet-document.model';
+import { parseRef, sheetLabel, type SheetDocumentDto } from './sheet-document.model';
 
 /** One declared name, as the panel lists it. */
 export interface DefinedName {
@@ -82,14 +82,12 @@ export function nameProblem(name: string, taken: readonly string[] = []): string
  * doubled -- the same escaping the file format uses.
  */
 export function scopedRange(sheet: string, range: string): string {
-    const needsQuotes = !/^[A-Za-z0-9_.]+$/.test(sheet);
-    const label = needsQuotes ? `'${sheet.replace(/'/g, "''")}'` : sheet;
     const absolute = range
         .split(':')
         .map((part) => part.replace(/^([A-Za-z]+)(\d+)$/, '$$$1$$$2'))
         .join(':');
 
-    return `${label}!${absolute}`;
+    return `${sheetLabel(sheet)}!${absolute}`;
 }
 
 /** The declared names, sorted so the panel does not reorder itself on edit. */

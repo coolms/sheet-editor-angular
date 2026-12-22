@@ -225,3 +225,23 @@ describe('numbers as Excel shows them', () => {
         expect(editForm('40.299999999999997', undefined), 'the stored text is what is edited and saved').toBe('40.299999999999997');
     });
 });
+
+/** Excel's General fits a number to its column: decimals first, then scientific; never more than 11 characters. */
+describe('General fitted to the column, as Excel does', () => {
+    it('drops decimals that do not fit, rounding', () => {
+        expect(generalValue('3.14159265358979', 8.43)).toBe('3.141593');
+        expect(generalValue('1234.56789', 5)).toBe('1235');
+        expect(generalValue('-2.5', 8.43), 'a short value as it is').toBe('-2.5');
+    });
+
+    it('goes scientific when even the whole part does not fit', () => {
+        expect(generalValue('123456789012', 8.43)).toBe('1.23E+11');
+        expect(generalValue('0.0000001234', 8.43)).toBe('1.23E-07');
+    });
+
+    it('never shows more than 11 characters, however wide the column', () => {
+        expect(generalValue('3.14159265358979', 40)).toBe('3.141592654');
+        expect(generalValue('40.299999999999997', 40), 'still the 15-digit rule first').toBe('40.3');
+    });
+});
+

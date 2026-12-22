@@ -1515,6 +1515,80 @@ describe('SheetEditorDialogComponent', () => {
         save.flush({ contentHash: 'x' });
     });
 
+    // ---- The sheets of a workbook ------------------------------------------
+
+    const BOOK = {
+        version: 1,
+        sheets: {
+            2024: { cells: { A1: { value: 'year' } } },
+            Data: { cells: { A1: { value: '7' }, A2: { value: '8' } } },
+            Sum: { cells: { A1: { formula: 'Data!A2*2' } } },
+        },
+        sheetOrder: ['2024', 'Sum', 'Data'],
+        sheetStates: { 2024: 'hidden' },
+    };
+
+    function sheetSelect(fixture: ReturnType<typeof makeFixture>): HTMLSelectElement {
+        return fixture.nativeElement.querySelector('.sheet-editor__sheets select, select[aria-label="Sheet"]')
+            ?? Array.from<HTMLSelectElement>(fixture.nativeElement.querySelectorAll('select'))
+                .find(select => Array.from(select.options).some(option => 'Data' === option.value))!;
+    }
+
+    /** What a save would write, read from the request itself. */
+    function saved(fixture: ReturnType<typeof makeFixture>): typeof BOOK {
+        saveButton(fixture).click();
+        const save = httpMock.expectOne(CONTENT_URL);
+        const written: typeof BOOK = JSON.parse(save.request.body.content);
+        save.flush({ contentHash: 'x' });
+
+        return written;
+    }
+
+    it('lists the sheets in the workbook\'s order and opens on the first that is shown', () => {
+        const fixture = makeFixture();
+        respondWith(BOOK);
+        fixture.detectChanges();
+
+        expect(Array.from(sheetSelect(fixture).options).map(option => option.value)).toEqual(['2024', 'Sum', 'Data']);
+        expect(cellInput(fixture, 'A1')!.value, 'Sum, not the hidden one before it').toBe('16');
+    });
+
+    /** The total on the other sheet still reads the cell it read before, and the file says so. */
+    it('moves another sheet\'s formula when a row is inserted above what it reads', () => {
+        const fixture = makeFixture();
+        respondWith(BOOK);
+        fixture.detectChanges();
+
+        const select = sheetSelect(fixture);
+        select.value = 'Data';
+        select.dispatchEvent(new Event('change'));
+        fixture.detectChanges();
+        rightClick(fixture, 'A2');
+        menuItem(fixture, 'Insert row above').click();
+        fixture.detectChanges();
+
+        const written = saved(fixture);
+        expect(written.sheets.Sum.cells.A1.formula).toBe('Data!A3*2');
+        expect(written.sheetOrder).toEqual(BOOK.sheetOrder);
+        expect(written.sheetStates).toEqual(BOOK.sheetStates);
+    });
+
+    it('shows the sheet beside a deleted one, and offers no delete of the last that is shown', async () => {
+        vi.spyOn(TestBed.inject(NativeDialogService), 'confirm').mockResolvedValue(true);
+        const fixture = makeFixture();
+        respondWith(BOOK);
+        fixture.detectChanges();
+        const remove = (): HTMLButtonElement => fixture.nativeElement.querySelector('button[title="Delete sheet"]');
+
+        remove().click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(Array.from(sheetSelect(fixture).options).map(option => option.value)).toEqual(['2024', 'Data']);
+        expect(cellInput(fixture, 'A1')!.value, 'Data stood after it').toBe('7');
+        expect(remove().disabled, 'the other sheet is hidden').toBe(true);
+    });
+
     /**
      * The grid body is a scroll container, so a menu drawn INSIDE it is clipped
      * by it. The menu renders in the overlay layer instead, placed against the
