@@ -7,7 +7,7 @@ import { of } from 'rxjs';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
 import { ConfirmDialogService, NativeDialogService, ToastService } from '@coolms/ui-angular';
 import { SHEET_EDITOR_STATE, SheetEditorDialogComponent, locationOf } from './sheet-editor-dialog.component';
-import { columnWidthFromPx, columnWidthToPx, gridExtent, indexToColumn } from './sheet-document.model';
+import { columnWidthFromPx, columnWidthToPx, gridExtent, indexToColumn, type SheetDto, withClearedRange } from './sheet-document.model';
 import { dateToSerial } from './number-format';
 import { caretAt, isSecondTap } from './caret-at';
 
@@ -163,6 +163,216 @@ describe('SheetEditorDialogComponent', () => {
         // The padding is what makes it an editor: there is somewhere below the
         // last used cell to add another line.
         expect(cellInput(fixture, 'A9')).not.toBeNull();
+    });
+
+    describe('a cell is drawn as Excel draws it', () => {
+        function open(sheet: Record<string, unknown>, more: Record<string, unknown> = {}): ReturnType<typeof makeFixture> {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: sheet }, ...more });
+            fixture.detectChanges();
+
+            return fixture;
+        }
+        const look = (fixture: ReturnType<typeof makeFixture>, ref: string): CSSStyleDeclaration =>
+            getComputedStyle(fixture.nativeElement.querySelector(`td [aria-label="${ref}"]`));
+        const box = (fixture: ReturnType<typeof makeFixture>, ref: string): HTMLElement =>
+            cellInput(fixture, ref)!.closest('td')!;
+
+        it('puts a number on the right, an error in the middle, digits kept as text on the left', () => {
+            const fixture = open({
+                cells: {
+                    A1: { value: '12.5' }, A2: { value: 'twelve' }, A3: { formula: 'A1*2' }, A4: { formula: '1/0' },
+                    A5: { value: '007', valueType: 'text' }, A6: { value: '12', numberFormat: '@' }, A7: { value: '12', valueType: 'text' },
+                    A8: { formula: 'A1>1' }, A9: { value: '12', align: 'left' },
+                },
+            });
+            expect(['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9'].map(ref => look(fixture, ref).textAlign.replace('start', 'left')))
+                .toEqual(['right', 'left', 'right', 'center', 'left', 'left', 'left', 'center', 'left']);
+            expect(cellInput(fixture, 'A5')!.value, 'as it was typed').toBe('007');
+        });
+
+        it('draws lines under and through the text of the control itself', () => {
+            const fixture = open({ cells: { A1: { value: 'gone', underline: 'double', strike: true } } });
+            expect(look(fixture, 'A1').textDecorationLine).toBe('underline line-through');
+            expect(look(fixture, 'A1').textDecorationStyle).toBe('double');
+        });
+
+        it('takes a row\'s and a column\'s look where a cell has none, and keeps it for what is typed there', () => {
+            const fixture = open({
+                cells: { A2: { value: 'plain' } },
+                rowStyles: { 2: { bold: true } },
+                columnStyles: { C: { background: '#FFFF00' } },
+            });
+            expect(look(fixture, 'A2').fontWeight).toBe('400');
+            expect(look(fixture, 'B2').fontWeight).toBe('700');
+            expect(getComputedStyle(box(fixture, 'C5')).backgroundColor).toBe('rgb(255, 255, 0)');
+
+            const input = cellInput(fixture, 'B2')!;
+            input.dispatchEvent(new Event('focus'));
+            input.value = 'typed';
+            input.dispatchEvent(new Event('change'));
+            fixture.detectChanges();
+            expect(look(fixture, 'B2').fontWeight).toBe('700');
+        });
+
+        it('takes bold off one cell of a bold row', () => {
+            const fixture = open({ cells: {}, rowStyles: { 2: { bold: true } } });
+            cellInput(fixture, 'B2')!.dispatchEvent(new Event('focus'));
+            fixture.detectChanges();
+            (fixture.nativeElement.querySelector('button[title="Bold"]') as HTMLButtonElement).click();
+            fixture.detectChanges();
+            expect(look(fixture, 'B2').fontWeight).toBe('400');
+            expect(look(fixture, 'A2').fontWeight).toBe('700');
+        });
+
+        it('uses the workbook\'s own font where a cell names none', () => {
+            const fixture = open({ cells: { A1: { value: 'x' }, A2: { value: 'x', fontSize: 20 } } }, { defaultFont: { family: 'Arial', size: 12 } });
+            expect(look(fixture, 'A1').fontFamily).toBe('Arial, sans-serif');
+            expect(look(fixture, 'A1').fontSize).toBe('16px');
+            expect(parseFloat(look(fixture, 'A2').fontSize)).toBeCloseTo((20 * 96) / 72, 2);
+        });
+
+        it('turns text about its middle inside its own cell', () => {
+            const fixture = open({
+                cells: { B2: { value: 'Standing', rotation: 90, align: 'center', valign: 'middle' } },
+                rowHeights: { 2: 90 },
+            });
+            const drawn = box(fixture, 'B2').querySelector('.sheet-editor__drawn-text')!.getBoundingClientRect();
+            const cell = box(fixture, 'B2').getBoundingClientRect();
+            expect(drawn.height).toBeGreaterThan(drawn.width);
+            expect(drawn.top).toBeGreaterThanOrEqual(cell.top);
+            expect(drawn.bottom).toBeLessThanOrEqual(cell.bottom);
+            expect(Math.abs((drawn.left + drawn.right) / 2 - (cell.left + cell.right) / 2)).toBeLessThan(2);
+            // The control's own words are hidden, or both would be read.
+            expect(look(fixture, 'B2').color).toBe('rgba(0, 0, 0, 0)');
+        });
+
+        it('shows a text in parts, and the control again once it is typed over', () => {
+            const fixture = open({
+                cells: { A1: { value: 'red word', runs: [{ text: 'red', color: '#FF0000' }, { text: ' word', bold: true }] } },
+            });
+            const pieces = (): HTMLElement[] => [...box(fixture, 'A1').querySelectorAll<HTMLElement>('.sheet-editor__drawn-text > span')];
+            expect(pieces().map(piece => piece.textContent)).toEqual(['red', ' word']);
+            expect(getComputedStyle(pieces()[0]).color).toBe('rgb(255, 0, 0)');
+            expect(getComputedStyle(pieces()[1]).fontWeight).toBe('700');
+
+            const input = cellInput(fixture, 'A1')!;
+            input.focus();
+            input.value = 'new';
+            input.dispatchEvent(new Event('input'));
+            input.dispatchEvent(new Event('change'));
+            fixture.detectChanges();
+            expect(pieces()).toEqual([]);
+            expect(look(fixture, 'A1').color).not.toBe('rgba(0, 0, 0, 0)');
+        });
+
+        it('centres a title across the empty cells beside it', () => {
+            const across = { align: 'centerContinuous' };
+            const fixture = open({
+                cells: { A1: { value: 'Title', ...across }, B1: across, C1: across, D1: { value: 'x', ...across } },
+                columnWidths: { A: 10, B: 10, C: 10 },
+            });
+            const place = box(fixture, 'A1').querySelector('.sheet-editor__drawn')!.getBoundingClientRect();
+            expect(Math.round(place.width)).toBe(3 * 70);
+        });
+
+        it('makes text smaller until it fits its column', () => {
+            const words = 'Far too long for a column this narrow';
+            const fixture = open({
+                cells: { A1: { value: words, shrink: true, fontFamily: 'Arial', fontSize: 11 } },
+                columnWidths: { A: 10 },
+            });
+            const pen = document.createElement('canvas').getContext('2d')!;
+            pen.font = `${look(fixture, 'A1').fontSize} Arial, sans-serif`;
+            const wide = pen.measureText(words).width;
+            expect(wide).toBeLessThanOrEqual(65.5);
+            expect(wide).toBeGreaterThan(62);
+        });
+
+        it('puts broken lines at the bottom of a row taller than they are', () => {
+            const cell = { value: 'one\ntwo', wrap: true };
+            const fixture = open({ cells: { A1: cell, B1: { ...cell, valign: 'top' } }, rowHeights: { 1: 90 } });
+            expect(parseFloat(look(fixture, 'A1').paddingTop)).toBeGreaterThan(50);
+            expect(look(fixture, 'B1').paddingTop).toBe('0px');
+        });
+
+        /** The row as it is drawn, and as the arithmetic of the scroll box has it. */
+        const heights = (fixture: ReturnType<typeof makeFixture>, ...rows: number[]): number[] => rows.map(row => {
+            const line = fixture.nativeElement.querySelector(`td [aria-label="A${row}"]`).closest('tr') as HTMLElement;
+            const drawn = line.getBoundingClientRect().height;
+            expect(drawn, `row ${row}`).toBeCloseTo(parseFloat(line.style.height), 1);
+
+            return Math.round(drawn);
+        });
+        const words = 'Enough words to break over a few lines of a narrow column';
+
+        it('has every row as high as the file says, whatever is in it', () => {
+            const fixture = open({
+                cells: { A1: { value: 'x' }, A2: { value: 'x', fontSize: 30 }, A3: { value: words, wrap: true }, A4: { value: 'x', fontSize: 30 } },
+                defaultRowHeight: 15, fittedRowHeights: { 2: 21, 4: 45 }, rowHeights: { 3: 6, 4: 9 },
+            }, { defaultFont: { family: 'Calibri', size: 11 } });
+            // Points to pixels; a height somebody set wins over one Excel fitted.
+            expect(heights(fixture, 1, 2, 3, 4, 5)).toEqual([20, 28, 8, 12, 20]);
+            expect(box(fixture, 'A5').getBoundingClientRect().width, 'Excel\'s own column').toBeCloseTo(64, 1);
+        });
+
+        it('fits a row that states no height to what is in it, a merged cell aside', () => {
+            const fixture = open({
+                cells: {
+                    A1: { value: 'x', fontSize: 14 }, A2: { value: 'x', fontSize: 8 }, A3: { value: 'Standing text', rotation: 90 },
+                    A4: { value: words, wrap: true }, B5: { value: 'x', fontSize: 30 }, A7: { value: 'abc', verticalText: true },
+                },
+                defaultRowHeight: 15, merges: ['B5:C5'], rowStyles: { 6: { fontSize: 20 } },
+            }, { defaultFont: { family: 'Calibri', size: 11 } });
+            const [large, small, standing, broken, merged, styled, stacked] = heights(fixture, 1, 2, 3, 4, 5, 6, 7);
+            expect([large, small, merged, styled, stacked]).toEqual([25, 20, 20, 35, 56]);
+            expect(standing).toBeGreaterThan(60);
+            expect(broken).toBeGreaterThan(50);
+        });
+
+        it('fits a row again once a cell of it changes, and keeps one somebody set', () => {
+            const fixture = open({
+                cells: { A1: { value: 'x' }, A2: { value: 'x' }, A3: { value: 'x' } },
+                defaultRowHeight: 15, fittedRowHeights: { 1: 60, 2: 60 }, rowHeights: { 3: 45 },
+            });
+            for (const ref of ['A1', 'A3']) {
+                const input = cellInput(fixture, ref)!;
+                input.dispatchEvent(new Event('focus'));
+                input.value = 'typed';
+                input.dispatchEvent(new Event('change'));
+                fixture.detectChanges();
+            }
+            expect(heights(fixture, 1, 2, 3)).toEqual([20, 80, 60]);
+        });
+
+        it('fits the rows a paste or a clearing changed', () => {
+            const fixture = open({ cells: { A1: { value: 'x' }, A2: { value: 'y' } }, defaultRowHeight: 15, fittedRowHeights: { 1: 60, 2: 60 } });
+            cellInput(fixture, 'A1')!.dispatchEvent(new Event('focus'));
+            fixture.detectChanges();
+            (fixture.componentInstance as unknown as { mutateCells(change: (sheet: SheetDto) => SheetDto): void })
+                .mutateCells(sheet => withClearedRange(sheet, 'A1'));
+            fixture.detectChanges();
+            expect(heights(fixture, 1, 2)).toEqual([20, 80]);
+        });
+
+        it('draws the rows and the columns that are in view, however tall and wide the ones before them', () => {
+            const fixture = open({
+                cells: { A1: { value: 'x' } }, defaultRowHeight: 15,
+                rowHeights: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i + 1, 150])),
+                columnWidths: { A: 100, B: 100, C: 100, D: 100 },
+            });
+            const pane: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
+            // Row 50 begins at 49 times 200 pixels, column D at 3 times 700.
+            pane.scrollTop = 49 * 200;
+            pane.scrollLeft = 3 * 700;
+            pane.dispatchEvent(new Event('scroll'));
+            fixture.detectChanges();
+            expect(cellInput(fixture, 'D50')).not.toBeNull();
+            const at = box(fixture, 'D50').getBoundingClientRect();
+            const view = pane.getBoundingClientRect();
+            expect(Math.abs(at.top - view.top - 25), 'under the letters of the columns').toBeLessThanOrEqual(1);
+            expect(Math.abs(at.left - view.left - 44), 'beside the numbers of the rows').toBeLessThanOrEqual(1);
+        });
     });
 
     describe('a formula shows its result, and its text where that is the useful thing', () => {
@@ -548,7 +758,7 @@ describe('SheetEditorDialogComponent', () => {
         // the author like it had not been saved. B is the second data column,
         // and the first <col> is the row-header gutter.
         const cols: HTMLTableColElement[] = Array.from(fixture.nativeElement.querySelectorAll('colgroup col'));
-        expect(cols[2].style.width, '28 characters ≈ 28*7+5 px').toBe('201px');
+        expect(cols[2].style.width, '28 characters, 7 pixels each').toBe('196px');
 
         // ...and LAID OUT at that width, which the style attribute alone does
         // not prove. A `<col>` width is only a SUGGESTION under `table-layout:
@@ -556,7 +766,7 @@ describe('SheetEditorDialogComponent', () => {
         // asserts the real box, in real Chrome. Karma runs one; jsdom would not
         // have caught a table that ignored the column group.
         const cellWidth = cellInput(fixture, 'B2')!.closest('td')!.getBoundingClientRect().width;
-        expect(Math.round(cellWidth), 'the grid must lay the column out at the stored width').toBe(201);
+        expect(Math.round(cellWidth), 'the grid must lay the column out at the stored width').toBe(196);
 
         // A column the document says nothing about must be UNCHANGED. Making
         // widths binding meant switching the table to fixed layout, which

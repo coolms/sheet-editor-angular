@@ -11,6 +11,21 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A cell is drawn with its whole format, as in Excel**: single, double and accounting lines under the text, a line
+  through it, raised and lowered text, indents, text turned to any angle or set one letter under the other, text shrunk
+  to its column, repeated over it, spread over its width or centred across the empty cells beside it, text in several
+  looks, all 17 pattern fills, lines from corner to corner and every line style. Numbers stand on the right, TRUE,
+  FALSE and errors in the middle, and text at the bottom of its row, unless the cell says otherwise.
+- **A row's and a column's own format is drawn and kept**: an empty cell looks as its row or column does, what is typed
+  there takes that look, and taking the format off one cell leaves the row's as it was.
+- **A cell that names no font is drawn in the workbook's own.**
+- **Rows and columns have exactly the size the workbook gives them**: a stated height, the height Excel fitted a row to,
+  the sheet's usual row and column, and column widths as Excel draws them (a stored width of 9.14 is 64 pixels). A row
+  with no height is fitted to its largest text, its broken lines and its turned text, and fitted again when a cell of it
+  changes. A merged cell does not make its row taller.
+- **A sheet with many tall rows or wide columns no longer scrolls into an empty grid.**
+- **Digits kept as text are shown as they were typed** (`007`), and text only a program reads as a number (`0x1F`) stays
+  text.
 - **A workbook keeps the order of its sheets and which are hidden**: the sheets stand as the workbook has them (one named
   with a number no longer comes first), a renamed sheet stays in its place and stays hidden, and the last sheet that is
   shown is never deleted.

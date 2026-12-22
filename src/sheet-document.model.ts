@@ -83,6 +83,11 @@ export interface SheetCellDto {
     valueType?: 'number' | 'text' | 'boolean' | 'error';
     /** The value in pieces, each with its own look. */
     runs?: SheetTextRunDto[];
+    /**
+     * The cell's look is its own and is the usual one, in a row or a column that has another. Without it an empty cell
+     * says nothing and is drawn as its row or column.
+     */
+    plain?: true;
 }
 
 /** One piece of a cell's text with a look of its own. */
@@ -99,7 +104,7 @@ export interface SheetTextRunDto {
 }
 
 /** A cell's look alone: what a whole row or column can be given. */
-export type SheetStyleDto = Omit<SheetCellDto, ContentKey | 'link'>;
+export type SheetStyleDto = Omit<SheetCellDto, ContentKey | 'link' | 'plain'>;
 
 /**
  * The fields that say what a cell HOLDS; every other one says how it looks.
@@ -131,12 +136,23 @@ export const BORDER_STYLES: Readonly<Record<string, string>> = {
     dotted: '1px dotted',
 };
 
+/** The rest of what a workbook can hold, drawn as near as CSS comes: it has no line of dashes and dots. */
+const OTHER_BORDER_STYLES: Readonly<Record<string, string>> = {
+    hair: '1px dotted',
+    mediumDashed: '2px dashed',
+    dashDot: '1px dashed',
+    mediumDashDot: '2px dashed',
+    dashDotDot: '1px dashed',
+    mediumDashDotDot: '2px dashed',
+    slantDashDot: '2px dashed',
+};
+
 /** What a border control can do to a selection. */
 export type BorderPreset = 'all' | 'outer' | 'top' | 'right' | 'bottom' | 'left' | 'none';
 
-/** What the writer can express; anything else is dropped server-side. */
-export type CellAlign = 'left' | 'center' | 'right';
-export type CellVAlign = 'top' | 'middle' | 'bottom';
+/** What a workbook can hold; the toolbar offers the first three of each. Anything else is dropped server-side. */
+export type CellAlign = 'left' | 'center' | 'right' | 'justify' | 'fill' | 'centerContinuous' | 'distributed';
+export type CellVAlign = 'top' | 'middle' | 'bottom' | 'justify' | 'distributed';
 
 export interface SheetDto {
     cells: Record<string, SheetCellDto>;
@@ -354,6 +370,53 @@ export function gridExtent(
         rows: Math.max(minRows, maxRow + padRows),
         cols: Math.max(minCols, maxCol + padCols),
     };
+}
+
+/** The look of a cell that has no entry of its own: its row's, else its column's. */
+export function inheritedStyle(sheet: SheetDto, ref: string): SheetStyleDto | undefined {
+    if (undefined === sheet.rowStyles && undefined === sheet.columnStyles && undefined === sheet.columnStylesFrom) {
+        return undefined;
+    }
+    const at = parseRef(ref);
+    if (null === at) return undefined;
+
+    const from = sheet.columnStylesFrom;
+
+    return sheet.rowStyles?.[at.row]
+        ?? sheet.columnStyles?.[at.column]
+        ?? (undefined !== from && columnToIndex(at.column) >= columnToIndex(from.column) ? from.style : undefined);
+}
+
+/** A cell as the sheet shows it: its own entry, else its row's or column's look. */
+export function cellIn(sheet: SheetDto, ref: string): SheetCellDto | undefined {
+    return sheet.cells[ref] ?? inheritedStyle(sheet, ref);
+}
+
+/**
+ * Put a changed cell among `cells`, or take it out when nothing is left of it.
+ *
+ * In a row or column with a look of its own, "nothing left" is something to say: the cell has the usual look and not its
+ * row's. A cell without an entry that comes back as it was drawn stays without one.
+ */
+export function putCell(cells: Record<string, SheetCellDto>, sheet: SheetDto, ref: string, next: SheetCellDto | null): void {
+    const cell: SheetCellDto = { ...(next ?? {}) };
+    delete cell.plain;
+
+    const inherited = inheritedStyle(sheet, ref);
+    if (undefined !== inherited && !(ref in cells) && sameLook(cell, inherited)) return;
+
+    if (undefined !== inherited && !hasLook(cell)) cell.plain = true;
+    if (isBlank(cell)) delete cells[ref]; else cells[ref] = cell;
+}
+
+const sameLook = (a: SheetCellDto, b: SheetCellDto): boolean =>
+    JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+
+/** Whether a cell states anything about how it looks. */
+function hasLook(cell: SheetCellDto): boolean {
+    const { value: _value, formula: _formula, link: _link, plain: _plain, ...rest } = cell;
+
+    return !isBlank(rest);
 }
 
 /**
@@ -608,6 +671,28 @@ export function rowHeightFromPx(px: number): number {
 
 /** As {@link MIN_COLUMN_WIDTH}: a drag must not reach Excel's "hidden". */
 export const MIN_ROW_HEIGHT = 4;
+
+/**
+ * Forget the height Excel fitted these rows to, once a cell of theirs has changed: the editor fits them itself then.
+ * Changes the sheet in place. A height somebody set stays.
+ */
+export function unfitRows(sheet: SheetDto, rows: Iterable<number>): void {
+    if (undefined === sheet.fittedRowHeights) return;
+    const heights = { ...sheet.fittedRowHeights };
+    for (const row of rows) delete heights[String(row)];
+    if (Object.keys(heights).length > 0) sheet.fittedRowHeights = heights;
+    else delete sheet.fittedRowHeights;
+}
+
+/** The rows two states of one sheet have different cells in. */
+export function rowsChanged(before: SheetDto, after: SheetDto): Set<number> {
+    const rows = new Set<number>();
+    for (const ref of new Set([...Object.keys(before.cells), ...Object.keys(after.cells)])) {
+        if (before.cells[ref] !== after.cells[ref]) rows.add(parseRef(ref)?.row ?? 0);
+    }
+
+    return rows;
+}
 
 /** Excel's cap, mirrored from `SheetDocumentWriter::safeSheetName()`. */
 export const SHEET_NAME_MAX = 31;
@@ -1546,11 +1631,20 @@ export function withClearedRange(sheet: SheetDto, range: string): SheetDto {
     const cells = { ...sheet.cells };
     for (const ref of refsInRange(range.includes(':') ? range : `${range}:${range}`)) {
         if (!(ref in cells)) continue;
-        const left = inputToCell('', cells[ref]);
-        if (null === left) delete cells[ref]; else cells[ref] = left;
+        putCell(cells, sheet, ref, inputToCell('', cells[ref]));
     }
 
     return { ...sheet, cells };
+}
+
+/** A ruled line's parts, or null for a style no sheet has. */
+export function borderLine(spec: string): { width: number; line: string; colour: string } | null {
+    const [style, colour] = spec.split(' ');
+    const css = BORDER_STYLES[style] ?? OTHER_BORDER_STYLES[style];
+    if (undefined === css) return null;
+    const [width, line] = css.split(' ');
+
+    return { width: parseInt(width, 10), line, colour: colour ?? DEFAULT_BORDER_COLOUR };
 }
 
 /** One edge's CSS shorthand, or null when that edge is not ruled. */
@@ -1558,10 +1652,9 @@ export function borderCss(cell: SheetCellDto | undefined, edge: CellEdge): strin
     const spec = cell?.borders?.[edge];
     if (undefined === spec) return null;
 
-    const [style, colour] = spec.split(' ');
-    const width = BORDER_STYLES[style];
+    const ruled = borderLine(spec);
 
-    return undefined === width ? null : `${width} ${colour ?? DEFAULT_BORDER_COLOUR}`;
+    return null === ruled ? null : `${ruled.width}px ${ruled.line} ${ruled.colour}`;
 }
 
 /** What a border IS unless it is told otherwise -- see {@link withBorderPreset}. */
@@ -1601,13 +1694,13 @@ function neighbourRef(ref: string, edge: CellEdge): string | null {
  * to the boundary, not to one of them.
  */
 export function borderCssAt(sheet: SheetDto, ref: string): Record<string, string> {
-    const cell = sheet.cells[ref];
+    const cell = cellIn(sheet, ref);
     const out: Record<string, string> = {};
 
     for (const edge of CELL_EDGES) {
         const across = neighbourRef(ref, edge);
         const css = borderCss(cell, edge)
-            ?? (null === across ? null : borderCss(sheet.cells[across], OPPOSITE_EDGE[edge]));
+            ?? (null === across ? null : borderCss(cellIn(sheet, across), OPPOSITE_EDGE[edge]));
 
         // An author's line REPLACES the grid rule on that edge rather than
         // sitting inside it, which is what makes a thin black border look like
@@ -1673,11 +1766,11 @@ export function withBorderPreset(
     for (let row = box.top; row <= box.bottom; row++) {
         for (let col = box.left; col <= box.right; col++) {
             const ref = indexToColumn(col) + row;
-            const current = cells[ref] ?? {};
-            const borders = { ...(current.borders ?? {}) };
+            const current = cellIn(sheet, ref) ?? {};
+            let borders = { ...(current.borders ?? {}) };
 
             if ('none' === preset) {
-                CELL_EDGES.forEach(edge => delete borders[edge]);
+                borders = {};
             } else {
                 edgesForPreset(preset, box, row, col).forEach(edge => (borders[edge] = spec));
             }
@@ -1692,11 +1785,7 @@ export function withBorderPreset(
             // A cell that now holds NOTHING -- no text, no style, no edge -- is
             // dropped rather than written as `{}`: clearing borders off empty
             // cells must not leave the document littered with them.
-            if (Object.keys(next).length > 0) {
-                cells[ref] = next;
-            } else {
-                delete cells[ref];
-            }
+            putCell(cells, sheet, ref, next);
         }
     }
 
@@ -1739,7 +1828,7 @@ export function borderStateIn(sheet: SheetDto, range: string): BorderState {
     for (let row = box.top; row <= box.bottom; row++) {
         for (let col = box.left; col <= box.right; col++) {
             const ref = indexToColumn(col) + row;
-            const borders = sheet.cells[ref]?.borders ?? {};
+            const borders = cellIn(sheet, ref)?.borders ?? {};
             const edges = new Set<CellEdge>();
 
             for (const edge of CELL_EDGES) {
@@ -1838,12 +1927,7 @@ export function withPastedBlock(
             const text = null !== offset && raw.startsWith('=')
                 ? '=' + offsetFormula(raw.slice(1), offset.rows, offset.columns)
                 : raw;
-            const next = inputToCell(text, cells[ref]);
-            if (null === next) {
-                delete cells[ref];
-            } else {
-                cells[ref] = next;
-            }
+            putCell(cells, sheet, ref, inputToCell(text, cellIn(sheet, ref)));
         });
     });
 
@@ -2001,23 +2085,22 @@ export function withColumnWidth(sheet: SheetDto, column: string, width: number |
 }
 
 /**
- * Approximate pixels for a stored character width, so the grid SHOWS what the
- * author set.
+ * Pixels for a stored character width, so the grid shows the column as the workbook has it.
  *
- * Excel's own conversion is `px = round(width * maxDigitWidth) + padding`, where
- * `maxDigitWidth` depends on the workbook font -- 7px for the 11pt Calibri that
- * is the usual default, with 5px of cell padding. Both are reproduced here as
- * named constants rather than a magic `w * 7 + 5`.
- *
- * This is DISPLAY ONLY and deliberately approximate: the editor renders in the
- * browser's font, not the workbook's, so the two cannot agree exactly. What must
- * be exact is the stored number, which is why nothing converts on save.
+ * A file's width already counts the room beside the text, so it is a plain multiple of the widest digit: 7 pixels in
+ * the 11 point Calibri nearly every workbook uses. A column of 64 pixels is stored as 9.14 and Excel calls it 8.43.
  */
 const PX_PER_CHARACTER = 7;
+/** The room beside a column's text and its line: 2 on each side and 1. */
 const CELL_PADDING_PX = 5;
 
 export function columnWidthToPx(width: number): number {
-    return Math.round(width * PX_PER_CHARACTER) + CELL_PADDING_PX;
+    return Math.round(width * PX_PER_CHARACTER);
+}
+
+/** How many digits of the usual font a column has room for, which is the width Excel calls it by. */
+export function charactersIn(px: number): number {
+    return Math.max(0, (px - CELL_PADDING_PX) / PX_PER_CHARACTER);
 }
 
 /**
@@ -2034,12 +2117,11 @@ export const MIN_COLUMN_WIDTH = 0.5;
  *
  * Rounded to two decimals because the drag produces a new value on every
  * mousemove and the raw division yields things like `12.714285714285714`, which
- * would be written into the document and shown in the toolbar's width box. The
- * conversion is approximate in both directions anyway (see above); what matters
- * is that the number an author ends up with is one they could have typed.
+ * would be written into the document and shown in the toolbar's width box: the
+ * number an author ends up with is one they could have typed.
  */
 export function columnWidthFromPx(px: number): number {
-    const width = (px - CELL_PADDING_PX) / PX_PER_CHARACTER;
+    const width = px / PX_PER_CHARACTER;
 
     return Math.max(MIN_COLUMN_WIDTH, Math.round(width * 100) / 100);
 }

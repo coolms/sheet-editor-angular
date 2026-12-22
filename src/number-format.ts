@@ -362,10 +362,10 @@ function renderNumber(list: readonly Piece[], value: number): string | null {
     return out;
 }
 
-/** Whether a stored value is a number this can format. */
-const asNumber = (value: string): number | null => {
+/** A stored value as the number it is, or null: `0x1F` is text, though JavaScript reads it as 31. */
+export const asNumber = (value: string): number | null => {
     const trimmed = value.trim();
-    if (trimmed === '') return null;
+    if (trimmed === '' || /^[+-]?0[xob]/i.test(trimmed)) return null;
     const n = Number(trimmed);
 
     return Number.isFinite(n) ? n : null;

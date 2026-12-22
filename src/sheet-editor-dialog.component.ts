@@ -16,7 +16,7 @@ import { functionsByCategory, type FormulaFunction } from './formula/functions';
 import {
     definedNamesOf, nameProblem, scopedRange, withDefinedName, withoutDefinedName,
 } from './defined-names';
-import { editForm, formatCellValue } from './number-format';
+import { asNumber, editForm, formatCellValue } from './number-format';
 import { offeredFamilies } from './font-families';
 import { isEditedAsXlsx, xlsxContentUrl, xlsxLossLines, type XlsxRead } from './xlsx-content';
 import {
@@ -27,6 +27,9 @@ import {
     withConditional, withoutConditional, type ConditionalWhen,
 } from './conditional';
 import {
+    breaksLines, type CellPaint, fontStack, LINE, linePx, paintCell, type ShownKind, standingPx, UNPAINTED,
+} from './cell-look';
+import {
     pasteOffset, pastedRange, parseClipboardText, rangeCorner, toClipboardText,
 } from './clipboard';
 import {
@@ -35,16 +38,19 @@ import {
 import {
     autoFilterOf,
     BORDER_STYLES,
-    borderCssAt,
     type BorderPreset,
     type BorderState,
     borderStateIn,
+    cellIn,
     DEFAULT_BORDER_COLOUR,
     cellToInput,
     columnToIndex,
     columnWidthFromPx,
     columnWidthOf,
+    charactersIn,
     columnWidthToPx,
+    rowsChanged,
+    unfitRows,
     filterBodyRows,
     filterColumns,
     frozenAt,
@@ -63,6 +69,7 @@ import {
     parseRange,
     parseRef,
     parseSheetDocument,
+    putCell,
     rangeBetween,
     rangeContains,
     rowHeightFromPx,
@@ -104,6 +111,7 @@ import { ConfirmDialogService, NativeDialogService, ToastService, UnsavedChanges
 import { NgStyle, NgTemplateOutlet } from '@angular/common';
 import { CmsLoaderComponent } from '@coolms/core-angular';
 import { caretAt, isSecondTap } from './caret-at';
+import { type OddTrack, pxBefore, trackAt } from './grid-tracks';
 
 /**
  * A grid surface for a native `.dsheet` template.
@@ -831,6 +839,8 @@ export function locationOf(path: string): string | null {
                     <cms-loader label="Opening the document" />
                 } @else {
                     <table class="sheet-editor__grid"
+                           [style.--sheet-font]="usualFamily()"
+                           [style.--sheet-size]="usualSize()"
                            [class.sheet-editor__grid--dragging]="dragging()">
                         <!-- Spacer COLS carry the width of the columns outside
                              the window, so the table stays as wide as the sheet
@@ -894,9 +904,14 @@ export function locationOf(path: string): string | null {
                                              one and hiding it with CSS would leave a focusable input
                                              inside a region that does not exist in the workbook. -->
                                         @if (!isCovered(col + row)) {
+                                        <!-- ONE call per cell, not one per property: separate bindings each
+                                             re-read the cell and built a fresh object on every change
+                                             detection, which multiplies by every rendered cell. -->
+                                        @let paint = paintAt(col + row);
+                                        @let span = spanAt(col + row);
                                         <td class="sheet-editor__cell" #cellEl
                                             (contextmenu)="openContextMenu(col + row, $any($event))"
-                                            [class.sheet-editor__cell--bold]="isBold(col + row)"
+                                            [class.sheet-editor__cell--bold]="paint.bold"
                                             [class.sheet-editor__cell--formula]="isFormula(col + row)"
                                             [class.sheet-editor__cell--error]="isFormulaError(col + row)"
                                             [class.sheet-editor__cell--unresolved]="isUnresolvedFormula(col + row)"
@@ -909,17 +924,11 @@ export function locationOf(path: string): string | null {
                                             [class.sheet-editor__cell--frozen-col]="isFrozenColumn(col)"
                                             [style.top.px]="isFrozenRow(row) ? frozenTopPx(row) : null"
                                             [style.left.px]="isFrozenColumn(col) ? frozenLeftPx(col) : null"
-                                            [attr.colspan]="spanAt(col + row).colspan"
-                                            [attr.rowspan]="spanAt(col + row).rowspan"
+                                            [attr.colspan]="span.colspan"
+                                            [attr.rowspan]="span.rowspan"
+                                            [style.--row.px]="span.rowspan > 1 ? boxOf(col + row).height : null"
                                             [style.outline-offset.px]="-2"
-                                            [ngStyle]="cellStyleAt(col + row)">
-                                            <!-- ONE call per cell, not one per
-                                                 property: six separate
-                                                 [style.x] bindings each
-                                                 re-read the cell and built a
-                                                 fresh object every change
-                                                 detection, which multiplies by
-                                                 every rendered cell. -->
+                                            [ngStyle]="paint.box">
                                             <!-- A checkbox cell draws the CONTROL rather than
                                                  the text, because "TRUE" spelled out in a cell
                                                  is not what an author drew a tick box for. The
@@ -940,11 +949,11 @@ export function locationOf(path: string): string | null {
                                                  is styled. Same bindings, so
                                                  the two differ only in whether
                                                  the text can break. -->
-                                            @if (wrapAt(col + row)) {
+                                            @if (paint.wrap) {
                                             <textarea class="sheet-editor__input sheet-editor__input--wrap"
                                                       [readOnly]="readOnly()"
                                                       [attr.aria-label]="col + row"
-                                                      [style]="styleAt(col + row)"
+                                                      [style]="paint.text"
                                                       [value]="valueAt(col + row)"
                                                       (focus)="focusCell(col + row, $any($event.target))"
                                                       (input)="onCellInput($any($event.target))"
@@ -961,7 +970,7 @@ export function locationOf(path: string): string | null {
                                             <input class="sheet-editor__input"
                                                    [readOnly]="readOnly()"
                                                    [attr.aria-label]="col + row"
-                                                   [style]="styleAt(col + row)"
+                                                   [style]="paint.text"
                                                    [value]="valueAt(col + row)"
                                                    (focus)="focusCell(col + row, $any($event.target))"
                                                    (mousedown)="extendTo(col + row, $any($event))"
@@ -974,6 +983,15 @@ export function locationOf(path: string): string | null {
                                                    (keydown)="onCellKey(col + row, $any($event))"
                                                    (blur)="commitCell(col + row, $any($event.target))"
                                                    (change)="commitCell(col + row, $any($event.target))" />
+                                            }
+                                            <!-- What a text control cannot show, drawn over it: the control
+                                                 keeps the focus, the keys and the text being edited. -->
+                                            @if (paint.drawn; as drawn) {
+                                                <span class="sheet-editor__drawn" aria-hidden="true" [style]="drawn.place">
+                                                    <span class="sheet-editor__drawn-text" [style]="drawn.block"
+                                                        >@for (piece of drawn.pieces; track $index) {<span
+                                                            [style]="piece.style">{{ piece.text }}</span>}</span>
+                                                </span>
                                             }
                                             }
                                             <!-- A dropdown cell keeps its text input — an author
@@ -1173,7 +1191,7 @@ export function locationOf(path: string): string | null {
                             </ng-template>
 
                             <ng-template #rowTpl let-row>
-                                <tr [style.height.px]="rowPx(row)">
+                                <tr [style.height.px]="rowPx(row)" [style.--row.px]="rowPx(row)">
                                     <th class="sheet-editor__row-head"
                                         role="button"
                                         [class.sheet-editor__row-head--frozen]="isFrozenRow(row)"
@@ -1387,16 +1405,21 @@ export function locationOf(path: string): string | null {
             position: sticky; background: var(--cms-surface-muted, #f3f4f6);
             border: 1px solid var(--cms-border);
             font-weight: 600; color: var(--cms-text-muted);
-            text-align: center; padding: 2px 6px;
+            text-align: center; padding: 0 6px;
+            /* No height of its own: the number of a row never makes the row taller than it is said to be. */
+            line-height: 0;
         }
-        .sheet-editor__col-head, .sheet-editor__corner { top: 0; z-index: 2; }
-        .sheet-editor__row-head, .sheet-editor__corner { left: 0; z-index: 1; }
-        .sheet-editor__corner { z-index: 5; }
+        .sheet-editor__grid thead tr { height: 25px; }
+        /* Everything held in place is above 1, which is what text drawn across the
+           cells beside it takes to be over them. */
+        .sheet-editor__col-head, .sheet-editor__corner { top: 0; z-index: 3; }
+        .sheet-editor__row-head, .sheet-editor__corner { left: 0; z-index: 2; }
+        .sheet-editor__corner { z-index: 6; }
         /* A frozen header outranks the ordinary ones on its own axis, and the
            corner outranks everything -- it is the only cell that is pinned on
            both. */
-        .sheet-editor__col-head--frozen { z-index: 4; }
-        .sheet-editor__row-head--frozen { z-index: 4; }
+        .sheet-editor__col-head--frozen { z-index: 5; }
+        .sheet-editor__row-head--frozen { z-index: 5; }
         /*  TWO classes, not one, and that is the fix rather than the style:
            the plain .sheet-editor__cell rule sets position relative and is
            declared LATER in this sheet, so a single-class rule here lost the
@@ -1409,10 +1432,10 @@ export function locationOf(path: string): string | null {
            through itself. An author's own fill is an inline style and wins. */
         .sheet-editor__cell.sheet-editor__cell--frozen-row,
         .sheet-editor__cell.sheet-editor__cell--frozen-col {
-            position: sticky; z-index: 1; background: var(--cms-surface);
+            position: sticky; z-index: 2; background: var(--cms-surface);
         }
         /* The block where the two overlap has to sit above both. */
-        .sheet-editor__cell.sheet-editor__cell--frozen-row.sheet-editor__cell--frozen-col { z-index: 2; }
+        .sheet-editor__cell.sheet-editor__cell--frozen-row.sheet-editor__cell--frozen-col { z-index: 3; }
         .sheet-editor__row-head { min-width: 44px; }
         .sheet-editor__corner, .sheet-editor__col-head, .sheet-editor__row-head {
             cursor: pointer; user-select: none;
@@ -1457,7 +1480,7 @@ export function locationOf(path: string): string | null {
            does not tear when scrolled sideways, and unpainted for the same
            reason as the row spacer: they are width, not cells. */
         .sheet-editor__spacer-head {
-            position: sticky; top: 0; z-index: 2;
+            position: sticky; top: 0; z-index: 3;
             border: 0; padding: 0;
             background: var(--cms-surface-muted, #f3f4f6);
         }
@@ -1465,9 +1488,6 @@ export function locationOf(path: string): string | null {
         /* Positioned so a wrapped cell's control can fill it exactly — see the
            wrap rule below for why a percentage height could not. */
         .sheet-editor__cell { border: 1px solid var(--cms-border); padding: 0; position: relative; }
-        /* A merged cell reads as one box: the anchor already spans its columns
-           and rows via colspan/rowspan, and the covered cells emit no td. */
-        .sheet-editor__cell--merged { background: var(--cms-surface-muted, #f3f4f6); }
         .sheet-editor__cell--in-range { box-shadow: inset 0 0 0 1px var(--cms-selected); }
         /* The selected cell keeps a mark of its own once focus goes to a
            TOOLBAR control. Until this existed the only mark was the input's
@@ -1479,41 +1499,47 @@ export function locationOf(path: string): string | null {
         /* 100%, not a fixed 140px: under table-layout:fixed the COLUMN sets the
            width, and an input that kept its own would leave dead space in a
            widened column and overflow a narrowed one. */
+        /* It fills the cell and takes no part in the row's height, which is
+           the document's: the arithmetic of the scroll box and the paint have to
+           be one number. Text sits at the bottom of a tall row unless the cell
+           says otherwise, as in Excel: the room above its one line is what the
+           row has over. */
         .sheet-editor__input {
-            border: 0; background: transparent; color: inherit;
-            padding: 3px 6px; width: 100%; font: inherit; box-sizing: border-box;
+            position: absolute; inset: 0; width: 100%; height: 100%; box-sizing: border-box;
+            border: 0; border-radius: 0; margin: 0; background: transparent; color: inherit;
+            padding: max(0px, calc(var(--row) + -2px + -1.22em)) 2px 1px; font: inherit; line-height: 1.22;
+            font-family: var(--sheet-font, inherit); font-size: var(--sheet-size, inherit);
         }
+        .sheet-editor__drawn {
+            position: absolute; inset: 0; display: flex; overflow: hidden; pointer-events: none;
+            padding: 0 2px 1px; box-sizing: border-box; white-space: pre; overflow-wrap: break-word; line-height: 1.22;
+            font-family: var(--sheet-font, inherit); font-size: var(--sheet-size, inherit);
+        }
+        .sheet-editor__drawn-text { max-width: 100%; }
         /* The wrapped twin. No resize grip, because the row's height is the
            document's, not a drag handle's — an author sets it on the row
            header, and a corner grip here would silently disagree with the
            height the file stores. Full height so the control fills the row the
            auto-fit measured for it, rather than showing its own scrollbar
            inside a row that is already tall enough. */
-        /*  Absolutely positioned rather than height:100%, and that is a fix
-           not a flourish. A percentage height needs a definite base and a table
-           cell does not give one — measured, the control resolved to 45px
-           inside a 111px row and silently clipped two of its own wrapped lines.
-           Insetting to zero fills the cell's inner box exactly, whatever the
-           row turned out to be. */
         /* Wide enough for a short URL or a token, narrow enough to leave
            the toolbar's buttons on one line. */
         .sheet-editor__link { width: 160px; }
 
         .sheet-editor__input--wrap {
-            position: absolute; inset: 0; resize: none; overflow: hidden;
-            white-space: pre-wrap; overflow-wrap: break-word; line-height: inherit;
+            padding-top: 0; resize: none; overflow: hidden;
+            white-space: pre-wrap; overflow-wrap: break-word;
         }
         .sheet-editor__input:focus { outline: 2px solid var(--cms-primary); outline-offset: -2px; }
         /* A selected cell shows no caret: it is not being edited until something is typed, or Enter or F2. */
         .sheet-editor:not(.sheet-editor--editing) .sheet-editor__input:focus { caret-color: transparent; }
         .sheet-editor__cell--bold .sheet-editor__input { font-weight: 700; }
-        /* A formula shows what it COMPUTES; the cell being edited shows the
-           formula itself. The colour is what tells the two apart from a literal
-           that merely begins with an equals sign.
+        /* A formula shows what it COMPUTES, in the cell's own colour as in
+           Excel; its hover text says the formula. The cell being edited shows
+           the formula itself.
+           An error is not a value: it reads as a fault, not as content.
            (No backticks in here: this is inside a template literal, and one
            would end it -- the failure reads as a syntax error further down.) */
-        .sheet-editor__cell--formula .sheet-editor__input { color: var(--cms-primary); }
-        /* An error is not a value: it reads as a fault, not as content. */
         .sheet-editor__cell--error .sheet-editor__input { color: var(--cms-danger-text); }
         /* Waiting on template data. Dimmed rather than coloured, because there
            is nothing wrong with it — the answer simply is not knowable yet. */
@@ -1623,7 +1649,7 @@ export function locationOf(path: string): string | null {
         /* Centred in the cell rather than filling it: a tick box is a control,
            not text, so it does not take the input's full-bleed treatment. */
         .sheet-editor__checkbox {
-            display: block; margin: 0 auto; width: 15px; height: 15px; cursor: pointer;
+            position: absolute; inset: 0; margin: auto; width: 15px; height: 15px; cursor: pointer;
         }
         .sheet-editor__insert { width: auto; padding: 2px 6px; font-size: .8125rem; }
         /* Rendered in the overlay layer and placed by it against the cell, so
@@ -1894,6 +1920,9 @@ export class SheetEditorDialogComponent {
      */
     private static readonly DEFAULT_COL_PX = 141;
 
+    /** Excel's own, for a workbook that states none. */
+    private static readonly WORKBOOK_COL_PX = 64;
+
     /** Columns kept rendered beyond the viewport. Fewer than rows -- they are wider. */
     private static readonly COL_BUFFER = 3;
 
@@ -1941,18 +1970,38 @@ export class SheetEditorDialogComponent {
      * (an author sets a handful of heights, not a thousand), so every offset
      * question is answered by walking a few entries instead of a thousand.
      */
-    private readonly heightOverrides = computed(() => {
-        const d = SheetEditorDialogComponent.DEFAULT_ROW_PX;
+    private readonly heightOverrides = computed<readonly OddTrack[]>(() => {
+        const d = this.usualRowPx();
 
         return [...this.effectiveRowPx()]
             .filter(([, px]) => px !== d)
-            .map(([row, px]) => ({ row, px }))
-            .sort((a, b) => a.row - b.row);
+            .map(([index, px]) => ({ index, px }))
+            .sort((a, b) => a.index - b.index);
+    });
+
+    /** The height of a row nothing is said about: the file's own, or the grid's. */
+    private readonly usualRowPx = computed(() => {
+        const points = this.doc()?.sheets[this.activeSheet()]?.defaultRowHeight;
+
+        return undefined === points ? SheetEditorDialogComponent.DEFAULT_ROW_PX : rowHeightToPx(points);
     });
 
     /**
-     * Every row whose height is not the default: auto-fitted wrapped rows and
-     * rows an author sized by hand, in ONE map.
+     * The width of a column nothing is said about: the file's own, Excel's 64 pixels in a sheet that came from a file
+     * and states none, or the grid's.
+     */
+    private readonly usualColumnPx = computed(() => {
+        const sheet = this.doc()?.sheets[this.activeSheet()];
+        if (undefined !== sheet?.defaultColumnWidth) return columnWidthToPx(sheet.defaultColumnWidth);
+
+        return undefined === sheet?.defaultRowHeight
+            ? SheetEditorDialogComponent.DEFAULT_COL_PX
+            : SheetEditorDialogComponent.WORKBOOK_COL_PX;
+    });
+
+    /**
+     * Every row whose height is not the default: rows fitted to their text,
+     * here or by Excel, and rows an author sized by hand, in ONE map.
      *
      * ## Why they merge here rather than at each use
      *
@@ -1964,17 +2013,21 @@ export class SheetEditorDialogComponent {
      *
      * **A hand-set height WINS over the measurement**, which is Excel's rule,
      * not a preference: a row carrying `customHeight` keeps it and clips its
-     * content, and only a row that never stated one auto-fits. Written in that
-     * order -- measured first, explicit second -- so the last writer wins.
+     * content, and only a row that never stated one auto-fits. The height
+     * Excel fitted a row to stands between the two: it was measured with the
+     * workbook's own fonts, and holds until a cell of the row changes. Written
+     * in that order, so the last writer wins.
      */
     private readonly effectiveRowPx = computed<ReadonlyMap<number, number>>(() => {
         const sheet = this.doc()?.sheets[this.activeSheet()];
-        const out = new Map<number, number>(this.wrappedRowPx());
+        const out = new Map<number, number>(this.neededRowPx());
 
-        for (const [key, points] of Object.entries(sheet?.rowHeights ?? {})) {
-            const row = Number(key);
-            if (Number.isFinite(row) && row > 0) {
-                out.set(row, rowHeightToPx(points));
+        for (const heights of [sheet?.fittedRowHeights, sheet?.rowHeights]) {
+            for (const [key, points] of Object.entries(heights ?? {})) {
+                const row = Number(key);
+                if (Number.isFinite(row) && row > 0) {
+                    out.set(row, rowHeightToPx(points));
+                }
             }
         }
 
@@ -1993,7 +2046,47 @@ export class SheetEditorDialogComponent {
     });
 
     /**
-     * How tall each row with WRAPPED content needs to be, measured.
+     * How tall each row has to be for what is in it, where that is more than the usual row: broken lines, text larger
+     * than the workbook's own, text that is turned or stacked.
+     *
+     * A merged cell never makes its row taller, as in Excel. A sheet with none of these pays nothing.
+     */
+    private readonly neededRowPx = computed<ReadonlyMap<number, number>>(() => {
+        const sheet = this.doc()?.sheets[this.activeSheet()];
+        const out = new Map<number, number>();
+        if (undefined === sheet) return out;
+        const usual = this.doc()?.defaultFont?.size ?? SheetEditorDialogComponent.GRID_POINTS;
+        const need = (row: number, px: number): void => {
+            if (px > (out.get(row) ?? this.usualRowPx())) out.set(row, Math.min(px, SheetEditorDialogComponent.MAX_ROW_PX));
+        };
+
+        for (const [key, style] of Object.entries(sheet.rowStyles ?? {})) {
+            if ((style.fontSize ?? 0) > usual) need(Number(key), linePx(style.fontSize ?? 0));
+        }
+        for (const [ref, cell] of Object.entries(sheet.cells)) {
+            const stands = (undefined !== cell.rotation && 0 !== cell.rotation) || true === cell.verticalText;
+            const large = (cell.fontSize ?? 0) > usual;
+            if (!stands && !large && !breaksLines(cell)) continue;
+            const row = parseRef(ref)?.row;
+            if (undefined === row || null !== this.lookup().mergeCovering(ref)) continue;
+
+            const text = stands ? this.shownAt(ref) : '';
+            if (stands) need(row, standingPx(cell, text, this.textWidth(text, cell)));
+            else need(row, this.wrappedPx().get(ref) ?? 0);
+            if (large) need(row, linePx(cell.fontSize ?? 0));
+        }
+
+        return out;
+    });
+
+    /** What the grid is written in when the workbook names no font: 13 pixels. */
+    private static readonly GRID_POINTS = 9.75;
+
+    /** The tallest row Excel has: 409 points. */
+    private static readonly MAX_ROW_PX = 545;
+
+    /**
+     * The height each cell with broken lines needs, its lines inside the ruled edges.
      *
      * ## Why the browser is asked instead of the text being modelled
      *
@@ -2002,29 +2095,20 @@ export class SheetEditorDialogComponent {
      * proportional glyph widths, the author's own font on the cell. A probe
      * given the column's width and the cell's font wraps exactly as the cell
      * will, because it IS the same engine doing it.
-     *
-     * Only cells that state `wrap` are measured, and a row takes its tallest --
-     * so a sheet with no wrapping pays nothing, which is nearly every sheet.
      */
-    private readonly wrappedRowPx = computed<ReadonlyMap<number, number>>(() => {
+    private readonly wrappedPx = computed<ReadonlyMap<string, number>>(() => {
         const sheet = this.doc()?.sheets[this.activeSheet()];
-        const out = new Map<number, number>();
-        if (!sheet) {
-            return out;
-        }
-
-        for (const [ref, cell] of Object.entries(sheet.cells)) {
-            if (true !== cell.wrap) {
-                continue;
-            }
+        const out = new Map<string, number>();
+        for (const [ref, cell] of Object.entries(sheet?.cells ?? {})) {
             const text = cell.value ?? cell.formula ?? '';
             const at = parseRef(ref);
-            if ('' === text || !at) {
-                continue;
-            }
+            if (!breaksLines(cell) || '' === text || !at) continue;
 
-            const px = this.measureWrapped(text, this.columnPx(at.column), cell);
-            out.set(at.row, Math.max(out.get(at.row) ?? 0, px));
+            const { colspan } = this.spanAt(ref);
+            const left = columnToIndex(at.column);
+            let width = 0;
+            for (let i = 0; i < colspan; i++) width += this.columnPx(indexToColumn(left + i));
+            out.set(ref, this.measureWrapped(text, width, cell));
         }
 
         return out;
@@ -2048,8 +2132,8 @@ export class SheetEditorDialogComponent {
             //  `box-sizing: border-box` matches .sheet-editor__input, and it
             // is load-bearing: content-box would wrap the probe at the full
             // column width while the real control wraps at the width MINUS its
-            // 12px of padding, so the two would break at different words and
-            // the measured height would be a different number of lines.
+            // padding, so the two would break at different words and the
+            // measured height would be a different number of lines.
             probe.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;'
                 + 'box-sizing:border-box;white-space:pre-wrap;overflow-wrap:break-word;';
             host.appendChild(probe);
@@ -2058,45 +2142,34 @@ export class SheetEditorDialogComponent {
 
         // Every property re-set on every call: the probe is REUSED, so a value
         // left over from the last cell would be measured into this one.
-        probe.style.width = columnPx + 'px';
+        probe.style.width = columnPx - SheetEditorDialogComponent.CELL_BORDER_PX + 'px';
         // Mirrors .sheet-editor__input, whose padding is part of the height a
         // row must find room for.
-        probe.style.padding = '3px 6px';
+        probe.style.padding = '0 2px 1px';
+        probe.style.lineHeight = String(LINE);
         probe.style.font = '';
-        probe.style.fontFamily = cell.fontFamily ?? '';
-        probe.style.fontSize = undefined === cell.fontSize ? '' : cell.fontSize + 'pt';
+        probe.style.fontFamily = undefined === cell.fontFamily ? this.usualFamily() ?? '' : fontStack(cell.fontFamily);
+        probe.style.fontSize = undefined === cell.fontSize ? this.usualSize() ?? '' : cell.fontSize + 'pt';
         probe.style.fontWeight = true === cell.bold ? '700' : '';
         probe.style.fontStyle = true === cell.italic ? 'italic' : '';
         probe.textContent = text;
 
-        // Plus the cell's own two 1px borders, which the probe does not carry
-        // and the ROW still has to find room for. Without it the arithmetic is
-        // two pixels short of the paint on every wrapped row, which is exactly
-        // the drift that walks a scrollbar out of step with its rows.
-        return Math.max(
-            SheetEditorDialogComponent.DEFAULT_ROW_PX,
-            probe.offsetHeight + SheetEditorDialogComponent.CELL_BORDER_PX,
-        );
+        // Plus the cell's own line, which the probe does not carry and the ROW
+        // still has to find room for.
+        return probe.offsetHeight + SheetEditorDialogComponent.CELL_BORDER_PX;
     }
 
-    /** The `td`'s top plus bottom border -- see {@link measureWrapped}. */
-    private static readonly CELL_BORDER_PX = 2;
+    /** The line between two cells, which each has half of on either side. */
+    private static readonly CELL_BORDER_PX = 1;
 
     /** Pixels from the top of the grid to the top of `row` (1-based). */
     private offsetOf(row: number): number {
-        const d = SheetEditorDialogComponent.DEFAULT_ROW_PX;
-        let extra = 0;
-        for (const o of this.heightOverrides()) {
-            if (o.row >= row) break;
-            extra += o.px - d;
-        }
-
-        return (row - 1) * d + extra;
+        return pxBefore(row, this.usualRowPx(), this.heightOverrides());
     }
 
     /** Total scrollable height of every row, rendered or not. */
     private readonly totalHeight = computed(() => {
-        const d = SheetEditorDialogComponent.DEFAULT_ROW_PX;
+        const d = this.usualRowPx();
         const extra = this.heightOverrides().reduce((sum, o) => sum + (o.px - d), 0);
 
         return this.extent().rows * d + extra;
@@ -2144,13 +2217,14 @@ export class SheetEditorDialogComponent {
     protected readonly visibleRows = computed(() => {
         const { rows } = this.extent();
         const buffer = SheetEditorDialogComponent.ROW_BUFFER;
-        const d = SheetEditorDialogComponent.DEFAULT_ROW_PX;
 
-        // Approximate the window from the uniform stride, then widen generously
-        // -- exactness here would need a search per scroll event, and the buffer
-        // already absorbs the drift a handful of custom heights can introduce.
-        let first = Math.max(1, Math.floor(this.scrollTop() / d) - buffer);
-        let last = Math.min(rows, Math.ceil((this.scrollTop() + this.viewportHeight()) / d) + buffer);
+        // The rows really at the edges of the view, whatever each one's height:
+        // a guess from the usual height is off by the sum of every taller row
+        // above, and a screenful of those is a blank grid.
+        const at = (px: number): number => trackAt(px, this.usualRowPx(), this.heightOverrides());
+        const [top, bottom] = [at(this.scrollTop()), at(this.scrollTop() + this.viewportHeight())];
+        let first = Math.max(1, top - buffer);
+        let last = Math.min(rows, bottom + buffer);
 
         const sheet = this.doc()?.sheets[this.activeSheet()];
         for (const range of sheet?.merges ?? []) {
@@ -2171,21 +2245,21 @@ export class SheetEditorDialogComponent {
         const hidden = this.hiddenRows();
         if (0 === hidden.size) return window;
 
-        // With rows collapsed to nothing, the uniform-stride approximation above
-        // is measuring the wrong axis: it answers "which row NUMBER is at this
-        // scroll position" when the layout now runs over the rows that are still
-        // THERE. Filter first, then take the same window by INDEX -- the shown
-        // rows are laid out contiguously, so the stride is honest again over
-        // them. Only pays the full walk while a filter is actually hiding
-        // something.
-        const { rows: total } = this.extent();
+        // With rows collapsed to nothing the buffer has to be counted over the
+        // rows that are still THERE, or a run of hidden ones uses it up. Only
+        // pays the full walk while a filter is actually hiding something.
         const shown: number[] = [];
-        for (let row = 1; row <= total; row++) {
+        for (let row = this.frozen().rows + 1; row <= rows; row++) {
             if (!hidden.has(row)) shown.push(row);
         }
 
-        const firstIndex = Math.max(0, Math.floor(this.scrollTop() / d) - buffer);
-        const lastIndex = Math.min(shown.length - 1, Math.ceil((this.scrollTop() + this.viewportHeight()) / d) + buffer);
+        const from = (row: number): number => {
+            const index = shown.findIndex(one => one >= row);
+
+            return -1 === index ? shown.length - 1 : index;
+        };
+        const firstIndex = Math.max(0, from(top) - buffer);
+        const lastIndex = Math.min(shown.length - 1, from(bottom) + buffer);
 
         return shown.slice(firstIndex, lastIndex + 1);
     });
@@ -2209,18 +2283,11 @@ export class SheetEditorDialogComponent {
 
     /** Pixels from the left of the grid to the left edge of column `index` (1-based). */
     private colOffsetOf(index: number): number {
-        const d = SheetEditorDialogComponent.DEFAULT_COL_PX;
-        let extra = 0;
-        for (const o of this.widthOverrides()) {
-            if (o.index >= index) break;
-            extra += o.px - d;
-        }
-
-        return (index - 1) * d + extra;
+        return pxBefore(index, this.usualColumnPx(), this.widthOverrides());
     }
 
     private readonly totalWidth = computed(() => {
-        const d = SheetEditorDialogComponent.DEFAULT_COL_PX;
+        const d = this.usualColumnPx();
         const extra = this.widthOverrides().reduce((sum, o) => sum + (o.px - d), 0);
 
         return this.extent().cols * d + extra;
@@ -2235,10 +2302,10 @@ export class SheetEditorDialogComponent {
     protected readonly visibleColumns = computed(() => {
         const { cols } = this.extent();
         const buffer = SheetEditorDialogComponent.COL_BUFFER;
-        const d = SheetEditorDialogComponent.DEFAULT_COL_PX;
+        const at = (px: number): number => trackAt(px, this.usualColumnPx(), this.widthOverrides());
 
-        let first = Math.max(1, Math.floor(this.scrollLeft() / d) - buffer);
-        let last = Math.min(cols, Math.ceil((this.scrollLeft() + this.viewportWidth()) / d) + buffer);
+        let first = Math.max(1, at(this.scrollLeft()) - buffer);
+        let last = Math.min(cols, at(this.scrollLeft() + this.viewportWidth()) + buffer);
 
         const sheet = this.doc()?.sheets[this.activeSheet()];
         for (const range of sheet?.merges ?? []) {
@@ -2674,28 +2741,51 @@ export class SheetEditorDialogComponent {
      * an empty cell would read as broken rather than as pending.
      */
     protected valueAt(ref: string): string {
+        return this.activeRef() === ref ? this.editTextFor(ref) : this.shownAt(ref);
+    }
+
+    /** What a cell shows when it is not the one being edited. */
+    private shownAt(ref: string): string {
         const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
-        if (cell?.formula === undefined || this.activeRef() === ref) {
-            return this.literalAt(ref, cell);
-        }
-        const value = this.evaluated().get(ref);
-        if (value === undefined || value.kind === 'unresolved') {
-            return this.literalAt(ref, cell);
-        }
+        if (undefined === cell) return '';
+
+        const value = cell.formula === undefined ? undefined : this.evaluated().get(ref);
+        if (cell.formula !== undefined && (value === undefined || value.kind === 'unresolved')) return cellToInput(cell);
+        // Digits kept as text stay as they were typed, whatever the number format.
+        if (cell.formula === undefined && 'text' === this.kindAt(ref)) return cellToInput(cell);
 
         // A computed value wears the cell's format too: a SUM under
         // `#,##0.00` shows as money, exactly as it will in the document.
-        return formatCellValue(displayValue(value), cell.numberFormat, this.widthCharsOf(ref));
+        return formatCellValue(
+            value === undefined ? cellToInput(cell) : displayValue(value),
+            cell.numberFormat,
+            this.widthCharsOf(ref),
+        );
+    }
+
+    /** What a cell shows, for the side it sits on: a number to the right, TRUE and an error in the middle. */
+    private kindAt(ref: string): ShownKind {
+        const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
+        const value = cell?.formula === undefined ? undefined : this.evaluated().get(ref);
+        if (value !== undefined && value.kind !== 'unresolved') return 'blank' === value.kind ? 'number' : value.kind;
+        if (cell?.valueType !== undefined) return cell.valueType;
+
+        // As the save writes it: whatever reads as a number is one, 007 too, unless the cell is formatted as text.
+        return '@' !== cell?.numberFormat && null !== asNumber(cell?.value ?? '') ? 'number' : 'text';
     }
 
     /** The width of a cell's column in Excel's characters (its default, 8.43, when the sheet states none). */
     private widthCharsOf(ref: string): number {
+        const sheet = this.doc()?.sheets[this.activeSheet()];
         const letters = /^[A-Z]+/.exec(ref)?.[0] ?? '';
-        return this.doc()?.sheets[this.activeSheet()]?.columnWidths?.[letters] ?? 8.43;
+        // A sheet written here is drawn wider than the workbook made of it, and the workbook is what counts.
+        const usual = undefined === sheet?.columnWidths?.[letters] && undefined === sheet?.defaultRowHeight;
+
+        return usual ? 8.43 : charactersIn(this.columnPx(letters));
     }
 
     /**
-     * A cell that is not showing a computed value: what it holds, as it looks.
+     * What a cell shows while it is being edited.
      *
      *  The cell being EDITED shows what it stores; every other cell shows
      * what the document will show. The two differ for a date, and only for a
@@ -2708,13 +2798,11 @@ export class SheetEditorDialogComponent {
      * under `#,##0.00` edits as `1234.5` and displays as `1,234.50`, which is
      * also what Excel does.
      */
-    private literalAt(ref: string, cell: SheetCellDto | undefined): string {
+    private editTextFor(ref: string): string {
+        const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
         const raw = cellToInput(cell);
-        if (cell?.formula !== undefined) return raw;
 
-        return this.activeRef() === ref
-            ? editForm(raw, cell?.numberFormat)
-            : formatCellValue(raw, cell?.numberFormat, this.widthCharsOf(ref));
+        return cell?.formula !== undefined ? raw : editForm(raw, cell?.numberFormat);
     }
 
     /**
@@ -2742,17 +2830,15 @@ export class SheetEditorDialogComponent {
         return this.evaluated().get(ref)?.kind === 'unresolved';
     }
 
-    protected isBold(ref: string): boolean {
-        return this.doc()?.sheets[this.activeSheet()]?.cells[ref]?.bold === true;
-    }
-
     protected readonly formats = NUMBER_FORMATS;
 
     /** The cell the toolbar acts on -- focus IS selection in a grid of inputs. */
     protected readonly activeRef = signal('');
 
     private activeCell(): SheetCellDto | undefined {
-        return this.doc()?.sheets[this.activeSheet()]?.cells[this.activeRef()];
+        const sheet = this.doc()?.sheets[this.activeSheet()];
+
+        return undefined === sheet ? undefined : cellIn(sheet, this.activeRef());
     }
 
     protected activeFormat(): string | undefined {
@@ -2880,9 +2966,9 @@ export class SheetEditorDialogComponent {
     protected rowPx(row: number): number {
         // The SAME map the offsets and the total height are built from -- see
         // effectiveRowPx. Reading `rowHeights` directly here (as this did until
- // Doing so would paint an auto-fitted row at its wrapped height while the
-        // arithmetic still believed it was 26px.
-        return this.effectiveRowPx().get(row) ?? SheetEditorDialogComponent.DEFAULT_ROW_PX;
+        // it was fixed) would paint a fitted row at one height while the
+        // arithmetic still believed another.
+        return this.effectiveRowPx().get(row) ?? this.usualRowPx();
     }
 
     /** The row-header twin of {@link startResize}; see it for why the listeners go on the document. */
@@ -2928,74 +3014,14 @@ export class SheetEditorDialogComponent {
         this.commit({ ...doc });
     }
 
-    /**
-     * The input's own styling, as ONE object for a single `[style]` binding.
-     *
-     * Returns null when the cell states nothing, which is the overwhelmingly
-     * common case -- an unstyled grid then binds null everywhere instead of a
-     * fresh object per cell per change detection.
-     */
-    protected styleAt(ref: string): Record<string, string> | null {
-        const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
-        if (!cell) return null;
-
-        const style: Record<string, string> = {};
-        if (cell.fontFamily !== undefined) style['font-family'] = cell.fontFamily;
-        if (cell.fontSize !== undefined) style['font-size'] = cell.fontSize + 'pt';
-        if (cell.color !== undefined) style['color'] = cell.color;
-        if (cell.align !== undefined) style['text-align'] = cell.align;
-        if (cell.italic === true) style['font-style'] = 'italic';
-
-        return Object.keys(style).length > 0 ? style : null;
-    }
-
-    /**
-     * The cell's vertical alignment, which belongs on the TD rather than the
-     * input.
-     *
-     * `vertical-align` on a table cell distributes whatever height the row has
-     * spare -- so it does nothing until a row is taller than its content, which
-     * is precisely when an author asks for it: a hand-set row height, or a
-     * merged cell spanning rows. The three values map to CSS one-for-one, so
-     * there is no translation table to keep in step.
-     */
-    protected valignAt(ref: string): string | null {
-        return this.doc()?.sheets[this.activeSheet()]?.cells[ref]?.valign ?? null;
-    }
-
-    /** Whether this cell wraps, and so is drawn as a multi-line control. */
-    protected wrapAt(ref: string): boolean {
-        return true === this.doc()?.sheets[this.activeSheet()]?.cells[ref]?.wrap;
-    }
-
-    /** The cell's fill, which sits on the td rather than the input. */
-    /**
-     * A cell's background: its rule's, if one claims it, else its own.
-     *
-     *  The RULE WINS, which is what Excel does and what makes the feature
-     * mean anything: a conditional fill that lost to the cell's own would show
-     * only on cells the author had left plain, so a shaded table -- the kind
-     * anybody would want an overdue line highlighted in -- would show nothing
-     * at all.
-     */
-    protected fillAt(ref: string): string | null {
-        return this.lookAt(ref)?.background
-            ?? this.doc()?.sheets[this.activeSheet()]?.cells[ref]?.background
-            ?? null;
-    }
-
     private replaceActive(change: (cell: SheetCellDto | undefined) => SheetCellDto | null): void {
         const ref = this.activeRef();
         const doc = this.doc();
         const sheet = doc?.sheets[this.activeSheet()];
         if ('' === ref || !doc || !sheet) return;
 
-        const next = change(sheet.cells[ref]);
-        if (next === null) {
-            delete sheet.cells[ref];
-        } else {
-            sheet.cells[ref] = next;
-        }
+        putCell(sheet.cells, sheet, ref, change(cellIn(sheet, ref)));
+        unfitRows(sheet, [parseRef(ref)?.row ?? 0]);
 
         this.commit({ ...doc });
     }
@@ -3026,25 +3052,13 @@ export class SheetEditorDialogComponent {
         this.dismissHelper();
     }
 
-    /** What a cell shows while it is being edited -- see {@link literalAt}. */
-    private editTextFor(ref: string): string {
-        const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
-        const raw = cellToInput(cell);
-
-        return cell?.formula !== undefined ? raw : editForm(raw, cell?.numberFormat);
-    }
-
     protected edit(ref: string, raw: string): void {
         const doc = this.doc();
         const sheet = doc?.sheets[this.activeSheet()];
         if (!doc || !sheet) return;
 
-        const next = inputToCell(raw, sheet.cells[ref]);
-        if (next === null) {
-            delete sheet.cells[ref];
-        } else {
-            sheet.cells[ref] = next;
-        }
+        putCell(sheet.cells, sheet, ref, inputToCell(raw, cellIn(sheet, ref)));
+        unfitRows(sheet, [parseRef(ref)?.row ?? 0]);
 
         // Replace the reference so the computed extent re-runs: a cell typed
         // below the current last row must grow the grid, not vanish.
@@ -3408,7 +3422,7 @@ export class SheetEditorDialogComponent {
         if ('Delete' === event.key || 'Backspace' === event.key) {
             event.preventDefault();
             const range = this.selectionRange() ?? ref;
-            this.mutateSheet(sheet => withClearedRange(sheet, range));
+            this.mutateCells(sheet => withClearedRange(sheet, range));
             // The DOM still holds what was cleared: the input is not re-bound
             // while it has the focus, so without this the cell reads as full
             // until the author clicks away and back.
@@ -3478,7 +3492,7 @@ export class SheetEditorDialogComponent {
         event.preventDefault();
         this.copied = { range, text };
 
-        if (cut) this.mutateSheet(next => withClearedRange(next, range));
+        if (cut) this.mutateCells(next => withClearedRange(next, range));
     }
 
     /**
@@ -3509,7 +3523,7 @@ export class SheetEditorDialogComponent {
             ? pasteOffset(rangeCorner(this.copied.range), at)
             : null;
 
-        this.mutateSheet(sheet => withPastedBlock(sheet, at, block, offset));
+        this.mutateCells(sheet => withPastedBlock(sheet, at, block, offset));
 
         // Select what arrived, which is both a confirmation and what an author
         // reaches for next -- to format it, or to move it again.
@@ -4047,52 +4061,99 @@ export class SheetEditorDialogComponent {
     }
 
     /**
-     * One cell's CSS border shorthands, as ONE object for a single binding.
+     * EVERYTHING one cell wears, as one object read once per cell.
      *
-     * The same reason `styleAt` is one call and not six: this runs for every
-     * rendered cell on every change detection, and a binding per edge would
-     * re-read the cell four times and build four objects. Which edges those are
-     * is `borderCssAt`'s problem -- and a shared one, since a line between two
-     * cells belongs to neither.
+     * One call and not one per property, which is measured: four bindings that
+     * each asked for the rule's look walked every conditional range and worked
+     * out the shown value four times per cell on every change detection, 7ms
+     * of a 49ms pass over 588 cells for a question with one answer.
      */
-    protected borderAt(ref: string): Record<string, string> {
+    protected paintAt(ref: string): CellPaint {
         const sheet = this.doc()?.sheets[this.activeSheet()];
+        if (undefined === sheet) return UNPAINTED;
 
-        return sheet ? borderCssAt(sheet, ref) : {};
-    }
-
-    /**
-     * EVERYTHING the cell's own `<td>` wears, as one object.
-     *
-     *  One call and not seven, and this is the same lesson `styleAt` records
-     * one screen up -- broken and re-learnt by measurement. The conditional
-     * colour, weight, style and fill were four separate bindings, and each of
-     * them called `lookAt`, which walks every conditional range on the sheet
-     * AND re-derives the cell's displayed value. Four times, per cell, per
-     * change-detection pass: measured at ~7ms of a 49ms pass over 588 cells,
-     * for a question with one answer.
-     *
-     * A binding per property reads better in the template and costs a multiple
-     * of the work in the only place this component cannot afford it.
-     */
-    protected cellStyleAt(ref: string): Record<string, string> {
-        const sheet = this.doc()?.sheets[this.activeSheet()];
-        const style: Record<string, string> = sheet ? { ...borderCssAt(sheet, ref) } : {};
-
-        const look = this.lookAt(ref);
-        const background = look?.background ?? sheet?.cells[ref]?.background;
-        if (undefined !== background) style['background'] = background;
-        if (undefined !== look?.color) style['color'] = look.color;
-        if (true === look?.bold) style['font-weight'] = '700';
-        if (true === look?.italic) style['font-style'] = 'italic';
-
-        const valign = sheet?.cells[ref]?.valign;
-        if (undefined !== valign) style['vertical-align'] = valign;
+        const paint = paintCell(sheet, ref, {
+            look: undefined === sheet.conditionals ? null : lookFor(sheet, ref, this.shownAt(ref)),
+            editing: this.editing && this.activeRef() === ref,
+            text: () => this.shownAt(ref),
+            kind: () => this.kindAt(ref),
+            box: () => this.boxOf(ref),
+            textHeight: () => this.wrappedPx().get(ref) ?? 0,
+            across: () => this.acrossPx(sheet, ref),
+            measure: (text, cell) => this.textWidth(text, cell),
+        });
 
         const pointed = this.pointedAt(ref);
-        if (null !== pointed) style['outline'] = `2px solid ${pointed}`;
 
-        return style;
+        return null === pointed ? paint : { ...paint, box: { ...paint.box, outline: `2px solid ${pointed}` } };
+    }
+
+    /** A cell's box on screen, a merged one counted whole. */
+    protected boxOf(ref: string): { width: number; height: number } {
+        const at = parseRef(ref);
+        if (null === at) return { width: 0, height: 0 };
+        const { colspan, rowspan } = this.spanAt(ref);
+        const left = columnToIndex(at.column);
+        let [width, height] = [0, 0];
+        for (let i = 0; i < colspan; i++) width += this.columnPx(indexToColumn(left + i));
+        for (let i = 0; i < rowspan; i++) height += this.rowPx(at.row + i);
+
+        return { width, height };
+    }
+
+    /** The width text centred across a selection has: its cell and the empty ones after it that say the same. */
+    private acrossPx(sheet: SheetDto, ref: string): number {
+        const at = parseRef(ref);
+        if (null === at) return 0;
+        let width = this.columnPx(at.column);
+        for (let index = columnToIndex(at.column) + 1; index <= this.extent().cols; index++) {
+            const column = indexToColumn(index);
+            const next = cellIn(sheet, column + at.row);
+            if ('centerContinuous' !== next?.align || undefined !== next.value || undefined !== next.formula) break;
+            width += this.columnPx(column);
+        }
+
+        return width;
+    }
+
+    /** The font a cell has when it names none, for the grid: the workbook's, or null for the page's own. */
+    protected usualFamily(): string | null {
+        const family = this.doc()?.defaultFont?.family;
+
+        return undefined === family ? null : fontStack(family);
+    }
+
+    protected usualSize(): string | null {
+        const size = this.doc()?.defaultFont?.size;
+
+        return undefined === size ? null : `${size}pt`;
+    }
+
+    private pen?: CanvasRenderingContext2D | null;
+    /** The page's own font, which a grid in no named font is drawn in. */
+    private pageFamily?: string;
+    /** What has been measured, by font and text: one pass over the grid asks for the same few again and again. */
+    private readonly widths = new Map<string, number>();
+
+    /** The width of a text in a cell's font, in grid pixels. */
+    private textWidth(text: string, cell: SheetCellDto): number {
+        this.pen ??= document.createElement('canvas').getContext('2d');
+        if (null === this.pen) return 0;
+        const family = undefined === cell.fontFamily
+            ? this.usualFamily() ?? (this.pageFamily ??= getComputedStyle(this.host.nativeElement).fontFamily)
+            : fontStack(cell.fontFamily);
+        const points = cell.fontSize ?? this.doc()?.defaultFont?.size ?? SheetEditorDialogComponent.GRID_POINTS;
+        const font = `${true === cell.italic ? 'italic ' : ''}${true === cell.bold ? '700 ' : ''}${(points * 96) / 72}px ${family}`;
+
+        const key = `${font}\n${text}`;
+        const known = this.widths.get(key);
+        if (undefined !== known) return known;
+        this.pen.font = font;
+        const width = this.pen.measureText(text).width;
+        if (this.widths.size > 5000) this.widths.clear();
+        this.widths.set(key, width);
+
+        return width;
     }
 
     // ---- Function catalogue ----------------------------------------------
@@ -4336,7 +4397,7 @@ export class SheetEditorDialogComponent {
     protected clearContents(): void {
         const range = this.selectionRange() ?? this.contextRef();
         if (null === range) return;
-        this.mutateSheet(sheet => withClearedRange(sheet, range));
+        this.mutateCells(sheet => withClearedRange(sheet, range));
     }
 
     /**
@@ -4429,33 +4490,6 @@ export class SheetEditorDialogComponent {
 
     protected removeRule(range: string, index: number): void {
         this.mutateSheet(sheet => withoutConditional(sheet, range, index));
-    }
-
-    /**
-     * The look a rule gives one cell, against what that cell SHOWS.
-     *
-     * Its displayed value, so a formula is judged by its result -- "over 90"
-     * means the computed 95, and reading `=B2*C2` as text would never match a
-     * number at all. The opposite of what find-and-replace searches, and both
-     * are right: that one is about content, this is about appearance once the
-     * content has been worked out.
-     */
-    private lookAt(ref: string): { background?: string; color?: string; bold?: boolean; italic?: boolean } | null {
-        const sheet = this.doc()?.sheets[this.activeSheet()];
-
-        return undefined === sheet?.conditionals ? null : lookFor(sheet, ref, this.valueAt(ref));
-    }
-
-    protected conditionalColour(ref: string): string | null {
-        return this.lookAt(ref)?.color ?? null;
-    }
-
-    protected conditionalBold(ref: string): boolean {
-        return true === this.lookAt(ref)?.bold;
-    }
-
-    protected conditionalItalic(ref: string): boolean {
-        return true === this.lookAt(ref)?.italic;
     }
 
     // ---- Find and replace --------------------------------------------------
@@ -4589,7 +4623,7 @@ export class SheetEditorDialogComponent {
         const query = this.findQuery();
         const replacement = this.replaceWith();
         const options = this.findOptions();
-        this.mutateSheet(sheet => withReplacedIn(sheet, at, query, replacement, options));
+        this.mutateCells(sheet => withReplacedIn(sheet, at, query, replacement, options));
 
         this.findNext();
     }
@@ -4599,7 +4633,7 @@ export class SheetEditorDialogComponent {
         const replacement = this.replaceWith();
         const options = this.findOptions();
 
-        this.mutateSheet(sheet => withReplacedAll(sheet, query, replacement, options).sheet);
+        this.mutateCells(sheet => withReplacedAll(sheet, query, replacement, options).sheet);
     }
 
     // ---- Undo and redo -----------------------------------------------------
@@ -4785,6 +4819,16 @@ export class SheetEditorDialogComponent {
         this.commit({ ...doc });
     }
 
+    /** {@link mutateSheet} for a change of cells: their rows are fitted to what they now hold. */
+    private mutateCells(transform: (sheet: SheetDto) => SheetDto): void {
+        this.mutateSheet(sheet => {
+            const next = transform(sheet);
+            if (next !== sheet) unfitRows(next, rowsChanged(sheet, next));
+
+            return next;
+        });
+    }
+
     // ---- Form elements ---------------------------------------------------
     //
     // A generated workbook is often not the end of the journey: it goes to
@@ -4886,7 +4930,7 @@ export class SheetEditorDialogComponent {
             // is what the generated workbook will carry.
             for (const ref of refsInRange(range.includes(':') ? range : `${range}:${range}`)) {
                 if (undefined === next.cells[ref]?.value) {
-                    next = { ...next, cells: { ...next.cells, [ref]: { ...next.cells[ref], value: 'FALSE' } } };
+                    next = { ...next, cells: { ...next.cells, [ref]: { ...cellIn(next, ref), value: 'FALSE' } } };
                 }
             }
         } else if ('list' === choice) {
@@ -5360,7 +5404,9 @@ export class SheetEditorDialogComponent {
         const column = this.activeColumn();
         if (!sheet || '' === column) return '';
 
-        return String(columnWidthOf(sheet, column) ?? '');
+        const width = columnWidthOf(sheet, column);
+
+        return undefined === width ? '' : String(Math.round(width * 100) / 100);
     }
 
     /**
@@ -5376,9 +5422,7 @@ export class SheetEditorDialogComponent {
         // Never null now: the window is computed from these widths, so
         // an implicit CSS default would make the arithmetic and the paint two
         // different numbers.
-        return width === undefined
-            ? SheetEditorDialogComponent.DEFAULT_COL_PX
-            : columnWidthToPx(width);
+        return width === undefined ? this.usualColumnPx() : columnWidthToPx(width);
     }
 
     /**

@@ -1,3 +1,5 @@
+import { type CellPaint, fontStack, linePx, paintCell, type ShownCell, standingPx, UNPAINTED } from './cell-look';
+import { type OddTrack, pxBefore, trackAt } from './grid-tracks';
 import { dateToSerial } from './number-format';
 import {
     autoFilterOf,
@@ -6,7 +8,10 @@ import {
     withFreeze,
     borderCssAt,
     borderStateIn,
+    cellIn,
     cellToInput,
+    putCell,
+    type SheetCellDto,
     withBorderPreset,
     columnToIndex,
     sheetLookup,
@@ -24,6 +29,7 @@ import {
     withInsertedRow,
     withLineDeleted,
     withLineInserted,
+    withPastedBlock,
     canDeleteSheet,
     offsetFormula,
     sheetLabel,
@@ -32,6 +38,7 @@ import {
     withoutAutoFilter,
     withValidation,
     withoutValidation,
+    charactersIn,
     columnWidthFromPx,
     columnWidthOf,
     columnWidthToPx,
@@ -64,6 +71,8 @@ import {
     withItalic,
     withColumnWidth,
     withNumberFormat,
+    rowsChanged,
+    unfitRows,
 } from './sheet-document.model';
 
 /**
@@ -740,13 +749,14 @@ describe('sheet document model', () => {
         });
 
         /**
-         * Display only, and approximate on purpose -- the editor renders in the
-         * browser's font, not the workbook's. What must be exact is the STORED
-         * number, which is why nothing converts on save.
+         * A file's width counts the room beside the text already: Excel's own
+         * column of 64 pixels is stored as 9.140625, and Excel calls it 8.43.
          */
-        it('converts a character width to approximate pixels', () => {
-            expect(columnWidthToPx(10)).toBe(75);
-            expect(columnWidthToPx(8.43)).toBe(64);
+        it('converts a stored width to the pixels Excel draws it with', () => {
+            expect(columnWidthToPx(9.140625)).toBe(64);
+            expect(columnWidthToPx(10)).toBe(70);
+            expect(charactersIn(64)).toBeCloseTo(8.43, 2);
+            expect(charactersIn(2)).toBe(0);
         });
 
         /**
@@ -756,7 +766,7 @@ describe('sheet document model', () => {
          */
         it('converts pixels back to a character width', () => {
             expect(columnWidthFromPx(columnWidthToPx(10))).toBe(10);
-            expect(columnWidthFromPx(75)).toBe(10);
+            expect(columnWidthFromPx(70)).toBe(10);
         });
 
         /**
@@ -766,7 +776,7 @@ describe('sheet document model', () => {
          * up with a number they could have typed.
          */
         it('rounds to a width an author could have typed', () => {
-            expect(columnWidthFromPx(94)).toBe(12.71);
+            expect(columnWidthFromPx(94)).toBe(13.43);
         });
 
         /**
@@ -1528,5 +1538,321 @@ describe('sheet document model', () => {
             expect(index.mergeCovering('A1')).toBe('A1:B2');
             expect(index.mergeCovering('Z9')).toBeNull();
         });
+    });
+});
+
+// ---- How a cell is drawn ----------------------------------------------------
+
+/** Seven pixels a letter, a box of 100 by 40, and what one case changes. */
+const shownAs = (text: string, change: Partial<ShownCell> = {}): ShownCell => ({
+    look: null,
+    editing: false,
+    text: () => text,
+    kind: () => 'text',
+    box: () => ({ width: 100, height: 40 }),
+    textHeight: () => 0,
+    across: () => 100,
+    measure: said => said.length * 7,
+    ...change,
+});
+
+const paint = (cell: SheetCellDto, text = cell.value ?? '', change: Partial<ShownCell> = {}): CellPaint =>
+    paintCell({ cells: { B2: cell } }, 'B2', shownAs(text, change));
+
+describe('the look of a cell with no entry of its own', () => {
+    const sheet: SheetDto = {
+        cells: { A2: { value: 'own' }, B3: { plain: true } },
+        rowStyles: { 2: { bold: true }, 3: { bold: true } },
+        columnStyles: { B: { italic: true } },
+        columnStylesFrom: { column: 'D', style: { color: '#FF0000' } },
+    };
+
+    it('is its row\'s, else its column\'s, else the one every later column has', () => {
+        expect(cellIn(sheet, 'B2')).toEqual({ bold: true });
+        expect(cellIn(sheet, 'B5')).toEqual({ italic: true });
+        expect(cellIn(sheet, 'C5')).toBeUndefined();
+        expect(cellIn(sheet, 'D5')).toEqual({ color: '#FF0000' });
+        expect(cellIn(sheet, 'AB5')).toEqual({ color: '#FF0000' });
+    });
+
+    it('gives way to an entry, one that only says the usual look included', () => {
+        expect(cellIn(sheet, 'A2')).toEqual({ value: 'own' });
+        expect(paintCell(sheet, 'B3', shownAs('')).bold).toBe(false);
+        expect(paintCell(sheet, 'C3', shownAs('')).bold).toBe(true);
+    });
+
+    it('goes with what is typed there', () => {
+        const next = withPastedBlock(sheet, 'B2', [['typed']]);
+        expect(next.cells['B2']).toEqual({ value: 'typed', bold: true });
+    });
+
+    it('is said to be off when a cell drops it, and not written where nothing changed', () => {
+        const cells = { ...sheet.cells };
+        putCell(cells, sheet, 'C2', withBold(cellIn(sheet, 'C2'), false));
+        expect(cells['C2']).toEqual({ plain: true });
+
+        putCell(cells, sheet, 'C3', { bold: true });
+        expect('C3' in cells).toBe(false);
+
+        putCell(cells, sheet, 'C2', withItalic(cells['C2'], true));
+        expect(cells['C2']).toEqual({ italic: true });
+
+        // Nothing to say in a row and column with no look of their own.
+        putCell(cells, sheet, 'C5', null);
+        expect('C5' in cells).toBe(false);
+    });
+
+    it('stays off when the words go', () => {
+        expect(withClearedRange(sheet, 'A2').cells['A2']).toEqual({ plain: true });
+    });
+
+    it('draws and reads its lines, and clears them', () => {
+        const ruled: SheetDto = { cells: {}, rowStyles: { 2: { borders: { bottom: 'medium #00FF00' } } } };
+        expect(borderCssAt(ruled, 'C2')).toEqual({ 'border-bottom': '2px solid #00FF00' });
+        expect(borderCssAt(ruled, 'C3')).toEqual({ 'border-top': '2px solid #00FF00' });
+        expect(borderStateIn(ruled, 'C2').preset).toBe('bottom');
+        expect(withBorderPreset(ruled, 'C2', 'none').cells['C2']).toEqual({ plain: true });
+        // Only the line changes: the rest of the row's look stays with the cell.
+        const bold: SheetDto = { cells: {}, rowStyles: { 2: { bold: true } } };
+        expect(withBorderPreset(bold, 'C2', 'top').cells['C2']).toEqual({ bold: true, borders: { top: 'thin' } });
+    });
+});
+
+describe('the box of a cell', () => {
+    it('says nothing for a cell that says nothing', () => {
+        expect(paintCell({ cells: {} }, 'A1', shownAs(''))).toBe(UNPAINTED);
+    });
+
+    it('is drawn with every line a workbook has', () => {
+        const line = (style: string): string | undefined => paint({ borders: { top: style } }).box['border-top'];
+        expect(line('hair')).toBe('1px dotted #000000');
+        expect(line('mediumDashed')).toBe('2px dashed #000000');
+        expect(line('dashDot')).toBe('1px dashed #000000');
+        expect(line('mediumDashDot #112233')).toBe('2px dashed #112233');
+        expect(line('dashDotDot')).toBe('1px dashed #000000');
+        expect(line('mediumDashDotDot')).toBe('2px dashed #000000');
+        expect(line('slantDashDot')).toBe('2px dashed #000000');
+        expect(line('wavy')).toBeUndefined();
+    });
+
+    it('is drawn with a line from corner to corner', () => {
+        const up = paint({ borders: { diagonalUp: 'thin #FF0000' } }).box['background'];
+        expect(up).toContain('linear-gradient(to bottom right');
+        expect(up).toContain('#FF0000 calc(50% + -0.5px) calc(50% + 0.5px)');
+        // A cell held in place would show the ones scrolling under it.
+        expect(up).toMatch(/, var\(--cms-surface\)$/);
+        expect(paint({ borders: { diagonalDown: 'medium' }, background: '#FFFF00' }).box['background'])
+            .toMatch(/^linear-gradient\(to top right.*calc\(50% \+ 1px\)\), #FFFF00$/);
+    });
+
+    it('has a pattern in its ink over its colour, black over white when it names neither', () => {
+        expect(paint({ fillPattern: 'lightHorizontal' }).box['background'])
+            .toBe('repeating-linear-gradient(180deg, #000000 0 1px, transparent 1px 4px), #FFFFFF');
+        expect(paint({ fillPattern: 'darkDown', patternColor: '#0000FF', background: '#FFFF00' }).box['background'])
+            .toBe('repeating-linear-gradient(45deg, #0000FF 0 2px, transparent 2px 4px), #FFFF00');
+    });
+
+    it('knows every pattern a workbook has', () => {
+        const names = [
+            'darkGray', 'mediumGray', 'lightGray', 'gray125', 'gray0625', 'darkHorizontal', 'darkVertical', 'darkDown', 'darkUp',
+            'darkGrid', 'darkTrellis', 'lightHorizontal', 'lightVertical', 'lightDown', 'lightUp', 'lightGrid', 'lightTrellis',
+        ];
+        const drawn = names.map(fillPattern => paint({ fillPattern }).box['background']);
+        expect(drawn.every(fill => fill.includes('#000000'))).toBe(true);
+        expect(new Set(drawn).size).toBe(names.length);
+        expect(paint({ fillPattern: 'plaid', background: '#FFFF00' }).box['background']).toBe('#FFFF00');
+    });
+
+    it('has black text on a fill that names no colour, and its own when it does', () => {
+        expect(paint({ background: '#FFFF00' }).box['color']).toBe('#000000');
+        expect(paint({ background: '#FFFF00', color: '#FF0000' }).box['color']).toBe('#FF0000');
+        expect(paint({ bold: true }).box['color']).toBeUndefined();
+    });
+
+    it('is painted by a rule over its own colours and its pattern', () => {
+        const drawn = paint(
+            { value: '95', color: '#00FF00', fillPattern: 'darkGrid', background: '#FFFFFF' },
+            '95',
+            { look: { background: '#FFC7CE', color: '#9C0006', bold: true } },
+        );
+        expect(drawn.box).toMatchObject({ background: '#FFC7CE', color: '#9C0006', 'font-weight': '700' });
+        expect(drawn.text?.['color']).toBe('#9C0006');
+    });
+});
+
+describe('the text of a cell', () => {
+    it('sits on the side its kind has when it names none', () => {
+        const side = (kind: ShownCell['kind'], cell: SheetCellDto = { value: '1' }): string | undefined =>
+            paint(cell, '1', { kind }).text?.['text-align'];
+        expect(side(() => 'number')).toBe('right');
+        expect(side(() => 'boolean')).toBe('center');
+        expect(side(() => 'error')).toBe('center');
+        expect(side(() => 'text')).toBeUndefined();
+        expect(side(() => 'number', { value: '1', align: 'left' })).toBe('left');
+    });
+
+    it('is underlined, doubly or low, and struck through at once', () => {
+        expect(paint({ underline: 'single' }).text).toEqual({ 'text-decoration-line': 'underline' });
+        expect(paint({ underline: 'double', strike: true }).text)
+            .toEqual({ 'text-decoration-line': 'underline line-through', 'text-decoration-style': 'double' });
+        expect(paint({ underline: 'singleAccounting' }).text?.['text-underline-offset']).toBe('3px');
+        expect(paint({ strike: true }).text).toEqual({ 'text-decoration-line': 'line-through' });
+    });
+
+    it('steps in from the side it is on', () => {
+        expect(paint({ indent: 2 }).text).toEqual({ 'padding-left': '20px' });
+        expect(paint({ indent: 1, align: 'right' }).text).toEqual({ 'text-align': 'right', 'padding-right': '11px' });
+        expect(paint({ indent: 1, align: 'distributed' }).text).toMatchObject({ 'padding-left': '11px', 'padding-right': '11px' });
+        expect(paint({ indent: 3, align: 'center' }).text).toEqual({ 'text-align': 'center' });
+    });
+
+    it('is smaller and raised or lowered', () => {
+        expect(paint({ script: 'superscript', fontSize: 20 }).text).toEqual({
+            'font-size': '13pt', 'padding-top': 'max(0px, calc(var(--row) + -2px + -1.87em))', 'padding-bottom': 'calc(1px + 0.65em)',
+        });
+        expect(paint({ script: 'subscript' }).text).toEqual({ 'font-size': 'calc(var(--sheet-size, 1em) * 0.65)' });
+    });
+
+    it('sits at the bottom of its row, in the middle or at the top', () => {
+        expect(paint({ valign: 'bottom' }).text).toBeNull();
+        expect(paint({ valign: 'middle' }).text).toEqual({ 'padding-top': '0px' });
+        expect(paint({ valign: 'top' }).text).toEqual({ 'padding-top': '0em', 'padding-bottom': 'max(0px, calc(var(--row) + -2px + -1.22em))' });
+        expect(paint({ valign: 'top', script: 'subscript' }).text)
+            .toMatchObject({ 'padding-top': '0.5em', 'padding-bottom': 'max(0px, calc(var(--row) + -2px + -1.72em))' });
+        expect(paint({ valign: 'middle', script: 'superscript' }).text).toMatchObject({ 'padding-top': '0px', 'padding-bottom': 'calc(1px + 0.65em)' });
+    });
+
+    it('is made smaller only as far as it takes to fit', () => {
+        // 20 letters of 7px in a box of 100 less 5 for the room beside them and the line.
+        expect(paint({ value: 'x'.repeat(20), shrink: true, fontSize: 10 }).text).toEqual({ 'font-size': '6.79pt' });
+        expect(paint({ value: 'short', shrink: true, fontSize: 10 }).text).toEqual({ 'font-size': '10pt' });
+        expect(paint({ value: 'x'.repeat(20), shrink: true, fontSize: 10, wrap: true }).text).toEqual({ 'font-size': '10pt' });
+    });
+
+    it('breaks when its side needs whole lines, and sits at the bottom of a taller row', () => {
+        const low = paint({ wrap: true }, 'two lines', { textHeight: () => 30 });
+        expect(low.wrap).toBe(true);
+        expect(low.text).toEqual({ 'padding-top': '10px' });
+        expect(paint({ wrap: true, valign: 'middle' }, 'two lines', { textHeight: () => 30 }).text).toEqual({ 'padding-top': '5px' });
+        expect(paint({ wrap: true, valign: 'top' }, 'two lines', { textHeight: () => 30 }).text).toBeNull();
+        expect(paint({ align: 'justify' }).wrap).toBe(true);
+        expect(paint({ valign: 'distributed' }).wrap).toBe(true);
+        expect(paint({ align: 'distributed' }).text).toMatchObject({ 'text-align': 'justify', 'text-align-last': 'justify' });
+    });
+
+    it('names a font as CSS can read it', () => {
+        expect(paint({ fontFamily: 'Source Sans 3' }).text).toEqual({ 'font-family': '"Source Sans 3", sans-serif' });
+        expect(fontStack('a"b\\c')).toBe('"abc", sans-serif');
+    });
+});
+
+describe('the height a row needs', () => {
+    it('is the one Excel gives a line of Calibri', () => {
+        // 15, 18.75, 21, 23.25, 26.25 and 36 points.
+        expect([11, 14, 16, 18, 20, 28].map(linePx)).toEqual([20, 25, 28, 31, 35, 48]);
+    });
+
+    it('is that of the turned text, and of letters one under the other', () => {
+        expect(standingPx({ rotation: 90, fontSize: 11 }, 'abc', 70)).toBe(72);
+        // 70 wide and 17.89 high, both at 45 degrees.
+        expect(standingPx({ rotation: -45, fontSize: 11 }, 'abc', 70)).toBe(65);
+        expect(standingPx({ verticalText: true, fontSize: 11 }, 'abc', 70)).toBe(56);
+        expect(standingPx({ rotation: 0, bold: true }, 'abc', 70)).toBe(0);
+    });
+});
+
+describe('where rows and columns are', () => {
+    const odd: OddTrack[] = [{ index: 2, px: 60 }, { index: 3, px: 0 }, { index: 6, px: 10 }];
+    const edges = [0, 20, 80, 80, 100, 120, 130, 150];
+
+    it('counts the ones that are taller, shorter and hidden', () => {
+        expect(edges.map((_, i) => pxBefore(i + 1, 20, odd))).toEqual(edges);
+    });
+
+    it('finds the one at a distance from the start', () => {
+        expect([0, 19, 20, 79, 80, 99, 100, 120, 129, 130, 149, 150].map(px => trackAt(px, 20, odd)))
+            .toEqual([1, 1, 2, 2, 4, 4, 5, 6, 6, 7, 7, 8]);
+        expect(trackAt(-5, 20, odd)).toBe(1);
+        expect(trackAt(4000, 20, [])).toBe(201);
+    });
+});
+
+describe('the height Excel fitted a row to', () => {
+    it('is let go where a cell of the row changed, and nowhere else', () => {
+        const sheet: SheetDto = { cells: { A1: { value: 'x' } }, fittedRowHeights: { 1: 30, 2: 40 }, rowHeights: { 1: 50 } };
+        unfitRows(sheet, [1, 7]);
+        expect(sheet.fittedRowHeights).toEqual({ 2: 40 });
+        expect(sheet.rowHeights).toEqual({ 1: 50 });
+        unfitRows(sheet, [2]);
+        expect('fittedRowHeights' in sheet).toBe(false);
+    });
+
+    it('knows the rows two states differ in: changed, added and taken away', () => {
+        const same = { value: 'same' };
+        const before: SheetDto = { cells: { A1: same, B2: { value: 'x' }, C3: { value: 'gone' } } };
+        const after: SheetDto = { cells: { A1: same, B2: { value: 'y' }, D40: { value: 'new' } } };
+        expect([...rowsChanged(before, after)].sort((a, b) => a - b)).toEqual([2, 3, 40]);
+    });
+});
+
+describe('text drawn over the control', () => {
+    it('is not needed by a cell a text control can show', () => {
+        expect(paint({ value: 'x', bold: true, underline: 'double', align: 'right', wrap: true }).drawn).toBeNull();
+    });
+
+    it('is turned in a block as big as the turned text, and the control hides its own', () => {
+        const up = paint({ value: 'x'.repeat(10), rotation: 90 });
+        expect(up.text?.['color']).toBe('transparent');
+        // 70px of text in a line 18.33px high, standing on end.
+        expect(up.drawn?.block).toMatchObject({ width: '70px', margin: '26.05px -26.05px', transform: 'rotate(-90deg)' });
+        expect(paint({ value: 'x', rotation: -45 }).drawn?.block['transform']).toBe('rotate(45deg)');
+        expect(up.drawn?.place).toMatchObject({ 'align-items': 'flex-end', 'justify-content': 'flex-start' });
+    });
+
+    it('gives way to the control while the cell is edited, and is not drawn for nothing', () => {
+        expect(paint({ value: 'x', rotation: 90 }, 'x', { editing: true }).drawn).toBeNull();
+        expect(paint({ value: 'x', rotation: 90 }, 'x', { editing: true }).text).toBeNull();
+        expect(paint({ rotation: 90 }, '').drawn).toBeNull();
+    });
+
+    it('stands letter under letter', () => {
+        expect(paint({ value: 'x', verticalText: true }).drawn?.block)
+            .toEqual({ 'writing-mode': 'vertical-rl', 'text-orientation': 'upright' });
+    });
+
+    it('is centred across the empty cells after it', () => {
+        const { place } = paint({ value: 'Title', align: 'centerContinuous' }, 'Title', { across: () => 300 }).drawn!;
+        expect(place).toMatchObject({ width: '300px', right: 'auto', 'justify-content': 'center', 'z-index': '1' });
+    });
+
+    it('is repeated as often as it fits', () => {
+        expect(paint({ value: 'ab', align: 'fill' }).drawn?.pieces.map(piece => piece.text)).toEqual(['ab'.repeat(6)]);
+        expect(paint({ value: 'x'.repeat(30), align: 'fill' }).drawn?.pieces[0].text).toBe('x'.repeat(30));
+    });
+
+    it('has each piece in its own look, and one that says nothing in the cell\'s', () => {
+        const { block, pieces } = paint({
+            value: 'one two three',
+            bold: true,
+            color: '#0000FF',
+            fontSize: 12,
+            runs: [
+                { text: 'one ' },
+                { text: 'two ', italic: true, color: '#FF0000', fontFamily: 'Arial', fontSize: 9 },
+                { text: 'three', script: 'superscript' },
+            ],
+        }).drawn!;
+        expect(block).toEqual({ 'font-size': '12pt' });
+        expect(pieces.map(piece => piece.text)).toEqual(['one ', 'two ', 'three']);
+        expect(pieces[0].style).toEqual({ color: '#0000FF', 'font-weight': '700', 'font-style': 'normal' });
+        expect(pieces[1].style).toEqual({
+            color: '#FF0000', 'font-weight': '400', 'font-style': 'italic', 'font-family': '"Arial", sans-serif', 'font-size': '9pt',
+        });
+        expect(pieces[2].style).toMatchObject({ 'font-weight': '400', 'vertical-align': 'super', 'font-size': '0.65em' });
+    });
+
+    it('ignores pieces of a text the cell no longer has', () => {
+        expect(paint({ value: 'new', runs: [{ text: 'old', bold: true }] }).drawn).toBeNull();
+        expect(paint({ value: 'new', rotation: 45, runs: [{ text: 'old', bold: true }] }).drawn?.pieces[0].text).toBe('new');
     });
 });

@@ -207,6 +207,12 @@ describe('editing a formatted cell', () => {
 
 /** audi.xlsx, Закупки: the file stores the nearest binary value, and Excel shows it at 15 significant digits. */
 describe('numbers as Excel shows them', () => {
+    it('leaves text that only a program reads as a number', () => {
+        expect(['0x1F', '0b11', '-0o7'].map(text => formatCellValue(text, undefined))).toEqual(['0x1F', '0b11', '-0o7']);
+        expect(formatCellValue('0x1F', '0.00')).toBe('0x1F');
+        expect(formatCellValue('007', undefined)).toBe('7');
+    });
+
     it('shows the stored binary value at 15 significant digits in General, as Excel does', () => {
         expect(formatCellValue('40.299999999999997', undefined), 'D8').toBe('40.3');
         expect(formatCellValue('68.819999999999993', 'General'), 'D12').toBe('68.82');
