@@ -176,7 +176,8 @@ export function locationOf(path: string): string | null {
     },
     template: `
         <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()" [class.sheet-editor--editing]="editingNow()"
-             [class.sheet-editor--hosted]="editorHost !== null">
+             [class.sheet-editor--hosted]="editorHost !== null"
+             [attr.inert]="editorHost !== null && saving() ? '' : null">
             <div class="sheet-editor__header">
                 <span class="sheet-editor__title" [title]="titleTip()">
                     <i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i>
@@ -5523,7 +5524,7 @@ export class SheetEditorDialogComponent {
         this.http.put<{ contentHash?: string | null }>(url, body, { headers })
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
-                next: (res) => this.savedSheet(res),
+                next: (res) => this.savedSheet(res, doc),
                 error: (err: unknown) => {
                     this.saving.set(false);
                     const status = err instanceof HttpErrorResponse ? err.status : 0;
@@ -5542,14 +5543,18 @@ export class SheetEditorDialogComponent {
             });
     }
 
-    /** A save answered: the version the file is at now, and the edits stored. */
-    private savedSheet(res: { contentHash?: string | null } | null): string | null {
+    /**
+     * A save answered: the version the file is at now, and `sent`, the workbook it took, stored. A workbook changed since
+     * still has something to save. In a page nothing can be typed while a save is on its way, since the page takes the
+     * file as saved whatever is said here.
+     */
+    private savedSheet(res: { contentHash?: string | null } | null, sent: SheetDocumentDto): string | null {
         const next = res?.contentHash ?? null;
         this.target.update((t) => ({ ...t, version: next }));
         if (next === null) {
             this.notice.set('unversioned');
         }
-        this.dirty.set(false);
+        this.dirty.set(this.doc() !== sent);
         this.saving.set(false);
         this.toast.success('Saved', this.fileName());
         return next;
@@ -5570,7 +5575,7 @@ export class SheetEditorDialogComponent {
             const res = await firstValueFrom(this.http.put<{ contentHash?: string | null }>(
                 url, body, { headers: new HttpHeaders({ 'If-Match': `"${version}"` }) },
             ));
-            return this.savedSheet(res) ?? version;
+            return this.savedSheet(res, doc) ?? version;
         } catch (err: unknown) {
             this.saving.set(false);
             const status = err instanceof HttpErrorResponse ? err.status : 0;
@@ -5580,7 +5585,8 @@ export class SheetEditorDialogComponent {
 
     /**
      * Hosted: once the workbook is read the host is told it can save, or why it cannot (unread, or its version unread);
-     * and each time the edits go from saved to changed, the host is told.
+     * and each time the edits go from saved to changed, the host is told; again when it goes back to editing with
+     * something unsaved, since it takes the workbook as saved after every save and hears no change while it is read only.
      */
     private tellHost(): void {
         const host = this.editorHost;
@@ -5609,7 +5615,7 @@ export class SheetEditorDialogComponent {
             });
         });
         effect(() => {
-            if (this.dirty()) untracked(() => host.changed());
+            if (this.dirty() && !host.readOnly()) untracked(() => host.changed());
         });
     }
 
@@ -5675,7 +5681,7 @@ export class SheetEditorDialogComponent {
                 next: (res) => {
                     this.target.set({ path: copyPath, version: res?.contentHash ?? null });
                     this.notice.set(res?.contentHash ? null : 'unversioned');
-                    this.dirty.set(false);
+                    this.dirty.set(this.doc() !== doc);
                     this.toast.success('Saved as a copy', chosen.trim());
                 },
                 error: (err: unknown) => {
@@ -5698,7 +5704,7 @@ export class SheetEditorDialogComponent {
                 next: (res) => {
                     this.target.set({ path: copyPath, version: res?.contentHash ?? null });
                     this.notice.set(res?.contentHash ? null : 'unversioned');
-                    this.dirty.set(false);
+                    this.dirty.set(this.doc() !== doc);
                     this.toast.success('Saved as a copy', named);
                 },
                 error: (err: unknown) => {

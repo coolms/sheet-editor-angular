@@ -11,6 +11,10 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **Nothing is taken as saved that was not**: a cell typed into while a save was on its way counted as saved though the
+  save did not hold it. It stays unsaved now. Drawn in a page, which takes the file as saved after every save, the editor
+  takes no typing while one is on its way.
+
 - **Selecting a cell never changes it**: a formula was replaced by its result, and a formatted number by the text drawn for
   it, when the selection moved on before the focus did: with an arrow key, by dragging, Shift and a click, a row's or a
   column's header, or a pasted block. What was typed is now kept when a header is pressed next, and Delete on a selected
