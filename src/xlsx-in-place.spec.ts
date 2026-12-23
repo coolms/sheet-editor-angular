@@ -170,6 +170,31 @@ describe('The sheet editor edits an .xlsx in place', () => {
             expect(lossBlock(fixture)).toBeNull();
         });
 
+        it('edited while a copy is being made in place: the change made since is unsaved, and goes to the copy', async () => {
+            const fixture = open();
+            httpMock.expectOne(READ).flush({ sheet: sheet('opening balance'), contentHash: 'v1', source: 'part', losses: [] });
+            fixture.detectChanges();
+            edit(fixture, 'mine');
+            click(fixture, 'Save');
+            httpMock.expectOne(READ).flush({ title: 'Precondition Failed' }, { status: 412, statusText: 'Precondition Failed' });
+            fixture.detectChanges();
+            click(fixture, 'Save as a copy');
+            await Promise.resolve();
+            await Promise.resolve();
+            const COPY = '/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget%20(copy).xlsx';
+            const copy = httpMock.expectOne(COPY);
+            edit(fixture, 'since');
+            copy.flush({ contentHash: 'c1' }, { status: 201, statusText: 'Created' });
+            fixture.detectChanges();
+            click(fixture, 'Save');
+            const next = httpMock.expectOne(COPY);
+            expect(next.request.body.sheet.sheets.S.cells.A1.value).toBe('since');
+            next.flush({ contentHash: 'c2' });
+            fixture.detectChanges();
+            click(fixture, 'Save');
+            httpMock.expectNone(COPY);
+        });
+
         it('a copy is created at its new path only if the name is free, keeping the extension, and is edited from then on', async () => {
             const fixture = open();
             httpMock.expectOne(READ).flush({ sheet: sheet('opening balance'), contentHash: 'v1', source: 'part', losses: [] });

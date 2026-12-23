@@ -65,6 +65,13 @@ describe('SheetEditorDialogComponent -- drawn in a host page', () => {
         f.detectChanges();
     };
 
+    /** Whether the browser lets a person into a cell. */
+    const reached = (f: ComponentFixture<SheetEditorDialogComponent>): boolean => {
+        (document.activeElement as HTMLElement | null)?.blur();
+        cell(f, 'A1').focus();
+        return document.activeElement === cell(f, 'A1');
+    };
+
     it('draws no Close, full screen, Cancel or Save of its own', () => {
         const f = open();
         const shown = labels(f);
@@ -90,6 +97,54 @@ describe('SheetEditorDialogComponent -- drawn in a host page', () => {
         expect(JSON.parse(put.request.body.content).sheets.Sheet1.cells.B2).toBeDefined();
         put.flush({ contentHash: 'v2' });
         await expect(answer).resolves.toBe('v2');
+    });
+
+    it('edited while a save is on its way: nothing can be pressed, and the host hears of the rest once it edits again', async () => {
+        const f = open();
+        typeInto(f, 'B2', 'World');
+        expect(reached(f), 'the control: before the save').toBe(true);
+        const answer = registered().save('v1');
+        f.detectChanges();
+        expect(reached(f), 'while it is on its way').toBe(false);
+        // What comes in all the same, by no key.
+        typeInto(f, 'B3', 'since');
+        host.changed.mockClear();
+        http.expectOne(r => r.method === 'PUT').flush({ contentHash: 'v2' });
+        await answer;
+        // The host takes the workbook as saved and turns to reading.
+        host.readOnly.set(true);
+        f.detectChanges();
+        expect(reached(f), 'after it').toBe(true);
+        expect(host.changed).not.toHaveBeenCalled();
+        host.readOnly.set(false);
+        f.detectChanges();
+        expect(host.changed).toHaveBeenCalledTimes(1);
+    });
+
+    it('a refused save lets go of the editor again', async () => {
+        const f = open();
+        typeInto(f, 'B2', 'World');
+        const answer = registered().save('v1').catch(() => 'refused');
+        f.detectChanges();
+        expect(reached(f)).toBe(false);
+        http.expectOne(r => r.method === 'PUT').flush({}, { status: 412, statusText: 'Precondition Failed' });
+        expect(await answer).toBe('refused');
+        f.detectChanges();
+        expect(reached(f)).toBe(true);
+    });
+
+    it('all of it saved, going back to editing tells the host nothing', async () => {
+        const f = open();
+        typeInto(f, 'B2', 'World');
+        const answer = registered().save('v1');
+        http.expectOne(r => r.method === 'PUT').flush({ contentHash: 'v2' });
+        await answer;
+        host.readOnly.set(true);
+        f.detectChanges();
+        host.changed.mockClear();
+        host.readOnly.set(false);
+        f.detectChanges();
+        expect(host.changed).not.toHaveBeenCalled();
     });
 
     it('saved meanwhile (412) is refused with its status and no sentence, nothing posted', async () => {

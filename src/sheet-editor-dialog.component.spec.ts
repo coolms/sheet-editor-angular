@@ -4169,6 +4169,68 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
         expect(JSON.parse(stored.content).sheets.S.cells.A1.value).toBe('second');
     });
 
+    it('edited while a save is on its way: the typing goes on, and a change made since is unsaved', () => {
+        const sheet = open();
+        serve();
+        sheet.detectChanges();
+        const root = (): Element => sheet.nativeElement.querySelector('.sheet-editor');
+
+        edit(sheet, 'first');
+        click(sheet, 'Save');
+        const first = httpMock.expectOne(URL);
+        expect(root().hasAttribute('inert'), 'a window of its own is not held').toBe(false);
+        edit(sheet, 'second');
+        answer(first);
+        sheet.detectChanges();
+
+        expect(JSON.parse(stored.content).sheets.S.cells.A1.value).toBe('first');
+        expect(sheet.componentInstance['dirty'](), 'the change made since is not stored').toBe(true);
+        click(sheet, 'Save');
+        serve();
+        expect(JSON.parse(stored.content).sheets.S.cells.A1.value).toBe('second');
+        expect(sheet.componentInstance['dirty']()).toBe(false);
+    });
+
+    it('edited while a copy is being made: the change made since is unsaved, and goes to the copy', async () => {
+        const sheet = open();
+        serve();
+        sheet.detectChanges();
+        stored = { content: doc('someone else'), hash: 'v7', deleted: false };
+        edit(sheet, 'first');
+        click(sheet, 'Save');
+        serve();
+        sheet.detectChanges();
+        click(sheet, 'Save as a copy');
+        await Promise.resolve();
+        await Promise.resolve();
+        const copy = httpMock.expectOne(BINARY);
+        edit(sheet, 'second');
+        copy.flush({ contentHash: 'c1' });
+        expect(sheet.componentInstance['dirty']()).toBe(true);
+        sheet.detectChanges();
+        click(sheet, 'Save');
+        const next = httpMock.expectOne('https://api.test/vfs/content?path=%2Fdocs%2Fbudget%20(copy).dsheet');
+        expect(JSON.parse(next.request.body.content).sheets.S.cells.A1.value).toBe('second');
+        next.flush({ contentHash: 'c2' });
+        expect(sheet.componentInstance['dirty']()).toBe(false);
+    });
+
+    it('closed while a save is on its way, after typing: it asks', () => {
+        const sheet = open();
+        serve();
+        sheet.detectChanges();
+        edit(sheet, 'first');
+        click(sheet, 'Save');
+        edit(sheet, 'second');
+        const asked = vi.spyOn(TestBed.inject(ConfirmDialogService), 'confirmDiscard');
+        click(sheet, 'Cancel');
+        expect(asked).toHaveBeenCalledTimes(1);
+        serve();
+        sheet.detectChanges();
+        click(sheet, 'Cancel');
+        expect(asked, 'the save answered, the typing is not in it').toHaveBeenCalledTimes(2);
+    });
+
     it('two sessions on one file: the second save is refused, and nothing of either is lost', () => {
         const alice = open();
         const bob = open();
