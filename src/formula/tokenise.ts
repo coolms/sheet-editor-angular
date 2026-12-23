@@ -42,7 +42,7 @@ const REF = /^\$?([A-Za-z]{1,3})\$?([1-9]\d*)(?![\w.(])/;
 /** A bare name: a function, or `TRUE`/`FALSE`. */
 const NAME = /^[A-Za-z_][\w.]*/;
 /** `Sheet1!` or `'My Sheet'!` in front of a reference. */
-const SHEET_PREFIX = /^(?:'((?:[^']|'')+)'|([A-Za-z_][\w. ]*))!/;
+const SHEET_PREFIX = /^(?:'((?:[^']|'')+)'|([\p{L}_][\p{L}\p{N}_. ]*))!/u;
 
 /**
  * Tokens, in order, including whitespace.

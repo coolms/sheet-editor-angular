@@ -1238,6 +1238,47 @@ describe('SheetEditorDialogComponent', () => {
         }
     });
 
+    it('leaves a formula alone that was only selected, also where a reference could be added to it', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { D1: { formula: 'A1*(B2+1)' } } } } });
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'D1')!;
+        input.focus();
+        fixture.detectChanges();
+        // A press puts the caret where the pointer is, here between the sign and the bracket: a formula being typed takes a
+        // reference there.
+        input.setSelectionRange(4, 4);
+        input.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        fixture.detectChanges();
+        expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented).toBe(false);
+        expect(input.value).toBe('=A1*(B2+1)');
+        // The control: opened, the same place takes one.
+        press(input, 'F2');
+        input.setSelectionRange(4, 4);
+        expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented).toBe(true);
+        expect(input.value).toBe('=A1*C5(B2+1)');
+    });
+
+    it('leaves a formula alone that was only selected and opened after another cell was typed into', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: '2' }, D1: { formula: 'A1*B2' } } } } });
+        fixture.detectChanges();
+        const other = cellInput(fixture, 'A1')!;
+        other.focus();
+        other.value = '3';
+        other.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'D1')!;
+        input.focus();
+        fixture.detectChanges();
+        press(input, 'F2');
+        input.setSelectionRange(6, 6);
+        fixture.detectChanges();
+        expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented).toBe(false);
+        expect(input.value).toBe('=A1*B2');
+        expect(savedCell(fixture, 'A1')?.value).toBe('3');
+    });
+
     it('swaps the reference the caret is at once the formula is being changed', () => {
         const fixture = makeFixture();
         respondWith({ version: 1, sheets: { S: { cells: { D1: { formula: 'A1*B2' } } } } });
@@ -1472,6 +1513,80 @@ describe('SheetEditorDialogComponent', () => {
             JSON.parse(save.request.body.content);
         expect(written.sheets['S'].cells['B5'].formula, 'the total still covers every line').toBe('SUM(B2:B4)');
         save.flush({ contentHash: 'x' });
+    });
+
+    // ---- The sheets of a workbook ------------------------------------------
+
+    const BOOK = {
+        version: 1,
+        sheets: {
+            2024: { cells: { A1: { value: 'year' } } },
+            Data: { cells: { A1: { value: '7' }, A2: { value: '8' } } },
+            Sum: { cells: { A1: { formula: 'Data!A2*2' } } },
+        },
+        sheetOrder: ['2024', 'Sum', 'Data'],
+        sheetStates: { 2024: 'hidden' },
+    };
+
+    function sheetSelect(fixture: ReturnType<typeof makeFixture>): HTMLSelectElement {
+        return fixture.nativeElement.querySelector('.sheet-editor__sheets select, select[aria-label="Sheet"]')
+            ?? Array.from<HTMLSelectElement>(fixture.nativeElement.querySelectorAll('select'))
+                .find(select => Array.from(select.options).some(option => 'Data' === option.value))!;
+    }
+
+    /** What a save would write, read from the request itself. */
+    function saved(fixture: ReturnType<typeof makeFixture>): typeof BOOK {
+        saveButton(fixture).click();
+        const save = httpMock.expectOne(CONTENT_URL);
+        const written: typeof BOOK = JSON.parse(save.request.body.content);
+        save.flush({ contentHash: 'x' });
+
+        return written;
+    }
+
+    it('lists the sheets in the workbook\'s order and opens on the first that is shown', () => {
+        const fixture = makeFixture();
+        respondWith(BOOK);
+        fixture.detectChanges();
+
+        expect(Array.from(sheetSelect(fixture).options).map(option => option.value)).toEqual(['2024', 'Sum', 'Data']);
+        expect(cellInput(fixture, 'A1')!.value, 'Sum, not the hidden one before it').toBe('16');
+    });
+
+    /** The total on the other sheet still reads the cell it read before, and the file says so. */
+    it('moves another sheet\'s formula when a row is inserted above what it reads', () => {
+        const fixture = makeFixture();
+        respondWith(BOOK);
+        fixture.detectChanges();
+
+        const select = sheetSelect(fixture);
+        select.value = 'Data';
+        select.dispatchEvent(new Event('change'));
+        fixture.detectChanges();
+        rightClick(fixture, 'A2');
+        menuItem(fixture, 'Insert row above').click();
+        fixture.detectChanges();
+
+        const written = saved(fixture);
+        expect(written.sheets.Sum.cells.A1.formula).toBe('Data!A3*2');
+        expect(written.sheetOrder).toEqual(BOOK.sheetOrder);
+        expect(written.sheetStates).toEqual(BOOK.sheetStates);
+    });
+
+    it('shows the sheet beside a deleted one, and offers no delete of the last that is shown', async () => {
+        vi.spyOn(TestBed.inject(NativeDialogService), 'confirm').mockResolvedValue(true);
+        const fixture = makeFixture();
+        respondWith(BOOK);
+        fixture.detectChanges();
+        const remove = (): HTMLButtonElement => fixture.nativeElement.querySelector('button[title="Delete sheet"]');
+
+        remove().click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(Array.from(sheetSelect(fixture).options).map(option => option.value)).toEqual(['2024', 'Data']);
+        expect(cellInput(fixture, 'A1')!.value, 'Data stood after it').toBe('7');
+        expect(remove().disabled, 'the other sheet is hidden').toBe(true);
     });
 
     /**
@@ -2805,6 +2920,7 @@ describe('SheetEditorDialogComponent', () => {
                 fixture.detectChanges();
                 expect(input.value, `${ref} edited by ${key} after ${how}`).toBe(stored);
                 if ('F2' === key) expect(input.selectionStart, 'the caret at its end').toBe(stored.length);
+                if ('a double click' === key) expect(input.selectionStart, 'the caret at the pointer, left of the text').toBe(0);
                 expect(activeRef(fixture), 'the selection closes onto it').toBe(ref);
                 expect(inSelection(fixture, 'C3')).toBe(false);
 
@@ -2818,16 +2934,19 @@ describe('SheetEditorDialogComponent', () => {
     });
 
     it('keeps what was typed after a header was pressed, when F2, a double click or a press on the cell follows', () => {
-        for (const [how, next] of Object.entries<(input: HTMLInputElement) => void>({
+        const ways = Object.entries<(input: HTMLInputElement) => void>({
             F2: input => { press(input, 'F2'); },
             'a double click': input => { input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); },
             'a press': input => {
                 input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
                 document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
             },
-        })) {
+        });
+        // The second is drawn by its result: shown as it is stored again, it would lose what was typed.
+        const kinds = [{ value: '1' }, { formula: '1*2' }];
+        for (const [[how, next], cell] of ways.flatMap(way => kinds.map(kind => [way, kind] as const))) {
             const fixture = makeFixture();
-            respondWith({ version: 1, sheets: { S: { cells: { A1: { value: '1' } } } } });
+            respondWith({ version: 1, sheets: { S: { cells: { A1: cell } } } });
             fixture.detectChanges();
             const input = cellInput(fixture, 'A1')!;
             input.focus();

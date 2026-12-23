@@ -60,7 +60,55 @@ export interface SheetCellDto {
      * and "all" as gestures over a selection rather than as a stored shape.
      */
     borders?: Record<string, string>;
+    /** A line under the text; the accounting kinds run the cell's width under a number. */
+    underline?: 'single' | 'double' | 'singleAccounting' | 'doubleAccounting';
+    strike?: boolean;
+    script?: 'superscript' | 'subscript';
+    /** Steps in from the edge the text is aligned to, 1 to 250. */
+    indent?: number;
+    /** Degrees, -90 to 90; positive turns the text counter-clockwise. */
+    rotation?: number;
+    /** Letters upright, one under the other. */
+    verticalText?: boolean;
+    /** Text made smaller until it fits the column. */
+    shrink?: boolean;
+    /** A pattern drawn in `patternColor` (black when absent) over `background` (white when absent). */
+    fillPattern?: string;
+    patternColor?: string;
+    /** The range an array formula fills, on the cell that holds the formula. */
+    arrayRange?: string;
+    /** What the array formula gave when the file was last saved. */
+    arrayResult?: string;
+    /** What the value is, stated only where it differs from what its text says: a number kept as text. */
+    valueType?: 'number' | 'text' | 'boolean' | 'error';
+    /** The value in pieces, each with its own look. */
+    runs?: SheetTextRunDto[];
 }
+
+/** One piece of a cell's text with a look of its own. */
+export interface SheetTextRunDto {
+    text: string;
+    bold?: boolean;
+    italic?: boolean;
+    underline?: SheetCellDto['underline'];
+    strike?: boolean;
+    script?: SheetCellDto['script'];
+    color?: string;
+    fontFamily?: string;
+    fontSize?: number;
+}
+
+/** A cell's look alone: what a whole row or column can be given. */
+export type SheetStyleDto = Omit<SheetCellDto, ContentKey | 'link'>;
+
+/**
+ * The fields that say what a cell HOLDS; every other one says how it looks.
+ *
+ * What is typed replaces all of them: a result, a kind or the pieces of the text before would describe a value that is gone.
+ */
+const CONTENT_KEYS = ['value', 'formula', 'arrayRange', 'arrayResult', 'valueType', 'runs'] as const;
+
+type ContentKey = (typeof CONTENT_KEYS)[number];
 
 /** The edges a cell can rule, in CSS order. */
 export const CELL_EDGES = ['top', 'right', 'bottom', 'left'] as const;
@@ -141,6 +189,38 @@ export interface SheetDto {
      * or a filter -- "this one cell is a dropdown" is the ordinary case.
      */
     validations?: Record<string, SheetValidationDto>;
+    /** Row number => the height in points Excel fitted the row to; one in `rowHeights` wins. */
+    fittedRowHeights?: Record<string, number>;
+    /** Points, for a row with no height of its own. */
+    defaultRowHeight?: number;
+    /** Characters, for a column with no width of its own. */
+    defaultColumnWidth?: number;
+    hiddenRows?: number[];
+    hiddenColumns?: string[];
+    /** Every column from this one to the last is hidden. */
+    hiddenColumnsFrom?: string;
+    /** Row number => the look of the whole row; a cell with no entry of its own is drawn in it. It wins over a column's. */
+    rowStyles?: Record<string, SheetStyleDto>;
+    /** Column letter => the look of the whole column. */
+    columnStyles?: Record<string, SheetStyleDto>;
+    /** The look of every column from `column` to the last. */
+    columnStylesFrom?: { column: string; style: SheetStyleDto };
+    print?: SheetPrintDto;
+}
+
+/** How a sheet is printed. The grid does not show it; what names rows and columns moves with them, the rest is kept. */
+export interface SheetPrintDto {
+    /** Ranges, comma separated. */
+    area?: string;
+    /** `1:2`: the rows repeated at the top of each page. */
+    titleRows?: string;
+    /** `A:B`: the columns repeated at the left of each page. */
+    titleColumns?: string;
+    /** A page ends after each of these rows. */
+    rowBreaks?: number[];
+    /** A page ends after each of these columns, by number. */
+    columnBreaks?: number[];
+    readonly [setting: string]: unknown;
 }
 
 /** What the backend's `SheetValidation` can express. */
@@ -186,6 +266,15 @@ export interface SheetDocumentDto {
      * Optional so a `.dsheet` written before names existed still loads.
      */
     definedNames?: Record<string, string>;
+    /**
+     * The sheets in the workbook's order. The keys of `sheets` do not say it: a name that is a number comes first there,
+     * wherever the sheet stands.
+     */
+    sheetOrder?: string[];
+    /** Sheet name => how it is hidden; a sheet not named here is shown. */
+    sheetStates?: Record<string, 'hidden' | 'veryHidden'>;
+    /** The font of every cell that names none. */
+    defaultFont?: { family?: string; size?: number };
 }
 
 /** What the backend mints for a new native template. */
@@ -296,13 +385,15 @@ export function inputToCell(raw: string, previous: SheetCellDto | undefined): Sh
     // writer -- and quietly failed to join that list. Subtracting what is
     // REPLACED cannot go stale in the same way.
     const kept: SheetCellDto = { ...(previous ?? {}) };
-    delete kept.value;
-    delete kept.formula;
+    for (const key of CONTENT_KEYS) delete kept[key];
 
     if (text === '') {
         // Nothing typed: keep the cell ONLY if it still carries formatting the
-        // author set deliberately, otherwise drop it from the document.
-        return Object.keys(kept).length > 0 ? kept : null;
+        // author set deliberately, otherwise drop it from the document. The
+        // link goes with the words it was on, as clearing a cell does in Excel.
+        delete kept.link;
+
+        return isBlank(kept) ? null : kept;
     }
 
     if (text.startsWith('=')) return { formula: text.slice(1), ...kept };
@@ -358,29 +449,18 @@ export function isKnownFormat(code: string | undefined): boolean {
 /**
  * True when nothing is left worth storing -- mirrors the backend's isEmpty().
  *
- *  EVERY styling field counts. A cell holding only a background colour has no
- * text and is still something the author made on purpose; treating it as blank
- * would delete a shaded row the moment anything else on it changed. The two
- * sides of this rule have to agree, or the editor and the file disagree about
- * which cells exist.
+ *  EVERY field that says something counts, so a new one cannot be forgotten
+ * here: a cell holding only a background colour, a ruled edge or a struck-out
+ * look has no text and is still something the author made on purpose. A switch
+ * that is off and an empty set of borders say nothing. What describes a value
+ * (its kind, its pieces, an array's range) says nothing without one.
  */
 function isBlank(cell: SheetCellDto): boolean {
-    return cell.value === undefined
-        && cell.formula === undefined
-        && cell.numberFormat === undefined
-        && cell.bold !== true
-        && cell.italic !== true
-        && cell.fontFamily === undefined
-        && cell.fontSize === undefined
-        && cell.color === undefined
-        && cell.background === undefined
-        && cell.align === undefined
-        && cell.wrap !== true
-        && cell.valign === undefined
-        && cell.link === undefined
-        // A cell holding ONLY ruled edges is not blank either: an author who boxed a range drew lines on empty cells,
-        // and the backend keeps them; dropped here, the box went the moment bold or a colour was cleared on it.
-        && (cell.borders === undefined || Object.keys(cell.borders).length === 0);
+    return undefined === cell.value && undefined === cell.formula
+        && Object.entries(cell).every(([key, stated]) =>
+            (CONTENT_KEYS as readonly string[]).includes(key)
+            || undefined === stated || null === stated || false === stated
+            || ('object' === typeof stated && 0 === Object.keys(stated).length));
 }
 
 /**
@@ -561,21 +641,44 @@ export function uniqueSheetName(doc: SheetDocumentDto, desired: string): string 
     return base;
 }
 
+/** The sheets in the workbook's order: those `sheetOrder` names, each once, then any it leaves out. */
+export function sheetNamesOf(doc: SheetDocumentDto | null | undefined): string[] {
+    const sheets = doc?.sheets ?? {};
+    const named = (doc?.sheetOrder ?? []).filter(name => Object.hasOwn(sheets, name));
+
+    return [...new Set([...named, ...Object.keys(sheets)])];
+}
+
+/** Whether a sheet can be deleted: Excel opens no workbook that shows no sheet. */
+export function canDeleteSheet(doc: SheetDocumentDto | null | undefined, name: string): boolean {
+    return !!doc && name in doc.sheets
+        && sheetNamesOf(doc).some(other => other !== name && undefined === doc.sheetStates?.[other]);
+}
+
+/** The document with its sheets in this order. One sheet needs no order, and none is stated for it. */
+function inOrder(doc: SheetDocumentDto, order: string[]): SheetDocumentDto {
+    const next: SheetDocumentDto = { ...doc, sheetOrder: order };
+    if (order.length < 2) delete next.sheetOrder;
+
+    return next;
+}
+
 /** Append a sheet. A name already in use is suffixed rather than overwriting. */
 export function withNewSheet(doc: SheetDocumentDto, desired: string): { doc: SheetDocumentDto; name: string } {
     const name = uniqueSheetName(doc, desired);
+    const next = { ...doc, sheets: { ...doc.sheets, [name]: { cells: {} } } };
 
-    return { doc: { ...doc, sheets: { ...doc.sheets, [name]: { cells: {} } } }, name };
+    return { doc: inOrder(next, [...sheetNamesOf(doc), name]), name };
 }
 
 /**
- * Rename a sheet IN PLACE, keeping its position.
+ * Rename a sheet IN PLACE, keeping its position and what names it.
  *
- * Rebuilding the map in order is the whole point: JS object keys iterate in
- * insertion order, the backend writes sheets in that same order, and
- * `SheetDocumentWriter` makes index 0 the ACTIVE sheet. Deleting and re-adding
- * would silently move a renamed sheet to the end of the workbook -- and renaming
- * the first sheet would hand the operator a different opening tab.
+ * Its place is kept in the map and in `sheetOrder`: the backend puts a sheet
+ * the order does not name LAST, so an order still holding the old name would
+ * move the renamed sheet to the end of the workbook. Whether it is hidden
+ * follows the name too, and so does every formula and defined name that points
+ * into it, as in Excel: left on the old name they would point nowhere.
  *
  * A no-op rename, an unknown source, or a name already taken all return the
  * document untouched.
@@ -585,28 +688,75 @@ export function withRenamedSheet(doc: SheetDocumentDto, from: string, to: string
     const name = safeSheetName(to);
     if ('' === name || name === from || name in doc.sheets) return doc;
 
+    const renamed = (formula: string): string => mapReferences(formula, reference =>
+        isSheet(reference.sheet, from) ? `${sheetLabel(name)}!${reference.text}` : null);
+
     const sheets: Record<string, SheetDto> = {};
     for (const [key, sheet] of Object.entries(doc.sheets)) {
-        sheets[key === from ? name : key] = sheet;
+        sheets[key === from ? name : key] = withFormulas(sheet, renamed);
     }
 
-    return { ...doc, sheets };
+    const next = inOrder(
+        withNameRanges({ ...doc, sheets }, renamed),
+        sheetNamesOf(doc).map(key => (key === from ? name : key)),
+    );
+    if (doc.sheetStates && from in doc.sheetStates) {
+        const { [from]: state, ...others } = doc.sheetStates;
+        next.sheetStates = { ...others, [name]: state };
+    }
+
+    return next;
 }
 
 /**
- * Remove a sheet -- never the last one.
+ * Remove a sheet -- never the last one that is shown.
  *
- * `SheetDocumentWriter::write()` throws on a document with no sheets, so an
- * editor that allowed it would produce a template that only fails at generation
- * time, where nobody is watching.
+ * `SheetDocumentWriter::write()` throws on a document with no sheets, and
+ * Excel opens no workbook whose sheets are all hidden, so an editor that
+ * allowed either would produce a file that only fails later, where nobody is
+ * watching. A formula that read the sheet becomes `#REF!`, as in Excel: naming
+ * a sheet the workbook has not is not a formula it can hold.
  */
 export function withoutSheet(doc: SheetDocumentDto, name: string): SheetDocumentDto {
-    if (!(name in doc.sheets) || Object.keys(doc.sheets).length <= 1) return doc;
+    if (!canDeleteSheet(doc, name)) return doc;
 
-    const sheets = { ...doc.sheets };
-    delete sheets[name];
+    const gone = (formula: string): string => mapReferences(formula, reference =>
+        isSheet(reference.sheet, name) ? REF_ERROR : null);
 
-    return { ...doc, sheets };
+    const sheets: Record<string, SheetDto> = {};
+    for (const [key, sheet] of Object.entries(doc.sheets)) {
+        if (key !== name) sheets[key] = withFormulas(sheet, gone);
+    }
+
+    const next = inOrder(withNameRanges({ ...doc, sheets }, gone), sheetNamesOf(doc).filter(key => key !== name));
+    if (doc.sheetStates && name in doc.sheetStates) {
+        const { [name]: _state, ...others } = doc.sheetStates;
+        next.sheetStates = others;
+        if (0 === Object.keys(others).length) delete next.sheetStates;
+    }
+
+    return next;
+}
+
+/** The sheet with every formula in its cells rewritten; a cell whose formula does not change stays the same object. */
+function withFormulas(sheet: SheetDto, rewrite: (formula: string) => string): SheetDto {
+    const cells: Record<string, SheetCellDto> = {};
+    for (const [ref, cell] of Object.entries(sheet.cells)) {
+        const formula = undefined === cell.formula ? undefined : rewrite(cell.formula);
+        cells[ref] = formula === cell.formula ? cell : { ...cell, formula };
+    }
+
+    return { ...sheet, cells };
+}
+
+/** The document with the range of every defined name rewritten. */
+function withNameRanges(doc: SheetDocumentDto, rewrite: (range: string) => string): SheetDocumentDto {
+    if (!doc.definedNames) return doc;
+
+    return {
+        ...doc,
+        definedNames: Object.fromEntries(Object.entries(doc.definedNames).map(([name, range]) => [name, rewrite(range)])),
+    };
 }
 
 /** A merge range resolved to numbers. Columns are INDEXES, not letters. */
@@ -961,31 +1111,118 @@ export function filterBodyRows(range: string): number[] {
 // and so does this. Shifting such a reference to whatever moved INTO that row
 // would be silently wrong: the formula would keep computing, on the wrong cell.
 
-/** What a reference to something deleted becomes -- Excel's own answer. */
 /** The marker that pins part of a reference against a move. */
 const ABSOLUTE = '$';
 
+/** What a reference to something deleted becomes -- Excel's own answer. */
 export const REF_ERROR = '#REF!';
 
-/**
- * A RANGE or a lone A1 reference, in ONE alternation.
- *
- * They must be matched together, and the backend's `RowExpansionMap` says the
- * same for its own reason. Here the reason is delete: matching only single
- * refs treats `SUM(B2:B3)` as two independent references, so deleting row 2
- * turns the START into `#REF!` and yields `SUM(#REF!:B2)`. Excel SHRINKS such
- * a range -- `SUM(B2:B2)` -- and reserves `#REF!` for a range deleted entirely.
- *
- * The trailing lookahead keeps `LOG10(` from reading as column LOG, row 10.
- */
-const A1_REFERENCE = /(\$?[A-Z]{1,3}\$?\d+):(\$?[A-Z]{1,3}\$?\d+)|\$?[A-Z]{1,3}\$?\d+(?![\d(])/g;
+/** The last row and the last column a sheet has. */
+const LAST_LINE = { row: 1_048_576, column: 16_384 } as const;
 
-/** Apply a rewrite to the parts of a formula that are NOT inside quotes. */
-function outsideQuotes(formula: string, rewrite: (chunk: string) => string): string {
-    return formula
-        .split(/("(?:[^"]|"")*")/)
-        .map(piece => (piece.startsWith('"') ? piece : rewrite(piece)))
-        .join('');
+/** One reference in a formula: a cell, a range, or whole columns or rows. */
+export interface WrittenReference {
+    /** The sheet it names, without its quotes; null for the formula's own sheet. */
+    readonly sheet: string | null;
+    /** The reference without the sheet's name, as written. */
+    readonly text: string;
+    /** The sheet's name as written, with its `!`; empty for the formula's own sheet. */
+    readonly prefix: string;
+    readonly from: string;
+    /** The other end of a range, or null for one cell. */
+    readonly to: string | null;
+}
+
+/**
+ * The pieces of a formula, in ONE alternation: what is passed over whole, and
+ * the references.
+ *
+ * A RANGE and a lone reference must be matched together, and the backend's
+ * `RowExpansionMap` says the same for its own reason. Here the reason is
+ * delete: matching only single refs treats `SUM(B2:B3)` as two independent
+ * references, so deleting row 2 turns the START into `#REF!` and yields
+ * `SUM(#REF!:B2)`. Excel SHRINKS such a range -- `SUM(B2:B2)` -- and reserves
+ * `#REF!` for a range deleted entirely.
+ *
+ * Passed over: quoted text, a `{var:..}` token, a table's `[Column]`, and a
+ * quoted sheet name with no reference behind it. A sheet's name is read with
+ * its reference, so a sheet called `Q1` or `Q1 plan` is a name and never a cell
+ * to move. The guards on both sides keep `LOG10(` from reading as column LOG,
+ * row 10, and `ITEMS2024` from holding a reference to `EMS2024`.
+ */
+const FORMULA_PIECE = new RegExp(
+    String.raw`"(?:[^"]|"")*"|\{[a-z]+:[^}]*\}`
+    + String.raw`|(?<![\p{L}\p{N}_.$\\])('(?:[^']|'')+'!|[^\s'"!(),;+\-*/^&=<>{}]+!)?`
+    + String.raw`(?:(\$?[A-Z]{1,3}\$?[1-9]\d*)(?::(\$?[A-Z]{1,3}\$?[1-9]\d*))?`
+    + String.raw`|(\$?[A-Z]{1,3}):(\$?[A-Z]{1,3})|(\$?[1-9]\d*):(\$?[1-9]\d*))(?![\p{L}\p{N}_(.!])`
+    + String.raw`|'(?:[^']|'')+'!?|\[[^\]]*\]`,
+    'giu',
+);
+
+/** The formula with each reference replaced by what `rewrite` answers; null leaves that one as written. */
+export function mapReferences(formula: string, rewrite: (reference: WrittenReference) => string | null): string {
+    return formula.replace(FORMULA_PIECE, (whole: string, ...found: (string | undefined)[]) => {
+        const [prefix = '', cell, cellTo, column, columnTo, row, rowTo] = found;
+        const from = cell ?? column ?? row;
+        if (undefined === from) return whole;
+        const to = cellTo ?? columnTo ?? rowTo ?? null;
+        // `XYZ100` is past the last column, so it is a name and not a cell.
+        if (![from, to ?? from].every(isOnASheet)) return whole;
+
+        const named = prefix.slice(0, -1);
+
+        return rewrite({
+            sheet: '' === prefix ? null : named.startsWith("'") ? named.slice(1, -1).replace(/''/g, "'") : named,
+            text: whole.slice(prefix.length),
+            prefix, from, to,
+        }) ?? whole;
+    });
+}
+
+/** Whether a reference names this sheet; Excel's sheet names do not differ by case alone. */
+function isSheet(named: string | null, name: string): boolean {
+    return null !== named && named.toLowerCase() === name.toLowerCase();
+}
+
+/**
+ * A sheet's name as a formula writes it: in quotes unless it can only be a name.
+ *
+ * `2024!A1` and `Q1!A1` are not formulas Excel reads; a name it would take for
+ * a number, a cell or its own row and column shorthand is quoted, with an
+ * embedded quote doubled.
+ */
+export function sheetLabel(name: string): string {
+    const bare = /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) && !/^(?:[A-Z]{1,3}\d+|R\d*(?:C\d*)?|C\d*|TRUE|FALSE)$/i.test(name);
+
+    return bare ? name : `'${name.replace(/'/g, "''")}'`;
+}
+
+/** One end of a reference in parts; a whole column has no row and a whole row no column. */
+interface ReferenceEnd {
+    columnPin: string;
+    column: number | null;
+    rowPin: string;
+    row: number | null;
+}
+
+function readEnd(ref: string): ReferenceEnd | null {
+    const match = /^(?:(\$?)([A-Z]{1,3}))?(?:(\$?)([1-9]\d*))?$/.exec(ref.toUpperCase());
+    if (!match || '' === match[0]) return null;
+
+    return {
+        columnPin: match[1] ?? '', column: undefined === match[2] ? null : columnToIndex(match[2]),
+        rowPin: match[3] ?? '', row: undefined === match[4] ? null : Number(match[4]),
+    };
+}
+
+function writeEnd(end: ReferenceEnd): string {
+    return end.columnPin + (null === end.column ? '' : indexToColumn(end.column)) + end.rowPin + (end.row ?? '');
+}
+
+function isOnASheet(ref: string): boolean {
+    const end = readEnd(ref);
+
+    return null !== end && (end.column ?? 1) <= LAST_LINE.column && (end.row ?? 1) <= LAST_LINE.row;
 }
 
 /** Where an index lands, or null when the thing it named was deleted. */
@@ -1007,27 +1244,13 @@ export function shiftRef(ref: string, axis: 'row' | 'column', at: number, delta:
 
 /** Rebuild one reference with a different index on `axis`, keeping its `$` markers. */
 function mapRef(ref: string, axis: 'row' | 'column', map: (index: number) => number | null): string | null {
-    const match = /^(\$?)([A-Z]{1,3})(\$?)(\d+)$/.exec(ref.toUpperCase());
-    if (!match) return ref;
-    const [, colAbs, letters, rowAbs, digits] = match;
+    const end = readEnd(ref);
+    const index = end?.[axis] ?? null;
+    // Whole columns do not change when rows move, nor whole rows when columns do.
+    if (!end || null === index) return ref;
+    const moved = map(index);
 
-    if (axis === 'row') {
-        const row = map(Number(digits));
-
-        return null === row ? null : `${colAbs}${letters}${rowAbs}${row}`;
-    }
-
-    const column = map(columnToIndex(letters));
-
-    return null === column ? null : `${colAbs}${indexToColumn(column)}${rowAbs}${digits}`;
-}
-
-/** One reference's position on `axis`, or null when it is not a reference. */
-function axisIndex(ref: string, axis: 'row' | 'column'): number | null {
-    const match = /^\$?([A-Z]{1,3})\$?(\d+)$/.exec(ref.toUpperCase());
-    if (!match) return null;
-
-    return axis === 'row' ? Number(match[2]) : columnToIndex(match[1]);
+    return null === moved ? null : writeEnd({ ...end, [axis]: moved });
 }
 
 /**
@@ -1037,32 +1260,45 @@ function axisIndex(ref: string, axis: 'row' | 'column'): number | null {
  * On delete a start sitting ON the deleted line stays put -- whatever moved up
  * into that line is now the range's first member -- while the end shrinks. Only
  * when the end falls BELOW the start has the whole range gone, and that is the
- * one case Excel answers `#REF!` for.
+ * one case Excel answers `#REF!` for. A range written from its far corner keeps
+ * its corners where they were written.
  */
 function shiftFormulaRange(
     from: string, to: string, axis: 'row' | 'column', at: number, delta: number,
 ): string | null {
-    const first = axisIndex(from, axis);
-    const last = axisIndex(to, axis);
-    if (null === first || null === last) return `${from}:${to}`;
+    const ends = [readEnd(from)?.[axis] ?? null, readEnd(to)?.[axis] ?? null];
+    if (null === ends[0] || null === ends[1]) return `${from}:${to}`;
 
-    const start = delta > 0 ? (first >= at ? first + delta : first) : (first > at ? first + delta : first);
-    const end = delta > 0 ? (last >= at ? last + delta : last) : (last >= at ? last + delta : last);
+    const first = Math.min(ends[0], ends[1]);
+    const last = Math.max(ends[0], ends[1]);
+    const start = first > at || (delta > 0 && first === at) ? first + delta : first;
+    // A range that reaches the sheet's last line still ends there.
+    const end = Math.min(last >= at ? last + delta : last, LAST_LINE[axis]);
     if (end < start) return null;
 
-    const shiftedFrom = mapRef(from, axis, () => start);
-    const shiftedTo = mapRef(to, axis, () => end);
+    const reversed = ends[0] > ends[1];
 
-    return null === shiftedFrom || null === shiftedTo ? null : `${shiftedFrom}:${shiftedTo}`;
+    return `${mapRef(from, axis, () => (reversed ? end : start))}:${mapRef(to, axis, () => (reversed ? start : end))}`;
 }
 
-/** Rewrite every reference in a formula. A reference to a deleted line becomes `#REF!`. */
-export function shiftFormula(formula: string, axis: 'row' | 'column', at: number, delta: number): string {
-    return outsideQuotes(formula, chunk =>
-        chunk.replace(A1_REFERENCE, (whole: string, from?: string, to?: string) =>
-            (undefined !== from && undefined !== to
-                ? shiftFormulaRange(from, to, axis, at, delta)
-                : shiftRef(whole, axis, at, delta)) ?? REF_ERROR));
+/**
+ * Rewrite the references in a formula across an insert or delete. A reference
+ * to a deleted line becomes `#REF!`.
+ *
+ * `moves` says which references point into the sheet the lines changed on, by
+ * the sheet they name (null for none): those that name none, unless told
+ * otherwise. A reference to another sheet's row 5 is still row 5 there.
+ */
+export function shiftFormula(
+    formula: string, axis: 'row' | 'column', at: number, delta: number,
+    moves: (sheet: string | null) => boolean = sheet => null === sheet,
+): string {
+    return mapReferences(formula, ({ sheet, prefix, from, to }) => {
+        if (!moves(sheet)) return null;
+        const moved = null === to ? shiftRef(from, axis, at, delta) : shiftFormulaRange(from, to, axis, at, delta);
+
+        return null === moved ? REF_ERROR : prefix + moved;
+    });
 }
 
 /**
@@ -1102,38 +1338,93 @@ export function shiftRange(range: string, axis: 'row' | 'column', at: number, de
     return single && from === to ? from : `${from}:${to}`;
 }
 
-/** Rebuild every part of a sheet across one insert or delete. */
-function shiftSheet(sheet: SheetDto, axis: 'row' | 'column', at: number, delta: number): SheetDto {
+/** One insert (`delta` 1) or delete (`delta` -1) of a row or a column. */
+interface LineChange {
+    readonly axis: 'row' | 'column';
+    readonly at: number;
+    readonly delta: 1 | -1;
+}
+
+/** A map keyed by row number or column letter, each entry moved with its line; undefined when none is left. */
+function shiftKeys<T>(map: Record<string, T> | undefined, { axis, at, delta }: LineChange): Record<string, T> | undefined {
+    const out: Record<string, T> = {};
+    for (const [line, stated] of Object.entries(map ?? {})) {
+        const moved = shiftIndex('row' === axis ? Number(line) : columnToIndex(line), at, delta);
+        if (null !== moved) out['row' === axis ? String(moved) : indexToColumn(moved)] = stated;
+    }
+
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Where "from this column to the last" starts after the change: a run that loses its first column starts at the next. */
+function shiftStart(column: string, { at, delta }: LineChange): string | null {
+    const index = columnToIndex(column);
+    const moved = index > at || (delta > 0 && index === at) ? index + delta : index;
+
+    return moved > LAST_LINE.column ? null : indexToColumn(moved);
+}
+
+/** The print settings that name rows and columns, moved with them. */
+function shiftPrint(print: SheetPrintDto, change: LineChange): SheetPrintDto {
+    const { axis, at, delta } = change;
+    const next: { -readonly [K in keyof SheetPrintDto]: SheetPrintDto[K] } = { ...print };
+
+    for (const key of ['area', 'titleRows', 'titleColumns'] as const) {
+        const left = (print[key] ?? '').split(',').map(range => shiftFormula(range, axis, at, delta))
+            .filter(range => '' !== range && REF_ERROR !== range);
+        if (left.length > 0) next[key] = left.join(','); else delete next[key];
+    }
+
+    const breaks = 'row' === axis ? 'rowBreaks' : 'columnBreaks';
+    // A break stands before the line AFTER the one it names, and goes with that line.
+    const kept = (print[breaks] ?? []).map(line => shiftIndex(line + 1, at, delta))
+        .filter((line): line is number => null !== line && line > 1).map(line => line - 1);
+    if (kept.length > 0) next[breaks] = [...new Set(kept)]; else delete next[breaks];
+
+    return next;
+}
+
+/** Rebuild every part of a sheet across one insert or delete. `name` is the sheet's own, for formulas that say it. */
+function shiftSheet(sheet: SheetDto, change: LineChange, name?: string): SheetDto {
+    const { axis, at, delta } = change;
     const isRow = axis === 'row';
+    const here = (named: string | null): boolean => null === named || (undefined !== name && isSheet(named, name));
+    const shifted = (formula: string): string => shiftFormula(formula, axis, at, delta, here);
 
     const cells: Record<string, SheetCellDto> = {};
     for (const [ref, cell] of Object.entries(sheet.cells)) {
         const moved = shiftRef(ref, axis, at, delta);
         // The cell itself was on the deleted line -- it goes with it.
         if (null === moved) continue;
-        cells[moved] = undefined === cell.formula
-            ? cell
-            : { ...cell, formula: shiftFormula(cell.formula, axis, at, delta) };
+        cells[moved] = undefined === cell.formula ? cell : { ...cell, formula: shifted(cell.formula) };
+        if (undefined !== cell.arrayRange) {
+            cells[moved] = { ...cells[moved], arrayRange: shiftRange(cell.arrayRange, axis, at, delta) ?? moved };
+        }
     }
 
     const next: SheetDto = { ...sheet, cells };
+    const set = <K extends keyof SheetDto>(key: K, stated: SheetDto[K] | undefined): void => {
+        if (undefined === stated) delete next[key]; else next[key] = stated;
+    };
 
-    // Sizes are keyed by the line itself, so they simply move or vanish.
-    if (isRow && sheet.rowHeights) {
-        const heights: Record<string, number> = {};
-        for (const [row, px] of Object.entries(sheet.rowHeights)) {
-            const moved = shiftIndex(Number(row), at, delta);
-            if (null !== moved) heights[String(moved)] = px;
+    // What belongs to a line itself simply moves with it or goes.
+    if (isRow) {
+        set('rowHeights', shiftKeys(sheet.rowHeights, change));
+        set('fittedRowHeights', shiftKeys(sheet.fittedRowHeights, change));
+        set('rowStyles', shiftKeys(sheet.rowStyles, change));
+        const hidden = (sheet.hiddenRows ?? []).map(row => shiftIndex(row, at, delta)).filter(row => null !== row);
+        set('hiddenRows', hidden.length > 0 ? hidden : undefined);
+    } else {
+        set('columnWidths', shiftKeys(sheet.columnWidths, change));
+        set('columnStyles', shiftKeys(sheet.columnStyles, change));
+        const hidden = (sheet.hiddenColumns ?? []).map(column => shiftIndex(columnToIndex(column), at, delta))
+            .filter(column => null !== column).map(indexToColumn);
+        set('hiddenColumns', hidden.length > 0 ? hidden : undefined);
+        if (sheet.hiddenColumnsFrom) set('hiddenColumnsFrom', shiftStart(sheet.hiddenColumnsFrom, change) ?? undefined);
+        if (sheet.columnStylesFrom) {
+            const column = shiftStart(sheet.columnStylesFrom.column, change);
+            set('columnStylesFrom', null === column ? undefined : { ...sheet.columnStylesFrom, column });
         }
-        if (Object.keys(heights).length > 0) next.rowHeights = heights; else delete next.rowHeights;
-    }
-    if (!isRow && sheet.columnWidths) {
-        const widths: Record<string, number> = {};
-        for (const [letter, width] of Object.entries(sheet.columnWidths)) {
-            const moved = shiftIndex(columnToIndex(letter), at, delta);
-            if (null !== moved) widths[indexToColumn(moved)] = width;
-        }
-        if (Object.keys(widths).length > 0) next.columnWidths = widths; else delete next.columnWidths;
     }
 
     if (sheet.merges) {
@@ -1160,49 +1451,103 @@ function shiftSheet(sheet: SheetDto, axis: 'row' | 'column', at: number, delta: 
         const validations: Record<string, SheetValidationDto> = {};
         for (const [range, rule] of Object.entries(sheet.validations)) {
             const moved = shiftRange(range, axis, at, delta);
-            if (null !== moved) validations[moved] = rule;
+            if (null !== moved) validations[moved] = withBounds(rule, shifted);
         }
         if (Object.keys(validations).length > 0) next.validations = validations; else delete next.validations;
+    }
+
+    if (sheet.conditionals) {
+        const conditionals: Record<string, ConditionalDto[]> = {};
+        for (const [range, rules] of Object.entries(sheet.conditionals)) {
+            const moved = shiftRange(range, axis, at, delta);
+            // Two ranges a delete makes one keep the rules of both, in their order.
+            if (null !== moved) conditionals[moved] = [...(conditionals[moved] ?? []), ...rules];
+        }
+        set('conditionals', Object.keys(conditionals).length > 0 ? conditionals : undefined);
+    }
+
+    if (sheet.print) {
+        const print = shiftPrint(sheet.print, change);
+        set('print', Object.keys(print).length > 0 ? print : undefined);
     }
 
     return next;
 }
 
+/** A rule whose limits name cells, with those rewritten; a plain number, a date or a time is left as written. */
+function withBounds(rule: SheetValidationDto, rewrite: (formula: string) => string): SheetValidationDto {
+    const next = { ...rule };
+    for (const key of ['min', 'max'] as const) {
+        const bound = rule[key];
+        if (undefined !== bound && /[A-Z]\$?\d/i.test(bound)) next[key] = rewrite(bound);
+    }
+
+    return next;
+}
+
+/** One insert or delete on a sheet, with every formula and defined name of the WORKBOOK that points into it. */
+function withLineChange(doc: SheetDocumentDto, name: string, change: LineChange): SheetDocumentDto {
+    if (!(name in doc.sheets) || change.at < 1) return doc;
+
+    const shifted = (formula: string): string =>
+        shiftFormula(formula, change.axis, change.at, change.delta, sheet => isSheet(sheet, name));
+
+    const sheets: Record<string, SheetDto> = {};
+    for (const [key, sheet] of Object.entries(doc.sheets)) {
+        sheets[key] = key === name ? shiftSheet(sheet, change, name) : withFormulas(sheet, shifted);
+    }
+
+    return withNameRanges({ ...doc, sheets }, shifted);
+}
+
+/** Insert a blank row or column into one sheet of a workbook, before line `at` (a column by its number). */
+export function withLineInserted(doc: SheetDocumentDto, sheet: string, axis: 'row' | 'column', at: number): SheetDocumentDto {
+    return withLineChange(doc, sheet, { axis, at, delta: 1 });
+}
+
+/** Delete a row or column from one sheet of a workbook. */
+export function withLineDeleted(doc: SheetDocumentDto, sheet: string, axis: 'row' | 'column', at: number): SheetDocumentDto {
+    return withLineChange(doc, sheet, { axis, at, delta: -1 });
+}
+
 /** Insert a blank row, pushing `row` and everything under it down. */
 export function withInsertedRow(sheet: SheetDto, row: number): SheetDto {
-    return row < 1 ? sheet : shiftSheet(sheet, 'row', row, 1);
+    return row < 1 ? sheet : shiftSheet(sheet, { axis: 'row', at: row, delta: 1 });
 }
 
 /** Delete a row, pulling everything under it up. */
 export function withDeletedRow(sheet: SheetDto, row: number): SheetDto {
-    return row < 1 ? sheet : shiftSheet(sheet, 'row', row, -1);
+    return row < 1 ? sheet : shiftSheet(sheet, { axis: 'row', at: row, delta: -1 });
 }
 
 /** Insert a blank column, pushing `column` and everything right of it along. */
 export function withInsertedColumn(sheet: SheetDto, column: string): SheetDto {
     const index = columnToIndex(column.toUpperCase());
 
-    return index < 1 ? sheet : shiftSheet(sheet, 'column', index, 1);
+    return index < 1 ? sheet : shiftSheet(sheet, { axis: 'column', at: index, delta: 1 });
 }
 
 /** Delete a column, pulling everything right of it back. */
 export function withDeletedColumn(sheet: SheetDto, column: string): SheetDto {
     const index = columnToIndex(column.toUpperCase());
 
-    return index < 1 ? sheet : shiftSheet(sheet, 'column', index, -1);
+    return index < 1 ? sheet : shiftSheet(sheet, { axis: 'column', at: index, delta: -1 });
 }
 
 /**
- * Empty every cell in a range, leaving the layout alone.
+ * Empty every cell in a range, leaving its look and the layout alone.
  *
- * Contents only: merges, sizes, filters and form elements describe the SHAPE
- * of the sheet, and an author clearing three cells has not asked to dismantle
- * the table around them.
+ * Contents only, as Excel's Delete key: a cell keeps its colours, borders and
+ * number format, and merges, sizes, filters and form elements describe the
+ * SHAPE of the sheet, which an author clearing three cells has not asked to
+ * dismantle.
  */
 export function withClearedRange(sheet: SheetDto, range: string): SheetDto {
     const cells = { ...sheet.cells };
     for (const ref of refsInRange(range.includes(':') ? range : `${range}:${range}`)) {
-        delete cells[ref];
+        if (!(ref in cells)) continue;
+        const left = inputToCell('', cells[ref]);
+        if (null === left) delete cells[ref]; else cells[ref] = left;
     }
 
     return { ...sheet, cells };
@@ -1446,21 +1791,21 @@ export function borderStateIn(sheet: SheetDto, range: string): BorderState {
  * than wrapping round to a cell nobody meant.
  */
 export function offsetFormula(formula: string, rows: number, columns: number): string {
-    const move = (ref: string): string => {
-        const match = /^(\$?)([A-Z]{1,3})(\$?)(\d+)$/.exec(ref.toUpperCase());
-        if (!match) return ref;
-        const [, colAbs, letters, rowAbs, digits] = match;
+    const move = (ref: string): string | null => {
+        const end = readEnd(ref);
+        if (!end) return ref;
+        const column = null === end.column || ABSOLUTE === end.columnPin ? end.column : end.column + columns;
+        const row = null === end.row || ABSOLUTE === end.rowPin ? end.row : end.row + rows;
 
-        const column = ABSOLUTE === colAbs ? columnToIndex(letters) : columnToIndex(letters) + columns;
-        const row = ABSOLUTE === rowAbs ? Number(digits) : Number(digits) + rows;
-        if (column < 1 || row < 1) return REF_ERROR;
-
-        return `${colAbs}${indexToColumn(column)}${rowAbs}${row}`;
+        return (column ?? 1) < 1 || (row ?? 1) < 1 ? null : writeEnd({ ...end, column, row });
     };
 
-    return outsideQuotes(formula, chunk =>
-        chunk.replace(A1_REFERENCE, (whole: string, from?: string, to?: string) =>
-            (undefined !== from && undefined !== to ? `${move(from)}:${move(to)}` : move(whole))));
+    return mapReferences(formula, ({ prefix, from, to }) => {
+        const [start, end] = [move(from), null === to ? '' : move(to)];
+        if (null === start || null === end) return REF_ERROR;
+
+        return prefix + start + (null === to ? '' : `:${end}`);
+    });
 }
 
 /**
