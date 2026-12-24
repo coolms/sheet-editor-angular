@@ -14,22 +14,93 @@ predate this file would be a worse record than not having them.
 - **A cell that goes off the page stores nothing it was not given**: with a filter on, Ctrl+Z after deleting a row could
   write the text of the selected cell over the value of a row the filter hides. The same with a cell that became a tick
   box again by Ctrl+Y.
-
+- **The short date is shown in the person's date format**, as in Excel, where the format of a file only says "short
+  date": the date format and clock of the profile, on the grid, while a cell is edited and for what is typed or pasted.
+  Short date, and Short date and time, are in the Format menu. A date is read in the order its cell shows: a cell that
+  puts the month first took `03/05/2026` for the third of May. The month's name, a time and a year of two digits are
+  read too; before, a date typed so became text.
+- **The font and size boxes always say what a cell is written in**, its own font or the workbook's. Choosing the
+  workbook's font takes the cell's own away.
+- **A workbook that states no row height gets the one its font needs**, as in Excel.
+- **The keys that go further than one cell**: Ctrl with an arrow goes to the edge of the filled block, Home to the start
+  of the row, Ctrl+Home to the first cell and Ctrl+End to the last one in use, Page Up and Page Down by a screen, and
+  End followed by an arrow does what Ctrl with it does. With Shift each extends the selection. Held rows and columns are
+  left out of a screen and of Home; pressed again, Home goes to the first column of all. Where nothing more is filled
+  the edge is that of the grid as it is drawn, not row 1048576.
+- **The arrows, Enter and Tab leave a merged cell and a checkbox**: they stopped at the first, and a checkbox took no
+  such key at all.
+- **Hidden sheets, rows and columns stay hidden, and can be hidden and shown again**: the sheets to choose from are those
+  shown, with Hide sheet and Unhide sheet beside them; a right-click on a row or column header opens its menu with Hide
+  and Unhide; a double line marks where something is hidden. The keys go over what is hidden, formulas still read it, and
+  a merged cell is drawn in the part of it that is shown.
+- **A cell's link can be followed**: Ctrl+click, or the cell's menu. A web address opens in a tab of its own; a place in
+  the workbook (`#Sheet2!A1`, `#'Next year'!B2:C4`, a name) is gone to and selected, however far down it is. The hint of
+  the cell says where its link leads.
+- **A cell takes only a link that a save keeps**: an address by the rule every client shares (`linkMayLead`: `http`,
+  `https`, `mailto`, `tel`), a place that is in the workbook, or a template's token. Any other is refused with the
+  reason, and stays in the box to be put right. Needs `@coolms/ui-client` 0.1.0-alpha.32 or later.
+- **Find shows a match that is far from the screen**, and a sheet chosen while another was scrolled down opens at its
+  start: both left an empty pane.
+- **Names that start with `_xlnm.`** are the spreadsheet's own and are refused for a range.
+- **The cell the keys go to is always seen whole**: going up or left it stopped under the headers and the held rows and
+  columns, and a sheet whose title is wider than the screen opened moved to the side.
+- **On a phone the sheets have a row of their own** under the file's name: their buttons lay under Undo and Close.
+- **A cell is drawn with its whole format, as in Excel**: single, double and accounting lines under the text, a line
+  through it, raised and lowered text, indents, text turned to any angle or set one letter under the other, text shrunk
+  to its column, repeated over it, spread over its width or centred across the empty cells beside it, text in several
+  looks, all 17 pattern fills, lines from corner to corner and every line style. Numbers stand on the right, TRUE,
+  FALSE and errors in the middle, and text at the bottom of its row, unless the cell says otherwise.
+- **Text wider than its cell runs on over the empty cells beside it, as in Excel**: from its own side, up to a cell with
+  something in it, a merged cell, the edge of a held part or the end of the sheet, and the lines it crosses are not
+  drawn. What does not fit is cut off at the far end, not at the text's start.
+- **A number, a date, TRUE or an error too wide for its column is shown as # marks**, never as digits cut off at one
+  end; the cell itself still says it whole.
+- **A workbook is drawn in its own fonts on any machine**: the faces it uses are fetched under the names it has for
+  them (a Calibri cell gets the face made to Calibri's measure), each once, so its columns hold what they hold in
+  Excel. A font nobody ships stays this machine's own.
+- **A row's and a column's own format is drawn and kept**: an empty cell looks as its row or column does, what is typed
+  there takes that look, and taking the format off one cell leaves the row's as it was.
+- **A cell that names no font is drawn in the workbook's own.**
+- **Rows and columns have exactly the size the workbook gives them**: a stated height, the height Excel fitted a row to,
+  the sheet's usual row and column, and column widths as Excel draws them (a stored width of 9.14 is 64 pixels). A row
+  with no height is fitted to its largest text, its broken lines and its turned text, and fitted again when a cell of it
+  changes. A merged cell does not make its row taller.
+- **A sheet with many tall rows or wide columns no longer scrolls into an empty grid.**
+- **Digits kept as text are shown as they were typed** (`007`), and text only a program reads as a number (`0x1F`) stays
+  text.
 - **Nothing is taken as saved that was not**: a cell typed into while a save was on its way counted as saved though the
   save did not hold it. It stays unsaved now. Drawn in a page, which takes the file as saved after every save, the editor
   takes no typing while one is on its way.
-
 - **Selecting a cell never changes it**: a formula was replaced by its result, and a formatted number by the text drawn for
   it, when the selection moved on before the focus did: with an arrow key, by dragging, Shift and a click, a row's or a
   column's header, or a pasted block. What was typed is now kept when a header is pressed next, and Delete on a selected
   column no longer empties the cell the cursor was in. A number or a result typed again just as the cell shows it is
   stored as typed. F2, a double click or a second tap after a drag,
   Shift and a click or a press on a header edits what the cell stores, not what it shows.
+- **Typing on a selected cell replaces what is in it**, as in Excel, where it was added to the end before. F2, a double click
+  and a second tap edit what is there. After a press on a header it goes into the first cell of that column or row, not
+  into the cell that still has the cursor. Escape ends the editing and leaves the cell selected.
 - **A formula that is only selected is never changed by a click or by Enter**: with `=A1*B2` selected, a click on another
   cell wrote that cell in the place of `B2`, and Enter on a formula that ends with a name took the function offered for it.
   A click writes into a formula, and functions are offered, only while it is being edited; one only opened keeps its
   references until something is changed in it. The same after Escape, and after another box took the focus: a click on a
   cell then goes to that cell.
+- **A click swaps only a reference that a click put in**: with `=A1*B3` typed, a click on C5 to be done with it made it
+  `=A1*C5`. A reference that was typed now stays, the formula is stored and the click goes to that cell, as in Excel. The
+  one clicked last is still swapped by the next click, and so is one selected in the text of the formula. In a range begun
+  by typing (`=SUM(A1:`) only the end that is clicked moves, and Shift and a click no longer grow a range from a cell
+  clicked for another formula.
+- **A click on the cell a selection ends at closes the selection**: after Shift and an arrow it stayed, and Delete then
+  cleared all of it.
+- **A typed formula never damages the workbook**: Excel reports a file as damaged when it cannot read one formula in it.
+  Brackets left open are closed when the cell is left (`=SUM(B3` is stored as `=SUM(B3)`), as Excel does; a semicolon
+  between arguments, which this editor always understood, is stored as the comma the file format asks for; and a formula
+  that ends in the middle (`=A1+`), or has a decimal comma (`=1,5`, `=SUM(1,5;2)`), stays in the cell as text until it is
+  put right. The function list opened over a
+  half-written formula still goes on where the caret was.
+- **Escape on a cell never closes the editor**: with nothing to take back it does nothing, as in Excel. Pressed twice, to
+  leave a cell and once more out of habit, it asked whether to discard the changes, and closed the editor on a yes. A
+  file open for reading still closes with it.
 - **A workbook keeps the order of its sheets and which are hidden**: the sheets stand as the workbook has them (one named
   with a number no longer comes first), a renamed sheet stays in its place and stays hidden, and the last sheet that is
   shown is never deleted.
@@ -48,8 +119,8 @@ predate this file would be a worse record than not having them.
   for a number or a cell is written in quotes.
 - **General numbers fit their column, as in Excel**: as many decimals as fit, then scientific (1.23E+11) once the whole part does not; never more than 11 characters, however wide the column.
 - **Editing a cell as in Excel**: a double click edits the cell with the caret where it was clicked; Enter on a selected cell commits and moves down, and F2, a double click or typing start the edit; the bottom bar shows Ready or Edit. On a phone a tap selects and a second tap edits, and the keyboard comes up only for the edit.
-- **Numbers as Excel shows them**: a number is shown at 15 significant digits (a stored 40.299999999999997 reads 40.3), in General and before a mask, and a mask rounds half away from zero on the decimal digits (2.005 under 0.00 reads 2.01). The stored value, what is edited and what is saved stay exactly as the file holds them.
-- **The note on opening a workbook lists each item a save would change on a line of its own**: in the order the server gives, with what its count counts ("print settings: 8 sheets", "hidden columns: 1 column"), so a line goes when its item is kept.
+- **Numbers as Excel shows them**: a number is shown at 15 significant digits (a stored 87.299999999999997 reads 87.3), in General and before a mask, and a mask rounds half away from zero on the decimal digits (2.005 under 0.00 reads 2.01). The stored value, what is edited and what is saved stay exactly as the file holds them.
+- **The note on opening a workbook lists each item a save would change on a line of its own**: in the order the server gives, with what its count counts ("print settings: 4 sheets", "hidden columns: 1 column"), so a line goes when its item is kept.
 
 - **The note on opening a workbook says what a save does**: its first line reads "Saving here will change this file:", above what a save would remove or change.
 

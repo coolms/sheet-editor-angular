@@ -23,5 +23,6 @@ export * from './formula/ast';
 export * from './formula/tokenise';
 export * from './formula/parse';
 export * from './formula/functions';
+export * from './formula/finish';
 export * from './formula/evaluate';
 export * from './formula/helper';

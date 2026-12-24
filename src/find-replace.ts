@@ -17,7 +17,7 @@
  * mistake waiting to be made by someone who did not know they were writing one.
  */
 import {
-    cellToInput, columnToIndex, inputToCell, parseRef, type SheetDto,
+    cellToInput, columnToIndex, inputToCell, parseRef, putCell, type SheetDto,
 } from './sheet-document.model';
 
 export interface FindOptions {
@@ -136,12 +136,7 @@ export function withReplacedIn(
     if (after === before) return sheet;
 
     const cells = { ...sheet.cells };
-    const next = inputToCell(after, cells[ref]);
-    if (null === next) {
-        delete cells[ref];
-    } else {
-        cells[ref] = next;
-    }
+    putCell(cells, sheet, ref, inputToCell(after, cells[ref]));
 
     return { ...sheet, cells };
 }
@@ -173,12 +168,7 @@ export function withReplacedAll(
         // Through `inputToCell`, so a replaced formula is still a formula, a
         // replaced date still lands as a serial, and the cell's formatting
         // survives -- a replacement changes TEXT, not the look of the table.
-        const next = inputToCell(after, cells[ref]);
-        if (null === next) {
-            delete cells[ref];
-        } else {
-            cells[ref] = next;
-        }
+        putCell(cells, sheet, ref, inputToCell(after, cells[ref]));
         count += 1;
     }
 

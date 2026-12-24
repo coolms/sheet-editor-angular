@@ -1,13 +1,14 @@
 import { vi } from 'vitest';
 import { HttpClientTestingModule, HttpTestingController, TestRequest } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
-import { ConfirmDialogService, NativeDialogService, ToastService } from '@coolms/ui-angular';
+import { ConfirmDialogService, NativeDialogService, ToastService, UserCalendarPreferencesService } from '@coolms/ui-angular';
 import { SHEET_EDITOR_STATE, SheetEditorDialogComponent, locationOf } from './sheet-editor-dialog.component';
-import { columnWidthFromPx, columnWidthToPx, gridExtent, indexToColumn } from './sheet-document.model';
+import { columnWidthFromPx, columnWidthToPx, gridExtent, indexToColumn, type SheetDto, withClearedRange } from './sheet-document.model';
 import { dateToSerial } from './number-format';
 import { caretAt, isSecondTap } from './caret-at';
 
@@ -29,6 +30,13 @@ const prefs = {
         this.writes.push([key, state]);
     },
     reset(): void { this.pages = {}; this.writes = []; },
+};
+
+/** The person's date format and clock, as their profile gives them. */
+const calendar = {
+    dateFormat: signal('yyyy-MM-dd'),
+    timeFormat: signal<'12h' | '24h'>('24h'),
+    ensureLoaded: vi.fn(() => of(null)),
 };
 
 describe('SheetEditorDialogComponent', () => {
@@ -125,9 +133,12 @@ describe('SheetEditorDialogComponent', () => {
                 { provide: DIALOG_DATA, useValue: { node: { path: '/docs/.templates/invoice.dsheet', name: 'invoice.dsheet', mimeType: 'application/x-coolms-sheet+json' } } },
                 { provide: DialogRef, useValue: { close: (): void => {} } },
                 { provide: UserPreferencesService, useValue: prefs },
+                { provide: UserCalendarPreferencesService, useValue: calendar },
             ],
         });
         prefs.reset();
+        calendar.dateFormat.set('yyyy-MM-dd');
+        calendar.ensureLoaded.mockClear();
 
         // The manifest is what turns a node path into a content URL; without it
         // the component never issues a request and every expectation below
@@ -163,6 +174,446 @@ describe('SheetEditorDialogComponent', () => {
         // The padding is what makes it an editor: there is somewhere below the
         // last used cell to add another line.
         expect(cellInput(fixture, 'A9')).not.toBeNull();
+    });
+
+    describe('a cell is drawn as Excel draws it', () => {
+        function open(sheet: Record<string, unknown>, more: Record<string, unknown> = {}): ReturnType<typeof makeFixture> {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: sheet }, ...more });
+            fixture.detectChanges();
+
+            return fixture;
+        }
+        const look = (fixture: ReturnType<typeof makeFixture>, ref: string): CSSStyleDeclaration =>
+            getComputedStyle(fixture.nativeElement.querySelector(`td [aria-label="${ref}"]`));
+        const box = (fixture: ReturnType<typeof makeFixture>, ref: string): HTMLElement =>
+            cellInput(fixture, ref)!.closest('td')!;
+
+        it('puts a number on the right, an error in the middle, digits kept as text on the left', () => {
+            const fixture = open({
+                cells: {
+                    A1: { value: '12.5' }, A2: { value: 'twelve' }, A3: { formula: 'A1*2' }, A4: { formula: '1/0' },
+                    A5: { value: '007', valueType: 'text' }, A6: { value: '12', numberFormat: '@' }, A7: { value: '12', valueType: 'text' },
+                    A8: { formula: 'A1>1' }, A9: { value: '12', align: 'left' },
+                },
+            });
+            expect(['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9'].map(ref => look(fixture, ref).textAlign.replace('start', 'left')))
+                .toEqual(['right', 'left', 'right', 'center', 'left', 'left', 'left', 'center', 'left']);
+            expect(cellInput(fixture, 'A5')!.value, 'as it was typed').toBe('007');
+        });
+
+        it('draws lines under and through the text of the control itself', () => {
+            const fixture = open({ cells: { A1: { value: 'gone', underline: 'double', strike: true } } });
+            expect(look(fixture, 'A1').textDecorationLine).toBe('underline line-through');
+            expect(look(fixture, 'A1').textDecorationStyle).toBe('double');
+        });
+
+        /**
+         * Rows 170, 171, 179 and 180 of a purchases list Excel wrote, as rows 1 to 4: their formats as the server sends
+         * them, their words made neutral.
+         */
+        describe('a purchases list from Excel', () => {
+            const struck = { color: '#70AD47', strike: true };
+            const link = { link: 'https://example.test/profile/1', underline: 'single' };
+            const purchases = (): Record<string, unknown> => ({
+                cells: {
+                    A1: { value: 'Filter housing', ...struck }, B1: { value: '06E 115 405 C', numberFormat: '@', ...struck },
+                    C1: { value: 'With the gasket', ...struck }, D1: { value: '178.6', ...struck }, E1: { value: '1', ...struck },
+                    F1: { formula: 'PRODUCT(D1:E1)', ...struck }, I1: { value: 'A seller', ...link, ...struck },
+                    C2: { value: 'Bolt N 102 090 09', ...struck, runs: [{ text: 'Bolt ', ...struck }, { text: 'N 102 090 09', bold: true, ...struck }] },
+                    D2: { value: '0.72', ...struck },
+                    A3: { value: 'Pump' }, B3: { value: '412', numberFormat: '@' }, D3: { value: '40.26' }, E3: { value: '6' },
+                    F3: { formula: 'PRODUCT(D3:E3)' }, I3: { value: 'Another seller', color: '#0563C1', ...link },
+                    A4: { value: 'Belt', color: '#548235', strike: true, fontSize: 14, fontFamily: 'Arial' },
+                    H4: { value: '45103', numberFormat: 'mm-dd-yy', color: '#548235', strike: true },
+                },
+                columnWidths: { A: 22.88671875, B: 16.5546875, C: 30, F: 15.6640625, G: 15.6640625, H: 15.6640625, I: 23.88671875, J: 12 },
+                hiddenColumns: ['F'], defaultRowHeight: 14.4,
+            });
+            const calibri = { defaultFont: { family: 'Calibri', size: 11 } };
+            const go = (fixture: ReturnType<typeof makeFixture>, ref: string): HTMLInputElement => {
+                cellInput(fixture, ref)!.dispatchEvent(new Event('focus'));
+                fixture.detectChanges();
+
+                return cellInput(fixture, ref)!;
+            };
+            const family = (fixture: ReturnType<typeof makeFixture>): HTMLSelectElement => fixture.nativeElement.querySelector('.sheet-editor__font');
+            const size = (fixture: ReturnType<typeof makeFixture>): HTMLInputElement => fixture.nativeElement.querySelector('.sheet-editor__size');
+            const choose = (fixture: ReturnType<typeof makeFixture>, control: HTMLInputElement | HTMLSelectElement, value: string): void => {
+                control.value = value;
+                control.dispatchEvent(new Event('change'));
+                fixture.detectChanges();
+            };
+
+            it('strikes through and underlines what the file does', () => {
+                const fixture = open(purchases(), calibri);
+                const lines = (ref: string): string => look(fixture, ref).textDecorationLine;
+                expect(['A1', 'D1', 'H4'].map(lines)).toEqual(['line-through', 'line-through', 'line-through']);
+                expect(lines('I1')).toBe('underline line-through');
+                expect(lines('A3')).toBe('none');
+            });
+
+            it('leaves the hidden column out', () => {
+                const fixture = open(purchases(), calibri);
+                expect(cellInput(fixture, 'F1')).toBeNull();
+                expect(box(fixture, 'G1').getBoundingClientRect().left).toBeCloseTo(box(fixture, 'E1').getBoundingClientRect().right, 0);
+            });
+
+            it('puts numbers and dates on the right and text on the left', () => {
+                const fixture = open(purchases(), calibri);
+                expect(['A1', 'B3', 'D1', 'E3', 'H4', 'I3'].map(ref => look(fixture, ref).textAlign.replace('start', 'left')))
+                    .toEqual(['left', 'left', 'right', 'right', 'right', 'left']);
+            });
+
+            it('shows, edits and stores the short date in the person\'s date format', async () => {
+                calendar.dateFormat.set('dd.MM.yyyy');
+                const fixture = open(purchases(), calibri);
+                expect(cellInput(fixture, 'H4')!.value).toBe('26.06.2023');
+                await Promise.resolve();
+                expect(calendar.ensureLoaded, 'once, however many dates there are').toHaveBeenCalledTimes(1);
+
+                calendar.dateFormat.set('MM/dd/yyyy');
+                fixture.detectChanges();
+                expect(cellInput(fixture, 'H4')!.value, 'as soon as the profile is known').toBe('06/26/2023');
+
+                calendar.dateFormat.set('dd.MM.yyyy');
+                const input = go(fixture, 'H4');
+                expect(input.value).toBe('26.06.2023');
+                input.value = '05.03.2026';
+                input.dispatchEvent(new Event('input'));
+                input.dispatchEvent(new Event('change'));
+                fixture.detectChanges();
+                saveButton(fixture).click();
+                const save = httpMock.expectOne(CONTENT_URL);
+                const cell = JSON.parse(save.request.body.content).sheets.S.cells.H4;
+                expect([cell.value, cell.numberFormat]).toEqual([String(dateToSerial(2026, 3, 5)), 'mm-dd-yy']);
+                save.flush({ contentHash: 'x' });
+            });
+
+            it('asks for no date format where no cell shows the short date', async () => {
+                open({ cells: { A1: { value: '45103', numberFormat: 'dd/mm/yyyy' } } }, calibri);
+                await Promise.resolve();
+                expect(calendar.ensureLoaded).not.toHaveBeenCalled();
+            });
+
+            it('keeps the bold part of a text bold', () => {
+                const fixture = open(purchases(), calibri);
+                const pieces = [...box(fixture, 'C2').querySelectorAll<HTMLElement>('.sheet-editor__drawn-text > span')];
+                expect(pieces.map(piece => [piece.textContent, getComputedStyle(piece).fontWeight])).toEqual([['Bolt ', '400'], ['N 102 090 09', '700']]);
+            });
+
+            it('says the font and size a cell has, its own or the workbook\'s', () => {
+                const fixture = open(purchases(), calibri);
+                go(fixture, 'A3');
+                expect([family(fixture).value, size(fixture).value]).toEqual(['Calibri', '11']);
+                go(fixture, 'H20');
+                expect([family(fixture).value, size(fixture).value], 'an empty cell too').toEqual(['Calibri', '11']);
+                go(fixture, 'A4');
+                expect([family(fixture).value, size(fixture).value]).toEqual(['Arial', '14']);
+                expect([...family(fixture).options].map(option => option.value)).toEqual(expect.arrayContaining(['Calibri', 'Arial']));
+            });
+
+            it('gives a cell the workbook\'s font back when that is what is chosen', () => {
+                const fixture = open(purchases(), calibri);
+                go(fixture, 'A4');
+                choose(fixture, family(fixture), 'Calibri');
+                choose(fixture, size(fixture), '');
+                expect([family(fixture).value, size(fixture).value], 'never empty').toEqual(['Calibri', '11']);
+                choose(fixture, size(fixture), '900');
+                expect(size(fixture).value, 'Excel has no such size').toBe('11');
+                go(fixture, 'A3');
+                choose(fixture, size(fixture), '16');
+                choose(fixture, size(fixture), '11');
+
+                saveButton(fixture).click();
+                const save = httpMock.expectOne(CONTENT_URL);
+                const { A3, A4 } = JSON.parse(save.request.body.content).sheets.S.cells;
+                expect([A3, A4], 'neither names the usual font').toEqual([{ value: 'Pump' }, { value: 'Belt', color: '#548235', strike: true }]);
+                save.flush({ contentHash: 'x' });
+            });
+
+            it('gives an empty cell the workbook\'s font in a column written in another', () => {
+                const fixture = open({ cells: {}, columnStyles: { C: { fontFamily: 'Arial', fontSize: 14 } } }, calibri);
+                go(fixture, 'C3');
+                expect([family(fixture).value, size(fixture).value], 'the column\'s').toEqual(['Arial', '14']);
+                choose(fixture, family(fixture), 'Calibri');
+                choose(fixture, size(fixture), '11');
+                expect([family(fixture).value, size(fixture).value]).toEqual(['Calibri', '11']);
+
+                saveButton(fixture).click();
+                const save = httpMock.expectOne(CONTENT_URL);
+                expect(JSON.parse(save.request.body.content).sheets.S.cells, 'it says that it does not follow its column').toEqual({ C3: { plain: true } });
+                save.flush({ contentHash: 'x' });
+            });
+
+            it('says the font a save gives a sheet that names none', () => {
+                const fixture = open({ cells: { A1: { value: 'x' } } });
+                go(fixture, 'A1');
+                expect([family(fixture).value, size(fixture).value]).toEqual(['Calibri', '11']);
+            });
+
+            it('draws a link in the look its cell has: blue, or green and struck through', () => {
+                const fixture = open(purchases(), calibri);
+                expect([look(fixture, 'I3').color, look(fixture, 'I3').textDecorationLine]).toEqual(['rgb(5, 99, 193)', 'underline']);
+                expect([look(fixture, 'I1').color, look(fixture, 'I1').textDecorationLine]).toEqual(['rgb(112, 173, 71)', 'underline line-through']);
+            });
+
+            it('gives rows the height of the file, or the one the workbook\'s font needs', () => {
+                const pitch = (fixture: ReturnType<typeof makeFixture>): number =>
+                    (box(fixture, 'A11').getBoundingClientRect().top - box(fixture, 'A5').getBoundingClientRect().top) / 6;
+                expect(pitch(open(purchases(), calibri)), '14.4 points').toBeCloseTo(19.2, 0);
+                const { defaultRowHeight: _none, ...rest } = purchases();
+                expect(pitch(open(rest, calibri)), 'Excel gives Calibri 11 twenty pixels').toBeCloseTo(20, 0);
+            });
+        });
+
+        it('takes a row\'s and a column\'s look where a cell has none, and keeps it for what is typed there', () => {
+            const fixture = open({
+                cells: { A2: { value: 'plain' } },
+                rowStyles: { 2: { bold: true } },
+                columnStyles: { C: { background: '#FFFF00' } },
+            });
+            expect(look(fixture, 'A2').fontWeight).toBe('400');
+            expect(look(fixture, 'B2').fontWeight).toBe('700');
+            expect(getComputedStyle(box(fixture, 'C5')).backgroundColor).toBe('rgb(255, 255, 0)');
+
+            const input = cellInput(fixture, 'B2')!;
+            input.dispatchEvent(new Event('focus'));
+            input.value = 'typed';
+            input.dispatchEvent(new Event('input'));
+            input.dispatchEvent(new Event('change'));
+            fixture.detectChanges();
+            expect(look(fixture, 'B2').fontWeight).toBe('700');
+        });
+
+        it('takes bold off one cell of a bold row', () => {
+            const fixture = open({ cells: {}, rowStyles: { 2: { bold: true } } });
+            cellInput(fixture, 'B2')!.dispatchEvent(new Event('focus'));
+            fixture.detectChanges();
+            (fixture.nativeElement.querySelector('button[title="Bold"]') as HTMLButtonElement).click();
+            fixture.detectChanges();
+            expect(look(fixture, 'B2').fontWeight).toBe('400');
+            expect(look(fixture, 'A2').fontWeight).toBe('700');
+        });
+
+        it('uses the workbook\'s own font where a cell names none', () => {
+            const fixture = open({ cells: { A1: { value: 'x' }, A2: { value: 'x', fontSize: 20 } } }, { defaultFont: { family: 'Arial', size: 12 } });
+            expect(look(fixture, 'A1').fontFamily).toBe('Arial, sans-serif');
+            expect(look(fixture, 'A1').fontSize).toBe('16px');
+            expect(parseFloat(look(fixture, 'A2').fontSize)).toBeCloseTo((20 * 96) / 72, 2);
+        });
+
+        it('turns text about its middle inside its own cell', () => {
+            const fixture = open({
+                cells: { B2: { value: 'Standing', rotation: 90, align: 'center', valign: 'middle' } },
+                rowHeights: { 2: 90 },
+            });
+            const drawn = box(fixture, 'B2').querySelector('.sheet-editor__drawn-text')!.getBoundingClientRect();
+            const cell = box(fixture, 'B2').getBoundingClientRect();
+            expect(drawn.height).toBeGreaterThan(drawn.width);
+            expect(drawn.top).toBeGreaterThanOrEqual(cell.top);
+            expect(drawn.bottom).toBeLessThanOrEqual(cell.bottom);
+            expect(Math.abs((drawn.left + drawn.right) / 2 - (cell.left + cell.right) / 2)).toBeLessThan(2);
+            // The control's own words are hidden, or both would be read.
+            expect(look(fixture, 'B2').color).toBe('rgba(0, 0, 0, 0)');
+        });
+
+        it('shows a text in parts, and the control again once it is typed over', () => {
+            const fixture = open({
+                cells: { A1: { value: 'red word', runs: [{ text: 'red', color: '#FF0000' }, { text: ' word', bold: true }] } },
+            });
+            const pieces = (): HTMLElement[] => [...box(fixture, 'A1').querySelectorAll<HTMLElement>('.sheet-editor__drawn-text > span')];
+            expect(pieces().map(piece => piece.textContent)).toEqual(['red', ' word']);
+            expect(getComputedStyle(pieces()[0]).color).toBe('rgb(255, 0, 0)');
+            expect(getComputedStyle(pieces()[1]).fontWeight).toBe('700');
+
+            const input = cellInput(fixture, 'A1')!;
+            input.focus();
+            input.value = 'new';
+            input.dispatchEvent(new Event('input'));
+            input.dispatchEvent(new Event('change'));
+            fixture.detectChanges();
+            expect(pieces()).toEqual([]);
+            expect(look(fixture, 'A1').color).not.toBe('rgba(0, 0, 0, 0)');
+        });
+
+        it('centres a title across the empty cells beside it', () => {
+            const across = { align: 'centerContinuous' };
+            const fixture = open({
+                cells: { A1: { value: 'Title', ...across }, B1: across, C1: across, D1: { value: 'x', ...across } },
+                columnWidths: { A: 10, B: 10, C: 10 },
+            });
+            const place = box(fixture, 'A1').querySelector('.sheet-editor__drawn')!.getBoundingClientRect();
+            expect(Math.round(place.width)).toBe(3 * 70);
+        });
+
+        const settled = async (fixture: ReturnType<typeof makeFixture>): Promise<void> => {
+            await new Promise(done => setTimeout(done, 0));
+            fixture.detectChanges();
+        };
+        const place = (fixture: ReturnType<typeof makeFixture>, ref: string): DOMRect | undefined =>
+            fixture.nativeElement.querySelector(`td [aria-label="${ref}"]`).closest('td').querySelector('.sheet-editor__drawn')?.getBoundingClientRect();
+
+        it('lets text run on over the empty cells beside it, up to one with something in it', async () => {
+            const long = 'Words that take far more room than one narrow column has';
+            const fixture = open({
+                cells: {
+                    A1: { value: long }, A2: { value: long }, C2: { value: 'x' }, D3: { value: long, align: 'right' }, A4: { value: long }, B4: { background: '#FFFF00' },
+                    A5: { value: long }, A6: { value: 'short' }, A7: { value: long, wrap: true },
+                    A8: { value: 'short', runs: [{ text: 'short', fontSize: 40 }] },
+                },
+                merges: ['C5:D5'], columnWidths: { A: 10, B: 10, C: 10, D: 10 },
+            });
+            await settled(fixture);
+            const left = (ref: string): number => box(fixture, ref).getBoundingClientRect().left;
+            const right = (ref: string): number => box(fixture, ref).getBoundingClientRect().right;
+            expect(place(fixture, 'A1')!.right, 'as far as its text').toBeGreaterThan(right('C1'));
+            expect(place(fixture, 'A2')!.right).toBeCloseTo(right('B2'), -0.5);
+            expect(place(fixture, 'D3')!.left).toBeLessThan(left('B3'));
+            expect(place(fixture, 'A4')!.right, 'over a fill').toBeGreaterThan(right('B4'));
+            expect(place(fixture, 'A5')!.right, 'up to a merged cell').toBeCloseTo(right('B5'), -0.5);
+            expect([place(fixture, 'A6'), place(fixture, 'A7')]).toEqual([undefined, undefined]);
+            expect(place(fixture, 'A8')!.right, 'measured in the look of its pieces').toBeGreaterThan(right('A8') + 1);
+
+            const line = (ref: string): string => getComputedStyle(box(fixture, ref)).borderRightColor;
+            expect([line('A1'), line('B1'), line('A2')].every(colour => 'rgba(0, 0, 0, 0)' === colour)).toBe(true);
+            expect(line('B2')).not.toBe('rgba(0, 0, 0, 0)');
+
+            // What is typed beside it cuts it off, already while it is typed.
+            const input = cellInput(fixture, 'B1')!;
+            input.focus();
+            input.dispatchEvent(new Event('focus'));
+            input.value = 'y';
+            input.dispatchEvent(new Event('input'));
+            fixture.detectChanges();
+            expect(place(fixture, 'A1'), 'the control cuts it off').toBeUndefined();
+        });
+
+        it('keeps text of a column held in place out of the ones that scroll', async () => {
+            const fixture = open({ cells: { A1: { value: 'Words that take far more room than one column' } }, freeze: 'C1', columnWidths: { A: 5, B: 5, C: 5 } });
+            await settled(fixture);
+            expect(place(fixture, 'A1')!.right).toBeCloseTo(box(fixture, 'B1').getBoundingClientRect().right, -0.5);
+        });
+
+        it('shows marks for a number its column is too narrow for, and the number once the column is wide enough', async () => {
+            const cells = { A1: { value: '12' }, A2: { value: '1234567.891', numberFormat: '#,##0.00' }, A3: { formula: 'A2*1000', numberFormat: '0.00' } };
+            const shown = (fixture: ReturnType<typeof makeFixture>, ref: string): string | undefined =>
+                box(fixture, ref).querySelector('.sheet-editor__drawn')?.textContent.trim();
+            const fixture = open({ cells, columnWidths: { A: 6 } });
+            await settled(fixture);
+            expect(shown(fixture, 'A2')).toMatch(/^#{2,}$/);
+            expect(shown(fixture, 'A3')).toMatch(/^#{2,}$/);
+            expect(shown(fixture, 'A1')).toBeUndefined();
+            expect(cellInput(fixture, 'A2')!.value, 'the control still says the number').toBe('1,234,567.89');
+            expect(getComputedStyle(box(fixture, 'A2')).borderRightColor, 'the line beside it stays').not.toBe('rgba(0, 0, 0, 0)');
+
+            const wide = open({ cells, columnWidths: { A: 30 } });
+            await settled(wide);
+            expect(shown(wide, 'A2')).toBeUndefined();
+        });
+
+        it('makes text smaller until it fits its column', () => {
+            const words = 'Far too long for a column this narrow';
+            const fixture = open({
+                cells: { A1: { value: words, shrink: true, fontFamily: 'Arial', fontSize: 11 } },
+                columnWidths: { A: 10 },
+            });
+            const pen = document.createElement('canvas').getContext('2d')!;
+            pen.font = `${look(fixture, 'A1').fontSize} Arial, sans-serif`;
+            const wide = pen.measureText(words).width;
+            expect(wide).toBeLessThanOrEqual(65.5);
+            expect(wide).toBeGreaterThan(62);
+        });
+
+        it('puts broken lines at the bottom of a row taller than they are', () => {
+            const cell = { value: 'one\ntwo', wrap: true };
+            const fixture = open({ cells: { A1: cell, B1: { ...cell, valign: 'top' } }, rowHeights: { 1: 90 } });
+            expect(parseFloat(look(fixture, 'A1').paddingTop)).toBeGreaterThan(50);
+            expect(look(fixture, 'B1').paddingTop).toBe('0px');
+        });
+
+        /** The row as it is drawn, and as the arithmetic of the scroll box has it. */
+        const heights = (fixture: ReturnType<typeof makeFixture>, ...rows: number[]): number[] => rows.map(row => {
+            const line = fixture.nativeElement.querySelector(`td [aria-label="A${row}"]`).closest('tr') as HTMLElement;
+            const drawn = line.getBoundingClientRect().height;
+            expect(drawn, `row ${row}`).toBeCloseTo(parseFloat(line.style.height), 1);
+
+            return Math.round(drawn);
+        });
+        const words = 'Enough words to break over a few lines of a narrow column';
+
+        it('has every row as high as the file says, whatever is in it', () => {
+            const fixture = open({
+                cells: { A1: { value: 'x' }, A2: { value: 'x', fontSize: 30 }, A3: { value: words, wrap: true }, A4: { value: 'x', fontSize: 30 } },
+                defaultRowHeight: 15, fittedRowHeights: { 2: 21, 4: 45 }, rowHeights: { 3: 6, 4: 9 },
+            }, { defaultFont: { family: 'Calibri', size: 11 } });
+            // Points to pixels; a height somebody set wins over one Excel fitted.
+            expect(heights(fixture, 1, 2, 3, 4, 5)).toEqual([20, 28, 8, 12, 20]);
+            expect(box(fixture, 'A5').getBoundingClientRect().width, 'Excel\'s own column').toBeCloseTo(64, 1);
+        });
+
+        it('fits a row that states no height to what is in it, a merged cell aside', () => {
+            const fixture = open({
+                cells: {
+                    A1: { value: 'x', fontSize: 14 }, A2: { value: 'x', fontSize: 8 }, A3: { value: 'Standing text', rotation: 90 },
+                    A4: { value: words, wrap: true }, B5: { value: 'x', fontSize: 30 }, A7: { value: 'abc', verticalText: true },
+                    A8: { value: 'x', wrap: true, fontSize: 6 }, A9: { value: words, wrap: true }, B9: { value: 'x', wrap: true },
+                },
+                defaultRowHeight: 15, merges: ['B5:C5'], rowStyles: { 6: { fontSize: 20 } },
+            }, { defaultFont: { family: 'Calibri', size: 11 } });
+            const [large, small, standing, broken, merged, styled, stacked] = heights(fixture, 1, 2, 3, 4, 5, 6, 7);
+            expect([large, small, merged, styled, stacked]).toEqual([25, 20, 20, 35, 56]);
+            expect(standing).toBeGreaterThan(60);
+            expect(broken).toBeGreaterThan(50);
+            const [tiny, both] = heights(fixture, 8, 9);
+            expect(tiny, 'never less than the usual row').toBe(20);
+            expect(both, 'the tallest of its cells, not the last').toBe(broken);
+        });
+
+        it('fits a row again once a cell of it changes, and keeps one somebody set', () => {
+            const fixture = open({
+                cells: { A1: { value: 'x' }, A2: { value: 'x' }, A3: { value: 'x' } },
+                defaultRowHeight: 15, fittedRowHeights: { 1: 60, 2: 60 }, rowHeights: { 3: 45 },
+            });
+            for (const ref of ['A1', 'A3']) {
+                const input = cellInput(fixture, ref)!;
+                input.dispatchEvent(new Event('focus'));
+                input.value = 'typed';
+                input.dispatchEvent(new Event('input'));
+                input.dispatchEvent(new Event('change'));
+                fixture.detectChanges();
+            }
+            expect(heights(fixture, 1, 2, 3)).toEqual([20, 80, 60]);
+        });
+
+        it('fits the rows a paste or a clearing changed', () => {
+            const fixture = open({ cells: { A1: { value: 'x' }, A2: { value: 'y' } }, defaultRowHeight: 15, fittedRowHeights: { 1: 60, 2: 60 } });
+            cellInput(fixture, 'A1')!.dispatchEvent(new Event('focus'));
+            fixture.detectChanges();
+            (fixture.componentInstance as unknown as { mutateCells(change: (sheet: SheetDto) => SheetDto): void })
+                .mutateCells(sheet => withClearedRange(sheet, 'A1'));
+            fixture.detectChanges();
+            expect(heights(fixture, 1, 2)).toEqual([20, 80]);
+        });
+
+        it('draws the rows and the columns that are in view, however tall and wide the ones before them', () => {
+            const fixture = open({
+                cells: { A1: { value: 'x' } }, defaultRowHeight: 15,
+                rowHeights: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i + 1, 150])),
+                columnWidths: { A: 100, B: 100, C: 100, D: 100 },
+            });
+            const pane: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
+            // Row 50 begins at 49 times 200 pixels, column D at 3 times 700.
+            pane.scrollTop = 49 * 200;
+            pane.scrollLeft = 3 * 700;
+            pane.dispatchEvent(new Event('scroll'));
+            fixture.detectChanges();
+            expect(cellInput(fixture, 'D50')).not.toBeNull();
+            const at = box(fixture, 'D50').getBoundingClientRect();
+            const view = pane.getBoundingClientRect();
+            expect(Math.abs(at.top - view.top - 25), 'under the letters of the columns').toBeLessThanOrEqual(1);
+            expect(Math.abs(at.left - view.left - 44), 'beside the numbers of the rows').toBeLessThanOrEqual(1);
+        });
     });
 
     describe('a formula shows its result, and its text where that is the useful thing', () => {
@@ -551,7 +1002,7 @@ describe('SheetEditorDialogComponent', () => {
         // the author like it had not been saved. B is the second data column,
         // and the first <col> is the row-header gutter.
         const cols: HTMLTableColElement[] = Array.from(fixture.nativeElement.querySelectorAll('colgroup col'));
-        expect(cols[2].style.width, '28 characters ≈ 28*7+5 px').toBe('201px');
+        expect(cols[2].style.width, '28 characters, 7 pixels each').toBe('196px');
 
         // ...and LAID OUT at that width, which the style attribute alone does
         // not prove. A `<col>` width is only a SUGGESTION under `table-layout:
@@ -559,7 +1010,7 @@ describe('SheetEditorDialogComponent', () => {
         // asserts the real box, in real Chrome. Karma runs one; jsdom would not
         // have caught a table that ignored the column group.
         const cellWidth = cellInput(fixture, 'B2')!.closest('td')!.getBoundingClientRect().width;
-        expect(Math.round(cellWidth), 'the grid must lay the column out at the stored width').toBe(201);
+        expect(Math.round(cellWidth), 'the grid must lay the column out at the stored width').toBe(196);
 
         // A column the document says nothing about must be UNCHANGED. Making
         // widths binding meant switching the table to fixed layout, which
@@ -1071,6 +1522,8 @@ describe('SheetEditorDialogComponent', () => {
         // mode turns on the difference between "this input has the focus" and
         // "somebody dispatched a focus event at it".
         input.focus();
+        // Drawn as the cell being edited first, as it is long before a person types: a later drawing would write over the text.
+        fixture.detectChanges();
         input.value = text;
         input.setSelectionRange(text.length, text.length);
         input.dispatchEvent(new Event('input'));
@@ -1107,6 +1560,20 @@ describe('SheetEditorDialogComponent', () => {
 
         return event;
     }
+
+    it('writes no reference into a formula left for a box of the toolbar', () => {
+        const fixture = makeFixture();
+        respondWith(SMALL);
+        fixture.detectChanges();
+        const input = typeFormula(fixture, 'D1', '=A1+');
+        (fixture.nativeElement.querySelector('[data-test="cell-link"]') as HTMLInputElement).focus();
+        fixture.detectChanges();
+        expect(document.activeElement, 'the formula has not the focus').not.toBe(input);
+
+        expect(pointClick(cellInput(fixture, 'B2')!).defaultPrevented, 'the click goes to its cell').toBe(false);
+        fixture.detectChanges();
+        expect(input.value).not.toContain('B2');
+    });
 
     it('outlines every cell a formula being typed points at', () => {
         const fixture = makeFixture();
@@ -1284,20 +1751,147 @@ describe('SheetEditorDialogComponent', () => {
         expect(savedCell(fixture, 'A1')?.value).toBe('3');
     });
 
-    it('swaps the reference the caret is at once the formula is being changed', () => {
+    /** Clicking another cell is how a typed formula is finished, and it ends with a reference more often than not. */
+    it('keeps a reference that was typed: a click on another cell stores the formula and goes there', () => {
+        for (const [typed, caret] of [['=A1*B3', 6], ['=A1*B3', 2], ['=B3', 3], ['=SUM(A1:B3', 10], ['=SUM(A1:B3)', 7]] as const) {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells: { D1: { formula: 'A1*B2' } } } } });
+            fixture.detectChanges();
+            const input = typeFormula(fixture, 'D1', typed);
+            input.setSelectionRange(caret, caret);
+            input.dispatchEvent(new Event('keyup'));
+            const how = `${typed}, the caret at ${caret}`;
+            expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented, how).toBe(false);
+            expect(input.value, how).toBe(typed);
+            document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+            cellInput(fixture, 'C5')!.focus();
+            fixture.detectChanges();
+            expect(activeRef(fixture), how).toBe('C5');
+            expect(savedCell(fixture, 'D1')?.formula, how).toBe('=SUM(A1:B3' === typed ? 'SUM(A1:B3)' : typed.slice(1));
+            fixture.destroy();
+        }
+    });
+
+    it('keeps a clicked reference once something was typed after it, and swaps only the one clicked last', () => {
         const fixture = makeFixture();
-        respondWith({ version: 1, sheets: { S: { cells: { D1: { formula: 'A1*B2' } } } } });
+        respondWith(SMALL);
         fixture.detectChanges();
-        const input = cellInput(fixture, 'D1')!;
-        input.focus();
-        fixture.detectChanges();
-        press(input, 'F2');
-        input.value = '=A1*B3';
+        const input = typeFormula(fixture, 'D1', '=');
+        pointClick(cellInput(fixture, 'A1')!);
+        typeFormula(fixture, 'D1', '=A1+');
+        pointClick(cellInput(fixture, 'B2')!);
+        pointClick(cellInput(fixture, 'C3')!);
+        expect(input.value).toBe('=A1+C3');
+
+        // The caret back at the first one, which was clicked too, but not last.
+        input.setSelectionRange(3, 3);
+        expect(pointClick(cellInput(fixture, 'B2')!).defaultPrevented, 'the first one').toBe(false);
         input.setSelectionRange(6, 6);
-        input.dispatchEvent(new Event('input'));
+        expect(pointClick(cellInput(fixture, 'B2')!).defaultPrevented, 'the last one again').toBe(true);
+        expect(input.value).toBe('=A1+B2');
+
+        // Typed and taken back, the text is the same and the reference is the author's.
+        typeFormula(fixture, 'D1', '=A1+B2*');
+        typeFormula(fixture, 'D1', '=A1+B2');
+        expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented, 'typed and taken back').toBe(false);
+        expect(input.value).toBe('=A1+B2');
+    });
+
+    it('swaps a typed reference that is selected, that one and no more', () => {
+        const fixture = makeFixture();
+        respondWith(SMALL);
         fixture.detectChanges();
-        expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented).toBe(true);
-        expect(input.value).toBe('=A1*C5');
+        const input = typeFormula(fixture, 'D1', '=A1*B3+C1');
+        const click = (from: number, to: number): boolean => {
+            input.setSelectionRange(from, to);
+
+            return pointClick(cellInput(fixture, 'C5')!).defaultPrevented;
+        };
+        expect(click(4, 5), 'its first letter').toBe(false);
+        expect(click(5, 6), 'its last').toBe(false);
+        expect(click(4, 7), 'more than it').toBe(false);
+        expect(click(1, 6), 'two of them').toBe(false);
+        expect(input.value).toBe('=A1*B3+C1');
+        expect(click(4, 6), 'just it').toBe(true);
+        expect(input.value).toBe('=A1*C5+C1');
+    });
+
+    it('swaps nothing in a formula that was finished and is only opened again', () => {
+        const fixture = makeFixture();
+        respondWith(SMALL);
+        fixture.detectChanges();
+        const input = typeFormula(fixture, 'D1', '=A1*');
+        pointClick(cellInput(fixture, 'B2')!);
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        press(input, 'Enter');
+        fixture.detectChanges();
+        for (const [how, from, to] of [['the caret at the one clicked before', 6, 6], ['that one selected', 4, 6]] as const) {
+            cellInput(fixture, 'A1')!.focus();
+            fixture.detectChanges();
+            input.focus();
+            fixture.detectChanges();
+            expect(input.value, how).toBe('=A1*B2');
+            press(input, 'F2');
+            input.setSelectionRange(from, to);
+            expect(pointClick(cellInput(fixture, 'C5')!).defaultPrevented, how).toBe(false);
+            expect(input.value, how).toBe('=A1*B2');
+            document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        }
+    });
+
+    it('moves only the end that was clicked in a range begun by typing', () => {
+        const fixture = makeFixture();
+        respondWith(SMALL);
+        fixture.detectChanges();
+        const input = typeFormula(fixture, 'D1', '=SUM(A1:');
+        pointClick(cellInput(fixture, 'B2')!);
+        expect(input.value).toBe('=SUM(A1:B2');
+        pointClick(cellInput(fixture, 'B3')!);
+        expect(input.value, 'clicked again').toBe('=SUM(A1:B3');
+        pointClick(cellInput(fixture, 'C4')!, true);
+        expect(input.value, 'Shift and a click').toBe('=SUM(A1:C4');
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    it('grows a reference from the cell clicked for it, never from one of a formula before', () => {
+        const fixture = makeFixture();
+        respondWith(SMALL);
+        fixture.detectChanges();
+        typeFormula(fixture, 'D1', '=SUM(');
+        pointClick(cellInput(fixture, 'A1')!);
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        cellInput(fixture, 'D2')!.focus();
+        fixture.detectChanges();
+
+        const input = typeFormula(fixture, 'D2', '=SUM(');
+        pointClick(cellInput(fixture, 'B2')!, true);
+        expect(input.value, 'the first click of this one').toBe('=SUM(B2');
+        pointClick(cellInput(fixture, 'C3')!, true);
+        expect(input.value).toBe('=SUM(B2:C3');
+        // Dragged on and back to where it began, it is one cell again.
+        pointClick(cellInput(fixture, 'B3')!);
+        const over = (ref: string): boolean =>
+            cellInput(fixture, ref)!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 1 }));
+        over('C4');
+        expect(input.value).toBe('=SUM(B3:C4');
+        over('B3');
+        expect(input.value).toBe('=SUM(B3');
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    it('writes nothing into a formula when a drag begins in its own cell', () => {
+        const fixture = makeFixture();
+        respondWith(SMALL);
+        fixture.detectChanges();
+        const input = typeFormula(fixture, 'D1', '=SUM(');
+        pointClick(cellInput(fixture, 'B2')!);
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        fixture.detectChanges();
+        // The text in the cell is being marked with the pointer, which leaves the cell on the way.
+        pointClick(input);
+        cellInput(fixture, 'D3')!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 1 }));
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        expect(input.value).toBe('=SUM(B2');
     });
 
     it('leaves a formula alone after Escape, and after another box took the focus, when a cell is clicked', () => {
@@ -1641,6 +2235,11 @@ describe('SheetEditorDialogComponent', () => {
                 .find(select => Array.from(select.options).some(option => 'Data' === option.value))!;
     }
 
+    /** The sheets there are to choose from. */
+    function sheetsIn(fixture: ReturnType<typeof makeFixture>): string[] {
+        return Array.from(sheetSelect(fixture).options).map(option => option.value);
+    }
+
     /** What a save would write, read from the request itself. */
     function saved(fixture: ReturnType<typeof makeFixture>): typeof BOOK {
         saveButton(fixture).click();
@@ -1656,7 +2255,7 @@ describe('SheetEditorDialogComponent', () => {
         respondWith(BOOK);
         fixture.detectChanges();
 
-        expect(Array.from(sheetSelect(fixture).options).map(option => option.value)).toEqual(['2024', 'Sum', 'Data']);
+        expect(sheetsIn(fixture), '2024 is hidden').toEqual(['Sum', 'Data']);
         expect(cellInput(fixture, 'A1')!.value, 'Sum, not the hidden one before it').toBe('16');
     });
 
@@ -1691,9 +2290,728 @@ describe('SheetEditorDialogComponent', () => {
         await fixture.whenStable();
         fixture.detectChanges();
 
-        expect(Array.from(sheetSelect(fixture).options).map(option => option.value)).toEqual(['2024', 'Data']);
+        expect(sheetsIn(fixture)).toEqual(['Data']);
         expect(cellInput(fixture, 'A1')!.value, 'Data stood after it').toBe('7');
         expect(remove().disabled, 'the other sheet is hidden').toBe(true);
+    });
+
+    // ---- What a workbook hides ---------------------------------------------
+
+    const HIDING = {
+        version: 1,
+        sheets: { S: {
+            cells: {
+                A1: { value: 'a1' }, A2: { value: 'a2' }, A3: { value: 'a3' }, A4: { value: 'a4' },
+                B1: { value: 'b1' }, C1: { value: 'c1' }, C4: { formula: 'A2&A3' },
+            },
+            hiddenRows: [2, 3],
+            hiddenColumns: ['B'],
+        } },
+    };
+
+    type Written = { sheets: Record<string, { hiddenRows?: number[]; hiddenColumns?: string[]; hiddenColumnsFrom?: string }>;
+        sheetStates?: Record<string, string> };
+
+    function opened(doc: unknown): ReturnType<typeof makeFixture> {
+        const fixture = makeFixture();
+        respondWith(doc);
+        fixture.detectChanges();
+
+        return fixture;
+    }
+
+    /** The headers drawn of one kind, by what they say. */
+    function heads(fixture: ReturnType<typeof makeFixture>, axis: 'row' | 'col'): string[] {
+        return Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll(`.sheet-editor__${axis}-head`))
+            .map(head => head.getAttribute('aria-label')!.split(' ').pop()!);
+    }
+
+    function head(fixture: ReturnType<typeof makeFixture>, axis: 'row' | 'col', name: string): HTMLElement {
+        return fixture.nativeElement.querySelector(`.sheet-editor__${axis}-head[aria-label$=" ${name}"]`);
+    }
+
+    /** Right-click on a header, after a press on it, with Shift for the end of a range, as a mouse does it. */
+    function openHead(fixture: ReturnType<typeof makeFixture>, axis: 'row' | 'col', name: string, to = name): void {
+        head(fixture, axis, name).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        if (to !== name) {
+            head(fixture, axis, to).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, shiftKey: true }));
+            fixture.detectChanges();
+        }
+        head(fixture, axis, to).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+    }
+
+    function choose(fixture: ReturnType<typeof makeFixture>, label: string): void {
+        menuItem(fixture, label).click();
+        fixture.detectChanges();
+    }
+
+    it('draws no hidden row or column, marks where they are, reads them in formulas and keeps them in the file', () => {
+        const fixture = opened(HIDING);
+
+        expect(heads(fixture, 'row').slice(0, 3)).toEqual(['1', '4', '5']);
+        expect(heads(fixture, 'col').slice(0, 3)).toEqual(['A', 'C', 'D']);
+        expect([cellInput(fixture, 'A2'), cellInput(fixture, 'B1')]).toEqual([null, null]);
+        const marked = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__head--after-hidden'))
+            .map(element => element.getAttribute('aria-label')!.split(' ').pop());
+        expect(marked.sort()).toEqual(['4', 'C']);
+        expect(cellInput(fixture, 'C4')!.value).toBe('a2a3');
+
+        typeFormula(fixture, 'D1', 'more').blur();
+        fixture.detectChanges();
+        const written = saved(fixture) as unknown as Written;
+        expect(written.sheets['S'].hiddenRows).toEqual([2, 3]);
+        expect(written.sheets['S'].hiddenColumns).toEqual(['B']);
+    });
+
+    /** What is added up is what is drawn: a hidden column has no width, whatever it states. */
+    it('gives a hidden column no room, in the sheet and in a merged cell over it', async () => {
+        const columns = (hiddenColumns: string[]): number => {
+            const fixture = opened({ version: 1, sheets: { S: { cells: {}, columnWidths: { A: 10, B: 50, C: 10 }, hiddenColumns } } });
+            const px = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__body col'))
+                .reduce((sum, col) => sum + (Number.parseFloat(col.style.width) || 0), 0);
+            fixture.destroy();
+
+            return px;
+        };
+        expect(columns([]) - columns(['B'])).toBe(columnWidthToPx(50));
+
+        const wide = { cells: { A1: { value: '1234567890123456' } }, merges: ['A1:B1'], columnWidths: { A: 40, B: 6 } };
+        const said = async (sheet: object): Promise<string> => {
+            const fixture = opened({ version: 1, sheets: { S: sheet } });
+            await vi.waitFor(() => { fixture.detectChanges(); expect(fixture.componentInstance['fontsSettled']()).toBe(true); });
+            fixture.detectChanges();
+            const text = cellInput(fixture, 'A1')!.closest('td')!.textContent!.trim();
+            fixture.destroy();
+
+            return text;
+        };
+        expect(await said(wide)).not.toContain('#');
+        expect(await said({ ...wide, hiddenColumns: ['A'] }), 'six characters are left').toMatch(/^#+$/);
+    });
+
+    it('keeps the columns held in place beside each other where one of them is hidden', () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: {}, columnWidths: { A: 10, B: 30, C: 10 }, hiddenColumns: ['B'], freeze: 'D1' } } });
+        const pane = fixture.nativeElement.querySelector('.sheet-editor__body') as HTMLElement;
+        (fixture.nativeElement.querySelector('.sheet-editor') as HTMLElement).style.width = '600px';
+        pane.scrollTo(400, 0);
+        pane.dispatchEvent(new Event('scroll'));
+        fixture.detectChanges();
+        expect(pane.scrollLeft, 'the grid is scrolled').toBeGreaterThan(300);
+
+        const place = (ref: string): DOMRect => cellInput(fixture, ref)!.closest('td')!.getBoundingClientRect();
+        expect(Math.abs(place('C1').left - place('A1').right)).toBeLessThan(2);
+    });
+
+    it('goes over hidden rows and columns with the keys', () => {
+        const fixture = opened(HIDING);
+        const go = (from: string, key: string, more: KeyboardEventInit = {}): string => {
+            const cell = cellInput(fixture, from)!;
+            cell.focus();
+            fixture.detectChanges();
+            cell.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
+            fixture.detectChanges();
+
+            return activeRef(fixture);
+        };
+
+        expect(go('A1', 'ArrowDown')).toBe('A4');
+        expect(go('A4', 'ArrowUp')).toBe('A1');
+        expect(go('A1', 'ArrowRight')).toBe('C1');
+        expect(go('C1', 'ArrowLeft')).toBe('A1');
+        expect(go('A1', 'Enter')).toBe('A4');
+    });
+
+    /** Keys pressed one after the other, each in the cell that has the focus once the one before it is drawn. */
+    async function pressing(fixture: ReturnType<typeof makeFixture>, ...keys: Array<[string, KeyboardEventInit?]>): Promise<KeyboardEvent> {
+        let event!: KeyboardEvent;
+        for (const [key, more] of keys) {
+            event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more });
+            document.activeElement!.dispatchEvent(event);
+            fixture.detectChanges();
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            fixture.detectChanges();
+        }
+
+        return event;
+    }
+
+    /** The cell the keys go to: the selection says so and the focus is in it. */
+    function cursor(fixture: ReturnType<typeof makeFixture>): string {
+        const focused = document.activeElement?.getAttribute('aria-label') ?? '';
+
+        return focused === activeRef(fixture) ? focused : `${activeRef(fixture)} selected, ${focused} focused`;
+    }
+
+    /** A sheet on the page and in a pane of its own height, the cursor in `from`. */
+    async function onScreen(sheet: object, from: string): Promise<ReturnType<typeof makeFixture>> {
+        const fixture = opened({ version: 1, sheets: { S: { cells: {}, ...sheet } } });
+        const pane = grid(fixture);
+        pane.style.cssText = 'height:400px;flex:none;overflow:auto';
+        pane.dispatchEvent(new Event('scroll'));
+        fixture.detectChanges();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        fixture.nativeElement.querySelector(`[aria-label="${from}"]`).focus();
+        fixture.detectChanges();
+
+        return fixture;
+    }
+
+    const CTRL = { ctrlKey: true };
+    const SHIFT = { shiftKey: true };
+    /** A block from A1 to C3, a cell further down and one far away. */
+    const BLOCK = { cells: Object.fromEntries(['A1', 'B1', 'C1', 'A2', 'B2', 'C2', 'A3', 'B3', 'C3', 'A9', 'P300'].map(ref => [ref, { value: ref }])) };
+
+    it('goes to the edge of a block, to the ends of the row and of what is used', async () => {
+        const fixture = await onScreen(BLOCK, 'B2');
+        const steps: Array<[string, KeyboardEventInit | undefined, string]> = [
+            ['ArrowDown', CTRL, 'B3'], ['ArrowRight', CTRL, 'C3'], ['ArrowLeft', { metaKey: true }, 'A3'], ['ArrowDown', CTRL, 'A9'],
+            ['ArrowUp', CTRL, 'A3'], ['ArrowUp', CTRL, 'A1'], ['End', CTRL, 'P300'], ['Home', undefined, 'A300'], ['Home', CTRL, 'A1'],
+        ];
+        for (const [key, more, to] of steps) {
+            expect((await pressing(fixture, [key, more])).defaultPrevented, key).toBe(true);
+            expect(cursor(fixture), `${key} to ${to}`).toBe(to);
+        }
+    });
+
+    it('goes on from End with an arrow or Home, and says that it waits for one', async () => {
+        const fixture = await onScreen(BLOCK, 'A1');
+        const status = (): string => fixture.nativeElement.querySelector('.sheet-editor__status').textContent;
+        await pressing(fixture, ['End']);
+        expect(cursor(fixture)).toBe('A1');
+        expect(status()).toContain('End mode');
+        await pressing(fixture, ['Shift'], ['ArrowDown', SHIFT]);
+        expect(cursor(fixture)).toBe('A3');
+        expect(inSelection(fixture, 'A2')).toBe(true);
+        expect(status()).not.toContain('End mode');
+        await pressing(fixture, ['ArrowDown']);
+        expect(cursor(fixture), 'once only').toBe('A4');
+        await pressing(fixture, ['End'], ['End'], ['ArrowDown']);
+        expect(cursor(fixture), 'a second End lets it go').toBe('A5');
+        const escape = await pressing(fixture, ['End'], ['Escape']);
+        expect(escape.defaultPrevented, 'Escape lets End go and nothing else').toBe(true);
+        await pressing(fixture, ['ArrowDown'], ['End']);
+        expect(cursor(fixture)).toBe('A6');
+        cellInput(fixture, 'A1')!.focus();
+        fixture.detectChanges();
+        expect(status(), 'nor does another cell keep it').not.toContain('End mode');
+        await pressing(fixture, ['End'], ['Home']);
+        expect(cursor(fixture)).toBe('P300');
+    });
+
+    it('extends the selection with Shift, and stays where there is nowhere to go', async () => {
+        const fixture = await onScreen(BLOCK, 'B2');
+        await pressing(fixture, ['ArrowDown', { ...CTRL, ...SHIFT }], ['Home', SHIFT]);
+        expect(cursor(fixture)).toBe('A3');
+        expect(['A2', 'B2', 'A3', 'B3', 'A1', 'C3'].map(ref => inSelection(fixture, ref))).toEqual([true, true, true, true, false, false]);
+        // A key that moves nothing leaves nothing behind for the next time the cell is gone to.
+        await pressing(fixture, ['Home', SHIFT], ['ArrowUp'], ['ArrowDown']);
+        expect(cursor(fixture)).toBe('A3');
+        expect(inSelection(fixture, 'B3')).toBe(false);
+        await pressing(fixture, ['ArrowUp', SHIFT], ['ArrowUp', SHIFT]);
+        expect([cursor(fixture), inSelection(fixture, 'A2')]).toEqual(['A1', true]);
+        await pressing(fixture, ['ArrowUp', SHIFT], ['Home', SHIFT]);
+        expect([cursor(fixture), inSelection(fixture, 'A2')], 'nowhere to go').toEqual(['A1', true]);
+        const first = document.activeElement as HTMLElement;
+        first.blur();
+        first.focus();
+        fixture.detectChanges();
+        expect([cursor(fixture), inSelection(fixture, 'A2')], 'gone back to from a box of the toolbar').toEqual(['A1', false]);
+    });
+
+    it('goes by a screen, the cursor staying where it was on it', async () => {
+        const fixture = await onScreen(BLOCK, 'B2');
+        const row = (): number => Number(cursor(fixture).replace('B', ''));
+        const y = (): number => document.activeElement!.getBoundingClientRect().top;
+        const start = y();
+        await pressing(fixture, ['PageDown']);
+        const [first, at] = [row(), y()];
+        expect(at, 'the first screen').toBeCloseTo(start, 0);
+        expect(first).toBeGreaterThan(10);
+        expect(first).toBeLessThan(18);
+        await pressing(fixture, ['PageDown']);
+        expect(row() - first).toBe(first - 2);
+        expect(y()).toBeCloseTo(at, 0);
+        await pressing(fixture, ['PageUp'], ['PageUp']);
+        expect(row()).toBe(2);
+        await pressing(fixture, ['PageUp']);
+        expect(row()).toBe(1);
+        await pressing(fixture, ['PageDown', SHIFT]);
+        expect(inSelection(fixture, 'B5')).toBe(true);
+    });
+
+    it('goes to the first cell that scrolls, and by the part of the screen that does', async () => {
+        const fixture = await onScreen({ ...BLOCK, freeze: 'B3' }, 'C5');
+        await pressing(fixture, ['Home']);
+        expect(cursor(fixture)).toBe('B5');
+        await pressing(fixture, ['Home']);
+        expect(cursor(fixture), 'again: the first of all').toBe('A5');
+        await pressing(fixture, ['Home', CTRL]);
+        expect(cursor(fixture)).toBe('B3');
+        await pressing(fixture, ['PageDown']);
+        const held = Number(cursor(fixture).replace('B', '')) - 3;
+        await pressing(fixture, ['PageUp']);
+        expect(cursor(fixture)).toBe('B3');
+        await pressing(fixture, ['ArrowUp'], ['PageUp']);
+        expect(cursor(fixture), 'from a held row').toBe('B1');
+        const free = await onScreen(BLOCK, 'B3');
+        await pressing(free, ['PageDown']);
+        expect(Number(cursor(free).replace('B', '')) - 3).toBe(held + 2);
+    });
+
+    it('goes over hidden lines with the far keys too', async () => {
+        const fixture = await onScreen({ ...BLOCK, hiddenRows: [1, 3, 300], hiddenColumns: ['A', 'P'] }, 'B2');
+        await pressing(fixture, ['End', CTRL]);
+        expect(cursor(fixture)).toBe('O299');
+        await pressing(fixture, ['Home']);
+        expect(cursor(fixture)).toBe('B299');
+        await pressing(fixture, ['Home', CTRL]);
+        expect(cursor(fixture)).toBe('B2');
+    });
+
+    it('leaves a merged cell and a checkbox by the keys, a title above a column where it was entered', async () => {
+        const fixture = await onScreen({
+            cells: { A1: { value: 'title' }, B3: { value: 'TRUE' }, C3: { value: 'x' } },
+            merges: ['A1:C2'], validations: { B3: { type: 'checkbox' } },
+        }, 'B3');
+        expect(document.activeElement!.getAttribute('type'), 'B3 is a checkbox').toBe('checkbox');
+        const steps: Array<[string, KeyboardEventInit | undefined, string]> = [
+            ['ArrowUp', undefined, 'A1'], ['ArrowDown', undefined, 'B3'], ['ArrowRight', undefined, 'C3'], ['ArrowUp', undefined, 'A1'],
+            ['Tab', undefined, 'D2'], ['ArrowLeft', undefined, 'A1'], ['Enter', undefined, 'C3'], ['Tab', SHIFT, 'B3'], ['Enter', undefined, 'B4'],
+            ['Enter', SHIFT, 'B3'], ['Tab', undefined, 'C3'], ['Enter', SHIFT, 'A1'], ['Enter', undefined, 'C3'],
+        ];
+        for (const [key, more, to] of steps) {
+            await pressing(fixture, [key, more]);
+            expect(cursor(fixture), `${key} to ${to}`).toBe(to);
+        }
+        // Gone to by the pointer, the title is left from its own first column.
+        await pressing(fixture, ['ArrowUp']);
+        for (const ref of ['D4', 'A1']) {
+            cellInput(fixture, ref)!.focus();
+            fixture.detectChanges();
+        }
+        await pressing(fixture, ['ArrowDown']);
+        expect(cursor(fixture)).toBe('A3');
+    });
+
+    it('leaves the far keys to the text of a cell being edited', async () => {
+        const fixture = await onScreen(BLOCK, 'B2');
+        await pressing(fixture, ['F2']);
+        for (const key of ['Home', 'End', 'PageDown', 'ArrowLeft']) {
+            expect((await pressing(fixture, [key, 'ArrowLeft' === key ? CTRL : undefined])).defaultPrevented, key).toBe(false);
+        }
+        expect(cursor(fixture)).toBe('B2');
+    });
+
+    it('opens on the first cell that is shown', async () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: { C3: { value: 'x' } }, hiddenRows: [1], hiddenColumns: ['A', 'B'] } } });
+
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        fixture.detectChanges();
+        expect(activeRef(fixture)).toBe('C2');
+    });
+
+    it('hides the rows selected and goes on to the next one shown; Unhide over the gap brings them back', () => {
+        const fixture = opened(HIDING);
+
+        openHead(fixture, 'row', '4', '5');
+        choose(fixture, 'Hide rows 4 to 5');
+        expect(heads(fixture, 'row').slice(0, 3)).toEqual(['1', '6', '7']);
+        expect(activeRef(fixture)).toBe('A6');
+        expect(document.querySelector('.sheet-editor__context'), 'the menu closes').toBeNull();
+
+        openHead(fixture, 'row', '1');
+        expect(menuItem(fixture, 'Unhide rows').disabled, 'nothing hidden in the selection').toBe(true);
+        openHead(fixture, 'row', '1', '6');
+        choose(fixture, 'Unhide rows');
+        expect(heads(fixture, 'row').slice(0, 4)).toEqual(['1', '2', '3', '4']);
+        expect((saved(fixture) as unknown as Written).sheets['S'].hiddenRows).toBeUndefined();
+    });
+
+    it('hides a column, and Undo shows it again', () => {
+        const fixture = opened(HIDING);
+
+        openHead(fixture, 'col', 'C');
+        choose(fixture, 'Hide column C');
+        expect(heads(fixture, 'col').slice(0, 2)).toEqual(['A', 'D']);
+        expect(activeRef(fixture)).toBe('D1');
+
+        fixture.nativeElement.querySelector('button[title^="Undo"]').click();
+        fixture.detectChanges();
+        expect(heads(fixture, 'col').slice(0, 3)).toEqual(['A', 'C', 'D']);
+    });
+
+    it('shows what is hidden before the first header and after the last one, which no click can select', () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: { B3: { value: 'x' } }, hiddenRows: [1, 2], hiddenColumnsFrom: 'C' } } });
+        expect(heads(fixture, 'col'), 'the sheet ends where the rest is hidden').toEqual(['A', 'B']);
+        expect(fixture.nativeElement.querySelector('.sheet-editor__status').textContent, 'and says so').toMatch(/ 2$/);
+
+        openHead(fixture, 'row', '3');
+        choose(fixture, 'Unhide rows');
+        expect(heads(fixture, 'row')[0]).toBe('1');
+
+        openHead(fixture, 'col', 'A');
+        expect(menuItem(fixture, 'Unhide columns').disabled, 'A is not the last one').toBe(true);
+        openHead(fixture, 'col', 'A', 'B');
+        expect(menuItem(fixture, 'Hide columns A to B').disabled, 'nothing would be left to click').toBe(true);
+        choose(fixture, 'Unhide columns');
+        expect(heads(fixture, 'col').slice(0, 4)).toEqual(['A', 'B', 'C', 'D']);
+        expect((saved(fixture) as unknown as Written).sheets['S'].hiddenColumnsFrom).toBeUndefined();
+    });
+
+    it('draws a merged cell in the first place of it that is shown, over what is left of it', () => {
+        const fixture = opened({ version: 1, sheets: { S: {
+            cells: { A1: { value: 'whole' }, C1: { value: 'c' } }, merges: ['A1:B4'], hiddenRows: [1, 3], hiddenColumns: ['A'],
+        } } });
+
+        const cell = cellInput(fixture, 'A1')!;
+        expect(cell.value).toBe('whole');
+        const td = cell.closest('td')!;
+        expect([td.getAttribute('rowspan') ?? '1', td.getAttribute('colspan') ?? '1'], 'rows 2 and 4 of column B').toEqual(['2', '1']);
+        expect(td.closest('tr')!.querySelector('.sheet-editor__row-head')!.getAttribute('aria-label')).toBe('Select row 2');
+        expect(cellInput(fixture, 'B2'), 'no second cell in its place').toBeNull();
+    });
+
+    it('takes the menu\'s row, not the cell in work, for its other actions', () => {
+        const fixture = opened(HIDING);
+
+        openHead(fixture, 'row', '4');
+        choose(fixture, 'Delete row 4');
+
+        expect(cellInput(fixture, 'A4')!.value).toBe('');
+        expect((saved(fixture) as unknown as Written).sheets['S'].hiddenRows, 'those above stay hidden').toEqual([2, 3]);
+    });
+
+    it('hides a sheet, offers it under Unhide with the others, and never one kept from that list', () => {
+        const fixture = opened({ ...BOOK, sheets: { ...BOOK.sheets, Secret: { cells: {} } }, sheetStates: { 2024: 'hidden', Secret: 'veryHidden' } });
+        const button = (title: string): HTMLButtonElement => fixture.nativeElement.querySelector(`button[title="${title}"]`);
+
+        button('Hide sheet').click();
+        fixture.detectChanges();
+        expect([sheetsIn(fixture), sheetSelect(fixture).value]).toEqual([['Data'], 'Data']);
+        expect(button('Hide sheet').disabled, 'the last one shown').toBe(true);
+
+        button('Unhide sheet').click();
+        fixture.detectChanges();
+        const offered = Array.from(document.querySelectorAll('.sheet-editor__context button')).map(item => item.textContent!.trim());
+        expect(offered).toEqual(['2024', 'Sum']);
+        expect(document.querySelector('.sheet-editor__context')!.closest('.cdk-overlay-container')).not.toBeNull();
+        choose(fixture, 'Sum');
+
+        expect([sheetsIn(fixture), sheetSelect(fixture).value]).toEqual([['Sum', 'Data'], 'Sum']);
+        expect((saved(fixture) as unknown as Written).sheetStates).toEqual({ 2024: 'hidden', Secret: 'veryHidden' });
+    });
+
+    // ---- Links -------------------------------------------------------------
+
+    const LINKED = {
+        version: 1,
+        sheets: {
+            S: { cells: {
+                A1: { value: 'web', link: 'https://example.test/a' },
+                A2: { value: 'far', link: '#Data!Z900' },
+                A3: { value: 'range', link: '#Rows' },
+                A4: { value: 'hidden', link: '#Secret!A1' },
+                A5: { value: 'gone', link: '#Gone!A1' },
+                A6: { value: 'script', link: 'javascript:alert(1)' },
+                A7: { value: 'token', link: '{var:order.url}' },
+                A8: { value: 'merged', link: '#Data!C4' },
+                A9: { formula: '1+1', link: 'https://example.test/b' },
+            } },
+            Data: { cells: { A1: { value: 'start' }, Z900: { value: 'end' } }, merges: ['B3:D5'], freeze: 'B2' },
+            Secret: { cells: {} },
+        },
+        sheetOrder: ['S', 'Data', 'Secret'],
+        sheetStates: { Secret: 'hidden' },
+        definedNames: { Rows: 'S!$B$2:$C$4' },
+    };
+
+    function linkBox(fixture: ReturnType<typeof makeFixture>): HTMLInputElement {
+        return fixture.nativeElement.querySelector('[data-test="cell-link"]');
+    }
+
+    /** Ctrl+click, as a mouse does it: the cell takes the focus first. */
+    async function follow(fixture: ReturnType<typeof makeFixture>, ref: string, ctrlKey = true): Promise<void> {
+        await settled(fixture);
+        cellInput(fixture, ref)!.focus();
+        fixture.detectChanges();
+        cellInput(fixture, ref)!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey }));
+        await settled(fixture);
+    }
+
+    /** Past what the grid does on the next frames: a sheet that opens gives its first cell the focus there. */
+    async function settled(fixture: ReturnType<typeof makeFixture>): Promise<void> {
+        for (let i = 0; i < 4; i++) {
+            fixture.detectChanges();
+            await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+        fixture.detectChanges();
+    }
+
+    it('opens a cell\'s web link by Ctrl+click and from the menu, in a tab of its own, and nothing else', async () => {
+        const open = vi.spyOn(window, 'open').mockReturnValue(null);
+        const fixture = opened(LINKED);
+
+        await follow(fixture, 'A1', false);
+        expect(open, 'a click only selects').not.toHaveBeenCalled();
+        await follow(fixture, 'A1');
+        rightClick(fixture, 'A9');
+        choose(fixture, 'Open link');
+        expect(open.mock.calls).toEqual([
+            ['https://example.test/a', '_blank', 'noopener,noreferrer'],
+            ['https://example.test/b', '_blank', 'noopener,noreferrer'],
+        ]);
+
+        for (const ref of ['A6', 'A7']) {
+            await follow(fixture, ref);
+            rightClick(fixture, ref);
+            expect(fixture.nativeElement.ownerDocument.querySelector('[data-test="follow-link"]'), ref).toBeNull();
+        }
+        expect(open).toHaveBeenCalledTimes(2);
+        const title = (ref: string): string => cellInput(fixture, ref)!.closest('td')!.title;
+        expect(title('A9')).toBe('=1+1\nhttps://example.test/b\nCtrl+click to follow the link');
+        expect(title('A6'), 'leads nowhere, and is not hidden').toBe('javascript:alert(1)');
+    });
+
+    it('goes to the place a link names, however far, and gives it the keys', async () => {
+        const fixture = opened(LINKED);
+
+        await follow(fixture, 'A2');
+        expect([sheetSelect(fixture).value, activeRef(fixture)]).toEqual(['Data', 'Z900']);
+        const cell = cellInput(fixture, 'Z900')!;
+        expect(document.activeElement).toBe(cell);
+        const at = cell.closest('td')!.getBoundingClientRect();
+        const pane = (fixture.nativeElement.querySelector('.sheet-editor__body') as HTMLElement).getBoundingClientRect();
+        const held = cellInput(fixture, 'A1')!.closest('td')!.getBoundingClientRect();
+        expect([at.top >= held.bottom - 1, at.left >= held.right - 1, at.bottom <= pane.bottom, at.right <= pane.right])
+            .toEqual([true, true, true, true]);
+
+        const now = (fixture.componentInstance as unknown as { doc(): typeof LINKED }).doc();
+        expect(JSON.stringify(now.sheets), 'nothing is written on the way').toBe(JSON.stringify(LINKED.sheets));
+        expect(fixture.nativeElement.querySelector('.sheet-editor__dirty')).toBeNull();
+
+        chooseSheet(fixture, 'S');
+        await follow(fixture, 'A8');
+        expect(activeRef(fixture), 'the merge that covers C4').toBe('B3');
+    });
+
+    /** A sheet is drawn to row 1000 and column Z at first. */
+    it('goes to a place past the end of what is drawn of a sheet', async () => {
+        for (const ref of ['B1500', 'BA3']) {
+            const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'far', link: '#' + ref } } } } });
+            await follow(fixture, 'A1');
+            expect(activeRef(fixture)).toBe(ref);
+            expect(cellInput(fixture, ref), ref + ' is drawn').not.toBeNull();
+            expect(document.activeElement, ref + ' has the keys').toBe(cellInput(fixture, ref));
+            fixture.destroy();
+        }
+    });
+
+    it('selects the range a link names, on this sheet', async () => {
+        const fixture = opened(LINKED);
+        await follow(fixture, 'A3');
+
+        expect(activeRef(fixture)).toBe('B2');
+        expect(['A2', 'B2', 'C4', 'D4'].map(ref => inSelection(fixture, ref))).toEqual([false, true, true, false]);
+        expect(document.activeElement).toBe(cellInput(fixture, 'B2'));
+    });
+
+    it('says why a link cannot be followed, and stays where it was', async () => {
+        const error = vi.spyOn(TestBed.inject(ToastService), 'error');
+        const fixture = opened(LINKED);
+
+        await follow(fixture, 'A4');
+        await follow(fixture, 'A5');
+        expect(error.mock.calls.map(([why]) => why)).toEqual(['The sheet "Secret" is hidden', 'This workbook has no "Gone!A1"']);
+        expect([sheetSelect(fixture).value, activeRef(fixture)]).toEqual(['S', 'A5']);
+    });
+
+    it('takes no link a save would drop: the cell keeps its own, and the text stays to be put right', () => {
+        const error = vi.spyOn(TestBed.inject(ToastService), 'error');
+        const fixture = opened(LINKED);
+        const type = (text: string): void => {
+            linkBox(fixture).value = text;
+            linkBox(fixture).dispatchEvent(new Event('change'));
+            fixture.detectChanges();
+        };
+        cellInput(fixture, 'A1')!.focus();
+        fixture.detectChanges();
+
+        type('example.test');
+        expect(error).toHaveBeenCalledTimes(1);
+        expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')]).toEqual(['example.test', 'true']);
+        const now = (fixture.componentInstance as unknown as { doc(): typeof LINKED }).doc();
+        expect(now.sheets.S.cells.A1.link, 'its own link').toBe('https://example.test/a');
+        cellInput(fixture, 'B1')!.focus();
+        fixture.detectChanges();
+        expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')], 'the next cell has none').toEqual(['', null]);
+        cellInput(fixture, 'A1')!.focus();
+        fixture.detectChanges();
+        expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')], 'back at the cell').toEqual(['example.test', 'true']);
+        type('javascript:alert(1)');
+        type(' https://example.test/new ');
+        expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')]).toEqual(['https://example.test/new', null]);
+        cellInput(fixture, 'A5')!.focus();
+        fixture.detectChanges();
+        type('');
+
+        const cells = (saved(fixture) as unknown as { sheets: Record<string, SheetDto> }).sheets['S'].cells;
+        expect(cells['A1'].link).toBe('https://example.test/new');
+        expect(cells['A5']).toEqual({ value: 'gone' });
+    });
+
+    /** A row far down is not on the page: the match was selected out of sight, and nothing had the keys. */
+    it('shows a match that is far from the screen', async () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'x' }, T700: { value: 'needle' } } } } });
+        fixture.nativeElement.querySelector('button[title^="Find"]').click();
+        fixture.detectChanges();
+        const box = fixture.nativeElement.querySelector('input[aria-label="Find"]') as HTMLInputElement;
+        box.value = 'needle';
+        box.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await settled(fixture);
+
+        expect(activeRef(fixture)).toBe('T700');
+        expect(document.activeElement).toBe(cellInput(fixture, 'T700'));
+    });
+
+    /** The grid kept its place, and the next sheet was drawn from its first row: an empty pane until it was scrolled. */
+    it('shows the start of a sheet chosen while another was scrolled down', async () => {
+        const rows = Object.fromEntries(Array.from({ length: 900 }, (_, i) => ['A' + (i + 1), { value: 'r' + (i + 1) }]));
+        const fixture = opened({ version: 1, sheets: { S: { cells: rows }, T: { cells: rows } } });
+        const pane = fixture.nativeElement.querySelector('.sheet-editor__body') as HTMLElement;
+        await settled(fixture);
+        pane.scrollTop = 9000;
+        await settled(fixture);
+        expect(cellInput(fixture, 'A1'), 'the control: scrolled away').toBeNull();
+
+        chooseSheet(fixture, 'T');
+        await settled(fixture);
+        expect(pane.scrollTop).toBe(0);
+        expect(cellInput(fixture, 'A1')!.value).toBe('r1');
+    });
+
+    function chooseSheet(fixture: ReturnType<typeof makeFixture>, sheet: string): void {
+        const select: HTMLSelectElement = Array.from<HTMLSelectElement>(fixture.nativeElement.querySelectorAll('select'))
+            .find(one => Array.from(one.options).some(option => sheet === option.value))!;
+        select.value = sheet;
+        select.dispatchEvent(new Event('change'));
+        fixture.detectChanges();
+    }
+
+    /** The cell lost the focus only when the next sheet was shown, and gave its text to the same cell there. */
+    it('writes nothing into the sheet shown next, and keeps what was typed in its own', async () => {
+        const fixture = opened({ ...BOOK, sheets: { ...BOOK.sheets, 2024: { cells: { A1: { value: 'year' }, A90: { value: 'low' } } } } });
+        const doc = (): typeof BOOK => (fixture.componentInstance as unknown as { doc(): typeof BOOK }).doc();
+        const frames = async (): Promise<void> => {
+            for (let i = 0; i < 3; i++) {
+                fixture.detectChanges();
+                await new Promise(resolve => requestAnimationFrame(resolve));
+            }
+            fixture.detectChanges();
+        };
+        await frames();
+        fixture.nativeElement.querySelector('button[title^="Unhide sheet"]').click();
+        fixture.detectChanges();
+        choose(fixture, '2024');
+        await frames();
+        fixture.nativeElement.querySelector('.sheet-editor__body').scrollTop = 1900;
+        await frames();
+        cellInput(fixture, 'A90')!.focus();
+        fixture.detectChanges();
+        cellInput(fixture, 'A90')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+        await frames();
+        expect(sheetSelect(fixture).value).toBe('Sum');
+        expect(doc().sheets.Sum).toEqual(BOOK.sheets.Sum);
+        expect(fixture.nativeElement.querySelector('.sheet-editor__body').contains(document.activeElement), 'the keys stay in the grid').toBe(true);
+
+        const cell = cellInput(fixture, 'B2')!;
+        cell.focus();
+        cell.value = 'typed';
+        cell.dispatchEvent(new Event('input'));
+        (fixture.componentInstance as unknown as { selectSheet(name: string): void }).selectSheet('Data');
+        await frames();
+        expect(doc().sheets.Sum.cells).toEqual({ ...BOOK.sheets.Sum.cells, B2: { value: 'typed' } });
+        expect(doc().sheets.Data).toEqual(BOOK.sheets.Data);
+    });
+
+    /** The browser scrolls to a cell that takes the focus, and stopped where the headers and the held rows cover it. */
+    it('shows the whole cell the keys go to, beside the headers and what is held', async () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'x' } }, freeze: 'B3' } } });
+        const pane = fixture.nativeElement.querySelector('.sheet-editor__body') as HTMLElement;
+        (fixture.nativeElement.querySelector('.sheet-editor') as HTMLElement).style.width = '390px';
+        const to = async (ref: string, key?: string): Promise<DOMRect> => {
+            cellInput(fixture, ref)!.focus({ preventScroll: undefined !== key });
+            fixture.detectChanges();
+            if (undefined !== key) cellInput(fixture, ref)!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            fixture.detectChanges();
+
+            return cellInput(fixture, activeRef(fixture))!.closest('td')!.getBoundingClientRect();
+        };
+        const held = cellInput(fixture, 'A2')!.closest('td')!;
+
+        pane.scrollTo(300, 300);
+        pane.dispatchEvent(new Event('scroll'));
+        fixture.detectChanges();
+        const row = Array.from({ length: 30 }, (_, i) => i + 3)
+            .find(line => (cellInput(fixture, 'F' + line)?.getBoundingClientRect().top ?? 0) >= held.getBoundingClientRect().bottom)!;
+        const above = await to('F' + row, 'ArrowUp');
+        expect(activeRef(fixture)).toBe('F' + (row - 1));
+        expect(above.top, 'under row 2').toBeGreaterThanOrEqual(held.getBoundingClientRect().bottom - 1);
+
+        const before = await to('D' + (row - 1));
+        expect(before.left, 'beside column A').toBeGreaterThanOrEqual(held.getBoundingClientRect().right - 1);
+    });
+
+    it('opens a sheet at its start, though its title is wider than the screen', async () => {
+        const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'Title' }, A2: { value: 'Jan' } }, merges: ['A1:H1'] } } });
+        (fixture.nativeElement.querySelector('.sheet-editor') as HTMLElement).style.width = '390px';
+        cellInput(fixture, 'A2')!.focus();
+        cellInput(fixture, 'A1')!.focus();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+
+        expect(fixture.nativeElement.querySelector('.sheet-editor__body').scrollLeft).toBe(0);
+    });
+
+    /** At 390px Delete sheet stood under Undo, and the two after it under Full screen and Close. */
+    it('keeps every button of its head apart on a phone', () => {
+        const fixture = opened(BOOK);
+        const editor = fixture.nativeElement.querySelector('.sheet-editor') as HTMLElement;
+        typeFormula(fixture, 'D1', 'more').blur();
+        fixture.detectChanges();
+        expect(editor.querySelector('.sheet-editor__dirty'), 'the widest it gets').not.toBeNull();
+        for (const width of [360, 390, 600, 640, 641, 900]) {
+            editor.style.width = width + 'px';
+            const head = editor.querySelector('.sheet-editor__header')!.getBoundingClientRect();
+            const boxes = Array.from(editor.querySelectorAll('.sheet-editor__header button, .sheet-editor__header select'))
+                .map(control => control.getBoundingClientRect());
+            expect(boxes.length).toBe(10);
+            for (const [i, one] of boxes.entries()) {
+                expect([one.left >= head.left, one.right <= head.right, one.top >= head.top, one.bottom <= head.bottom], width + ': ' + i)
+                    .toEqual([true, true, true, true]);
+                const over = boxes.slice(i + 1).findIndex(other => one.left < other.right && other.left < one.right
+                    && one.top < other.bottom && other.top < one.bottom);
+                expect(over, width + ': ' + i + ' under another').toBe(-1);
+            }
+        }
+    });
+
+    it('leaves a sheet that Undo hides again', () => {
+        const fixture = opened(BOOK);
+        const button = (title: string): HTMLButtonElement => fixture.nativeElement.querySelector(`button[title^="${title}"]`);
+
+        button('Unhide sheet').click();
+        fixture.detectChanges();
+        choose(fixture, '2024');
+        expect(sheetSelect(fixture).value).toBe('2024');
+        expect(button('Unhide sheet').disabled, 'none is left to offer').toBe(true);
+
+        button('Undo').click();
+        fixture.detectChanges();
+        expect([sheetsIn(fixture), sheetSelect(fixture).value]).toEqual([['Sum', 'Data'], 'Sum']);
     });
 
     /**
@@ -2413,6 +3731,48 @@ describe('SheetEditorDialogComponent', () => {
         expect(input.value).toBe('=1+MAX(');
     });
 
+    /** Opening the list leaves the cell, and a formula left is a formula finished: its brackets are closed. */
+    it('goes on inside the brackets that were open, and in the middle of a formula, when the list was opened over it', () => {
+        for (const [typed, caret, expected] of [
+            ['=SUM(A1,', 8, '=SUM(A1,MAX('], ['=SUM(A1;', 8, '=SUM(A1;MAX('], ['=SUM(,A1', 5, '=SUM(MAX(,A1'],
+        ] as const) {
+            const fixture = makeFixture();
+            respondWith(SHEET);
+            fixture.detectChanges();
+            const input = typeFormula(fixture, 'C3', typed);
+            input.setSelectionRange(caret, caret);
+            // Whatever of the toolbar is pressed takes the focus; in a narrow window this button waits behind the "..." button.
+            input.blur();
+            functionsButton(fixture).click();
+            fixture.detectChanges();
+            expect(input.value, `${typed} while the list is open`).not.toBe(typed);
+            functionEntry(fixture, 'MAX')!.click();
+            fixture.detectChanges();
+            expect(input.value, typed).toBe(expected);
+            expect(input.selectionStart, typed).toBe(caret + 4);
+            fixture.destroy();
+        }
+    });
+
+    it('puts the function at the caret once the cell was gone back to', () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        const input = typeFormula(fixture, 'C3', '=SUM(A1,');
+        cellInput(fixture, 'D5')!.focus();
+        fixture.detectChanges();
+        input.focus();
+        fixture.detectChanges();
+        expect(input.value).toBe('=SUM(A1,)');
+        input.setSelectionRange(5, 5);
+        functionsButton(fixture).focus();
+        functionsButton(fixture).click();
+        fixture.detectChanges();
+        functionEntry(fixture, 'MAX')!.click();
+        fixture.detectChanges();
+        expect(input.value).toBe('=SUM(MAX(A1,)');
+    });
+
     /**
      * A cell holding a literal is REPLACED: "42" with SUM appended would be
      * `42SUM(`, which is not a formula and not what anyone meant.
@@ -2613,7 +3973,37 @@ describe('SheetEditorDialogComponent', () => {
         press(b6, 'Enter');
         fixture.detectChanges();
 
-        expect(savedCell(fixture, 'B6')).toEqual({ formula: 'SUM(B2:B4' });
+        expect(savedCell(fixture, 'B6'), 'the bracket nobody typed is there too').toEqual({ formula: 'SUM(B2:B4)' });
+    });
+
+    /** A formula with a token in it has no result to show, so the cell shows its text. */
+    it('shows a half-written formula as it is stored, also when that is what was stored before', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { B2: { value: '{var:total}' }, D1: { formula: 'SUM(B2)' } } } } });
+        fixture.detectChanges();
+        const input = typeFormula(fixture, 'D1', '=SUM(B2');
+        cellInput(fixture, 'A1')!.focus();
+        fixture.detectChanges();
+        expect(input.value).toBe('=SUM(B2)');
+    });
+
+    it('stores a half-written formula once, as one step to undo', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: '2' }, D1: { value: 'before' } } } } });
+        fixture.detectChanges();
+        const cells = (): unknown => (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc().sheets.S.cells;
+        const input = typeFormula(fixture, 'D1', '=SUM(A1');
+        // As a browser tells of it: both, with nothing drawn in between.
+        input.dispatchEvent(new Event('change'));
+        input.dispatchEvent(new Event('blur'));
+        fixture.detectChanges();
+        expect(cells()).toEqual({ A1: { value: '2' }, D1: { formula: 'SUM(A1)' } });
+        cellInput(fixture, 'A1')!.focus();
+        fixture.detectChanges();
+        expect(input.value).toBe('2');
+        press(cellInput(fixture, 'A1')!, 'z', { ctrlKey: true });
+        fixture.detectChanges();
+        expect(cells()).toEqual({ A1: { value: '2' }, D1: { value: 'before' } });
     });
 
     it('moves down on Enter and right on Tab, as every grid does', () => {
@@ -2654,10 +4044,7 @@ describe('SheetEditorDialogComponent', () => {
         expect(activeRef(fixture)).toBe('A1');
     });
 
-    /**
-     * Escape reaches the CDK dialog otherwise and the whole editor closes,
-     * taking every unsaved cell with it.
-     */
+    /** What the editor is drawn in, a dialog or a page with its bar, closes it on an Escape that reaches it. */
     it('puts back what was there on Escape, without closing the editor', () => {
         const fixture = makeFixture();
         respondWith(SHEET);
@@ -2676,18 +4063,94 @@ describe('SheetEditorDialogComponent', () => {
         expect(event.defaultPrevented, 'and never reaches the dialog').toBe(true);
     });
 
-    it('lets Escape through when there is nothing to revert', () => {
+    it('keeps Escape in the grid when a cell has nothing to take back: only selected, or a second time', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'x' }, B1: { formula: '1*2' }, C1: { value: 'long', wrap: true } } } } });
+        fixture.detectChanges();
+        const heard: string[] = [];
+        const page = (event: KeyboardEvent): void => { heard.push(event.key); };
+        document.addEventListener('keydown', page);
+        document.body.appendChild(fixture.nativeElement as HTMLElement);
+        try {
+            for (const [ref, stored] of [['A1', 'x'], ['B1', '=1*2'], ['C1', 'long'], ['D4', '']]) {
+                const input: HTMLInputElement | HTMLTextAreaElement = fixture.nativeElement.querySelector(`[aria-label="${ref}"]`);
+                expect(input.tagName).toBe('C1' === ref ? 'TEXTAREA' : 'INPUT');
+                input.focus();
+                fixture.detectChanges();
+                expect(press(input, 'Escape').defaultPrevented, `${ref}, only selected`).toBe(true);
+                input.value = 'typed';
+                input.dispatchEvent(new Event('input'));
+                press(input, 'Escape');
+                expect(input.value, `${ref}, taken back`).toBe(stored);
+                expect(press(input, 'Escape').defaultPrevented, `${ref}, a second time`).toBe(true);
+                expect(input.value).toBe(stored);
+            }
+            expect(heard, 'nothing outside the grid heard it').toEqual([]);
+            // The control: another key of the same cell is heard outside.
+            press(cellInput(fixture, 'A1')!, 'Shift');
+            expect(heard).toEqual(['Shift']);
+        } finally {
+            document.removeEventListener('keydown', page);
+        }
+        fixture.detectChanges();
+        expect(saveButton(fixture).disabled, 'nothing to save').toBe(true);
+    });
+
+    it('goes on showing the result on Escape in a cell the selection has left', () => {
+        const fixture = makeFixture();
+        const cells = { A1: { formula: '2*3' }, B1: { value: '12.346', numberFormat: '0.00' } };
+        respondWith({ version: 1, sheets: { S: { cells } } });
+        fixture.detectChanges();
+        for (const [ref, shown] of [['A1', '6'], ['B1', '12.35']] as const) {
+            const input = cellInput(fixture, ref)!;
+            input.focus();
+            fixture.detectChanges();
+            shiftClick(cellInput(fixture, 'C3')!);
+            fixture.detectChanges();
+            expect(input.value, `${ref}, left`).toBe(shown);
+            press(input, 'Escape');
+            fixture.detectChanges();
+            expect(input.value, `${ref}, after Escape`).toBe(shown);
+        }
+        expect(saveButton(fixture).disabled, 'nothing to save').toBe(true);
+    });
+
+    it('takes the same day typed another way for no change, whatever wrote the cell', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { numberFormat: 'dd/mm/yyyy', value: '46145' } } } } });
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'A1')!;
+        input.focus();
+        fixture.detectChanges();
+        expect(input.value).toBe('03/05/2026');
+        input.value = '3/5/2026';
+        input.dispatchEvent(new Event('input'));
+        cellInput(fixture, 'D5')!.focus();
+        fixture.detectChanges();
+        expect(saveButton(fixture).disabled, 'nothing to save').toBe(true);
+    });
+
+    it('keeps Escape on a checkbox in the grid too', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'TRUE' } }, validations: { A1: { type: 'checkbox' } } } } });
+        fixture.detectChanges();
+        const box = cellInput(fixture, 'A1')!;
+        expect(box.type).toBe('checkbox');
+        box.focus();
+        fixture.detectChanges();
+        expect(press(box, 'Escape').defaultPrevented).toBe(true);
+    });
+
+    it('leaves Escape to what the editor is drawn in when the file is open for reading', () => {
         const fixture = makeFixture();
         respondWith(SHEET);
+        (fixture.componentInstance as unknown as { readOnlyReason: { set(reason: string | null): void } }).readOnlyReason.set('Open for reading.');
         fixture.detectChanges();
-
         const b2 = cellInput(fixture, 'B2')!;
         b2.focus();
         fixture.detectChanges();
 
-        expect(press(b2, 'Escape').defaultPrevented, 'closing the editor is what Escape means when idle')
-            
-            .toBe(false);
+        expect(press(b2, 'Escape').defaultPrevented).toBe(false);
     });
 
     /**
@@ -3014,6 +4477,8 @@ describe('SheetEditorDialogComponent', () => {
             'a second tap': input => { tap(input); tap(input); },
         };
         for (const [[how, move], [key, begin]] of Object.entries(ways).flatMap(way => Object.entries(begins).map(one => [way, one] as const))) {
+            // F2 after a header goes to the first cell of that column: a test of its own.
+            if ('F2' === key && 'a header' === how) continue;
             for (const [ref, shown, stored] of [['A1', '12.35', '12.346'], ['B2', '24.69', '=A1*2']]) {
                 const fixture = makeFixture();
                 respondWith({ version: 1, sheets: { S: { cells } } });
@@ -3073,6 +4538,196 @@ describe('SheetEditorDialogComponent', () => {
             fixture.detectChanges();
             expect(savedCell(fixture, 'A1')?.value, how).toBe('12.4');
             fixture.destroy();
+        }
+    });
+
+    /**
+     * A character as a browser puts it in: `beforeinput` first, then, unless that was cancelled, the character in the
+     * place of what is selected, then `input`.
+     */
+    function typeInto(input: HTMLInputElement | HTMLTextAreaElement, text: string): void {
+        for (const data of text) {
+            const event = new InputEvent('beforeinput', { data, inputType: 'insertText', bubbles: true, cancelable: true });
+            if (!input.dispatchEvent(event)) continue;
+            input.setRangeText(data, input.selectionStart ?? 0, input.selectionEnd ?? 0, 'end');
+            input.dispatchEvent(new InputEvent('input', { data, inputType: 'insertText', bubbles: true }));
+        }
+    }
+
+    it('replaces what a selected cell holds by what is typed, and adds to it once it is edited', () => {
+        const cells = { A1: { value: 'Bolt' }, B2: { formula: 'A3*2' }, C3: { value: 'one\ntwo', wrap: true } };
+        const typed: [string, string, string | null, string][] = [
+            ['A1', '42', null, '42'], ['B2', '7', null, '7'], ['C3', 'x', null, 'x'],
+            ['A1', 's', 'F2', 'Bolts'], ['B2', '+1', 'F2', '=A3*2+1'],
+        ];
+        for (const [ref, text, key, expected] of typed) {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells } } });
+            fixture.detectChanges();
+            const input: HTMLInputElement | HTMLTextAreaElement = fixture.nativeElement.querySelector(`[aria-label="${ref}"]`);
+            expect(input.tagName).toBe('C3' === ref ? 'TEXTAREA' : 'INPUT');
+            input.focus();
+            fixture.detectChanges();
+            if (key) press(input, key);
+            input.setSelectionRange(input.value.length, input.value.length);
+            typeInto(input, text);
+            fixture.detectChanges();
+            expect(input.value, `${text} in ${ref}`).toBe(expected);
+            cellInput(fixture, 'D5')!.focus();
+            fixture.detectChanges();
+            const held = savedCell(fixture, ref);
+            expect(held?.formula !== undefined ? '=' + held.formula : held?.value).toBe(expected);
+            fixture.destroy();
+        }
+    });
+
+    it('types into a merged cell whose first row is hidden', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'Bolt' } }, merges: ['A1:B2'], hiddenRows: [1] } } });
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'A1')!;
+        input.focus();
+        fixture.detectChanges();
+        typeInto(input, 'Nut');
+        fixture.detectChanges();
+        expect([input.value, activeRef(fixture)]).toEqual(['Nut', 'A1']);
+        cellInput(fixture, 'D5')!.focus();
+        fixture.detectChanges();
+        expect(savedCell(fixture, 'A1')?.value).toBe('Nut');
+        expect(savedCell(fixture, 'A2'), 'nothing beside it').toBeUndefined();
+    });
+
+    it('is selected again after Escape, so the next word replaces the cell too', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'Bolt' } } } } });
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'A1')!;
+        input.focus();
+        fixture.detectChanges();
+        press(input, 'F2');
+        press(input, 'Escape');
+        typeInto(input, 'Nut');
+        expect(input.value).toBe('Nut');
+        press(input, 'Escape');
+        expect(input.value).toBe('Bolt');
+        typeInto(input, '7');
+        expect(input.value, 'after an edit was taken back').toBe('7');
+    });
+
+    it('takes a click into a formula begun after a press on a header', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { B2: { value: 'kept' }, E4: { value: '5' } } } } });
+        fixture.detectChanges();
+        const cursor = cellInput(fixture, 'B2')!;
+        cursor.focus();
+        fixture.detectChanges();
+        const heads = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__col-head'));
+        heads.find(one => 'C' === one.textContent!.trim())!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        typeInto(cursor, '=');
+        fixture.detectChanges();
+        const first = cellInput(fixture, 'C1')!;
+        cellInput(fixture, 'E4')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        expect(first.value).toBe('=E4');
+        expect(cursor.value).toBe('kept');
+    });
+
+    it('puts a click in the place of a reference selected in a formula that came in whole after a press on a header', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { B2: { value: 'kept' }, E4: { value: '5' } } } } });
+        fixture.detectChanges();
+        const cursor = cellInput(fixture, 'B2')!;
+        cursor.focus();
+        fixture.detectChanges();
+        const heads = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__col-head'));
+        heads.find(one => 'C' === one.textContent!.trim())!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        // Dictated, or put in by a keyboard that offers whole words: one event for all of it.
+        cursor.dispatchEvent(new InputEvent('beforeinput', { data: '=A1*B2', inputType: 'insertText', bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        const first = cellInput(fixture, 'C1')!;
+        expect(first.value).toBe('=A1*B2');
+        first.setSelectionRange(4, 6);
+        cellInput(fixture, 'E4')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        expect(first.value).toBe('=A1*E4');
+    });
+
+    it('types into the first cell of a column or a row selected by its header, not into the one with the cursor', () => {
+        for (const [head, name, first] of [['.sheet-editor__col-head', 'C', 'C1'], ['.sheet-editor__row-head', '3', 'A3'], ['.sheet-editor__corner', '', 'A1']]) {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells: { B2: { value: 'kept' }, [first]: { value: 'old' } } } } });
+            fixture.detectChanges();
+            const cursor = cellInput(fixture, 'B2')!;
+            cursor.focus();
+            fixture.detectChanges();
+            const pressed = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll(head)).find(one => name === one.textContent!.trim());
+            pressed!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            typeInto(cursor, 'n');
+            fixture.detectChanges();
+            expect(document.activeElement, first).toBe(cellInput(fixture, first));
+            typeInto(cellInput(fixture, first)!, 'ew');
+            fixture.detectChanges();
+            expect(cellInput(fixture, first)!.value).toBe('new');
+            expect(cursor.value).toBe('kept');
+            expect(activeRef(fixture)).toBe(first);
+            fixture.destroy();
+        }
+    });
+
+    it('edits the first cell of a column on F2 after its header was pressed, by what that cell stores', () => {
+        const fixture = makeFixture();
+        const cells = { B2: { formula: 'C1*2' }, C1: { value: '12.346', numberFormat: '0.00' } };
+        respondWith({ version: 1, sheets: { S: { cells } } });
+        fixture.detectChanges();
+        const cursor = cellInput(fixture, 'B2')!;
+        cursor.focus();
+        fixture.detectChanges();
+        const heads = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__col-head'));
+        heads.find(one => 'C' === one.textContent!.trim())!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        fixture.detectChanges();
+        press(cursor, 'F2');
+        fixture.detectChanges();
+        const first = cellInput(fixture, 'C1')!;
+        expect(document.activeElement).toBe(first);
+        expect(first.value).toBe('12.346');
+        typeInto(first, '7');
+        expect(first.value).toBe('12.3467');
+        press(first, 'Escape');
+        cellInput(fixture, 'D5')!.focus();
+        fixture.detectChanges();
+        const doc = (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc();
+        expect(doc.sheets.S.cells).toEqual(cells);
+    });
+
+    it('types into the cell a drag started from, and the selection closes onto it', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'old' } } } } });
+        fixture.detectChanges();
+        dragOver(fixture, 'A1', 'C3');
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'A1')!;
+        typeInto(input, 'new');
+        fixture.detectChanges();
+        expect(input.value).toBe('new');
+        expect(activeRef(fixture)).toBe('A1');
+        expect(inSelection(fixture, 'B2')).toBe(false);
+    });
+
+    it('replaces nothing when text is dropped into a selected cell or cut from it', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'Bolt' } } } } });
+        fixture.detectChanges();
+        const input = cellInput(fixture, 'A1')!;
+        input.focus();
+        fixture.detectChanges();
+        input.setSelectionRange(4, 4);
+        for (const inputType of ['insertFromDrop', 'deleteByCut']) {
+            input.dispatchEvent(new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }));
+            expect([input.selectionStart, input.selectionEnd], inputType).toEqual([4, 4]);
         }
     });
 
@@ -3164,6 +4819,42 @@ describe('SheetEditorDialogComponent', () => {
 
         expect(activeRef(fixture)).toBe('B3');
         expect(inSelection(fixture, 'B2'), 'the anchor stayed').toBe(true);
+    });
+
+    /** The cell has the focus already, so no focus follows the press: Delete then cleared the whole range. */
+    it('closes the selection on a click on the cell it ends at, and leaves it to the menu on the other button', async () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { B2: { value: '1' }, B3: { value: '2' }, B4: { value: '3' } } } } });
+        fixture.detectChanges();
+        const frame = (): Promise<unknown> => new Promise(resolve => requestAnimationFrame(resolve));
+        // The sheet opens on its first cell, a frame after it is read; the keys come later than that.
+        await frame();
+
+        cellInput(fixture, 'B2')!.focus();
+        fixture.detectChanges();
+        for (const ref of ['B2', 'B3']) {
+            press(cellInput(fixture, ref)!, 'ArrowDown', { shiftKey: true });
+            fixture.detectChanges();
+            await frame();
+            fixture.detectChanges();
+        }
+        const input = cellInput(fixture, 'B4')!;
+        expect(document.activeElement, 'the focus went with the selection').toBe(input);
+        expect(['B2', 'B3', 'B4'].map(ref => inSelection(fixture, ref)), 'before any press').toEqual([true, true, true]);
+        const down = (button: number): void => {
+            input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button }));
+            document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+            fixture.detectChanges();
+        };
+        down(2);
+        expect(inSelection(fixture, 'B2'), 'the other button').toBe(true);
+        down(0);
+        expect(inSelection(fixture, 'B2'), 'the button that selects').toBe(false);
+        expect(activeRef(fixture)).toBe('B4');
+        press(input, 'Delete');
+        fixture.detectChanges();
+        const doc = (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc();
+        expect(doc.sheets.S.cells).toEqual({ B2: { value: '1' }, B3: { value: '2' } });
     });
 
     /**

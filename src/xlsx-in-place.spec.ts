@@ -36,19 +36,19 @@ describe('The sheet editor edits an .xlsx in place', () => {
     });
 
     it('lists each item a save would change on a line of its own, in the order the server gives, with what its count counts', () => {
-        // audi.xlsx, as the server counts it: one line per item, so a line goes when its item is done (decided 2026-12-21).
+        // As the server counts a workbook: one line per item, so a line goes when its item is done.
         expect(xlsxLossLines({ source: 'package', losses: [
-            { what: 'links inside the workbook', count: 7, reason: '', kept: false, unit: 'link' },
+            { what: 'links inside the workbook', count: 3, reason: '', kept: false, unit: 'link' },
             { what: 'hidden columns', count: 1, reason: '', kept: false, unit: 'column' },
-            { what: 'print settings (margins, headers and footers, breaks, print areas)', count: 8, reason: '', kept: false, unit: 'sheet' },
-            { what: 'colours taken from the workbook\'s theme', count: 5715, reason: '', kept: false, unit: 'cell' },
-            { what: 'Formatting applied to part of a cell\'s text was flattened to plain text.', count: 150, reason: '', kept: false },
+            { what: 'print settings (margins, headers and footers, breaks, print areas)', count: 4, reason: '', kept: false, unit: 'sheet' },
+            { what: 'colours taken from the workbook\'s theme', count: 1200, reason: '', kept: false, unit: 'cell' },
+            { what: 'Formatting applied to part of a cell\'s text was flattened to plain text.', count: 25, reason: '', kept: false },
         ] })).toEqual([
-            'links inside the workbook: 7 links',
+            'links inside the workbook: 3 links',
             'hidden columns: 1 column',
-            'print settings (margins, headers and footers, breaks, print areas): 8 sheets',
-            'colours taken from the workbook\'s theme: 5715 cells',
-            'Formatting applied to part of a cell\'s text was flattened to plain text. (150 times)',
+            'print settings (margins, headers and footers, breaks, print areas): 4 sheets',
+            'colours taken from the workbook\'s theme: 1200 cells',
+            'Formatting applied to part of a cell\'s text was flattened to plain text. (25 times)',
         ]);
     });
 

@@ -56,6 +56,9 @@ export function nameProblem(name: string, taken: readonly string[] = []): string
         return 'Use letters, digits, underscores and full stops, starting with a letter or underscore.';
     }
 
+    // Excel's own names, for a print area, repeated rows and the like: a save refuses one an author gives.
+    if (/^_xlnm\./i.test(trimmed)) return 'Names that start with "_xlnm." belong to the spreadsheet itself.';
+
     if (RESERVED.has(trimmed.toUpperCase())) {
         return `“${trimmed}” is reserved by the spreadsheet.`;
     }
