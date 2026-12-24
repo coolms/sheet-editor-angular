@@ -3934,7 +3934,8 @@ export class SheetEditorDialogComponent {
 
     /**
      * A double click edits the cell, the caret where the pointer was, as in Excel: not the word the browser would
-     * select. The text's start is the input's left edge plus its padding, less what it has scrolled.
+     * select. The browser knows the place wherever the text stands, on any line and at any zoom. One that cannot say it
+     * has it counted, from the input's left edge plus its padding, less what it has scrolled.
      */
     protected editAtPointer(ref: string, event: MouseEvent): void {
         if (this.readOnly()) return;
@@ -3944,8 +3945,10 @@ export class SheetEditorDialogComponent {
         const box = input.getBoundingClientRect();
         const x = event.clientX - box.left - (Number.parseFloat(style.paddingLeft) || 0) + input.scrollLeft;
         const context = document.createElement('canvas').getContext('2d');
-        if (context !== null) context.font = style.font;
-        const at = caretAt(input.value, x, (run) => context?.measureText(run).width ?? run.length * 7);
+        // Piece by piece: `font` in one piece is empty where a part of it has no place there, as the letters kept as they are.
+        if (context !== null) context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const place = 'caretPositionFromPoint' in document ? document.caretPositionFromPoint(event.clientX, event.clientY) : null;
+        const at = place?.offsetNode === input ? place.offset : caretAt(input.value, x, (run) => context?.measureText(run).width ?? run.length * 7);
         input.setSelectionRange(at, at);
         this.trackCaret(input);
     }

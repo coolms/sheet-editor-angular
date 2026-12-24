@@ -279,6 +279,77 @@ describe('SheetEditorDialogComponent', () => {
                 expect(drawn(document, '[role="listbox"] .sheet-editor__option')).toEqual(['none']);
             });
 
+            it('puts the caret where a double click was, by the font the cell is drawn in', () => {
+                const fixture = open({ cells: { A1: { value: 'a rather long text' } } });
+                const input = cellInput(fixture, 'A1')!;
+                input.focus();
+                fixture.detectChanges();
+                const style = getComputedStyle(input);
+                const ruler = document.createElement('span');
+                ruler.style.cssText = 'position: absolute; white-space: pre;';
+                Object.assign(ruler.style, { fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight, fontStyle: style.fontStyle });
+                ruler.textContent = 'a rather';
+                document.body.append(ruler);
+                const clientX = input.getBoundingClientRect().left + Number.parseFloat(style.paddingLeft) + ruler.getBoundingClientRect().width;
+                ruler.remove();
+                // Without its height the browser cannot say the place, so this one is counted.
+                input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX }));
+                expect([input.selectionStart, input.selectionEnd]).toEqual([8, 8]);
+            });
+
+            it.each([
+                ['at the left', { value: '12345678', align: 'left' }, 100],
+                ['at the right', { value: '12345678', align: 'right' }, 100],
+                ['at the right, a number with no side of its own', { value: '12345678' }, 100],
+                ['in the middle', { value: '12345678', align: 'center' }, 100],
+                ['on a sheet at 200', { value: '12345678', align: 'left' }, 200],
+                ['on a sheet at 50', { value: '12345678', align: 'left' }, 50],
+                ['at the right on a sheet at 200', { value: '12345678', align: 'right' }, 200],
+            ])('puts the caret where the pointer was: %s', (_name, cell, percent) => {
+                const fixture = open({ cells: { A1: cell }, columnWidths: { A: 30 } });
+                (fixture.componentInstance as unknown as { applyZoom(to: number, x: number, y: number): void }).applyZoom(percent / 100, 0, 0);
+                fixture.detectChanges();
+                const input = cellInput(fixture, 'A1')!;
+                const style = getComputedStyle(input);
+                const box = input.getBoundingClientRect();
+                const scale = percent / 100;
+                const ruler = document.createElement('span');
+                ruler.style.cssText = 'position: absolute; white-space: pre;';
+                Object.assign(ruler.style, { fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight, fontStyle: style.fontStyle });
+                document.body.append(ruler);
+                const wide = (text: string): number => {
+                    ruler.textContent = text;
+
+                    return ruler.getBoundingClientRect().width * scale;
+                };
+                const [before, after] = [Number.parseFloat(style.paddingLeft) * scale, Number.parseFloat(style.paddingRight) * scale];
+                const free = box.width - before - after - wide('12345678');
+                const start = 'right' === style.textAlign ? free : 'center' === style.textAlign ? free / 2 : 0;
+                const clientX = box.left + before + start + wide('123');
+                ruler.remove();
+                expect(free, 'the cell has room beside its text').toBeGreaterThan(20);
+                input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX, clientY: box.top + box.height / 2 }));
+                expect([style.textAlign, input.selectionStart, input.selectionEnd]).toEqual([style.textAlign, 3, 3]);
+            });
+
+            it('puts the caret where the pointer was: on the second line of a cell', () => {
+                const fixture = open({ cells: { A1: { value: '1234\n12345678', wrap: true } }, columnWidths: { A: 30 }, rowHeights: { 1: 60 } });
+                const area: HTMLTextAreaElement = fixture.nativeElement.querySelector('textarea[aria-label="A1"]');
+                const style = getComputedStyle(area);
+                const ruler = document.createElement('span');
+                ruler.style.cssText = 'position: absolute; white-space: pre;';
+                Object.assign(ruler.style, { fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight, lineHeight: style.lineHeight });
+                ruler.textContent = '123';
+                document.body.append(ruler);
+                const { width, height } = ruler.getBoundingClientRect();
+                ruler.remove();
+                const box = area.getBoundingClientRect();
+                const clientY = box.top + Number.parseFloat(style.paddingTop) + 1.5 * height;
+                expect(clientY, 'its second line is in sight').toBeLessThan(box.bottom);
+                area.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: box.left + Number.parseFloat(style.paddingLeft) + width, clientY }));
+                expect([area.selectionStart, area.selectionEnd]).toEqual([8, 8]);
+            });
+
             it('asks the device to write none in their place', () => {
                 const fixture = open({ cells: { ...cells, B1: { value: '14x2.5', wrap: true } } });
                 for (const field of ['input[aria-label="A1"]', 'textarea[aria-label="B1"]']) {

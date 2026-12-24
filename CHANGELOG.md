@@ -11,6 +11,9 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A double click in a cell puts the caret where the pointer was**, also in a text at the right or in the middle, on a
+  sheet that is enlarged or made smaller, and on every line of a cell. It stood at the end, before or behind the place, or
+  on the first line. Since a cell is drawn with the characters it has, it stood too far to the right in any longer text.
 - **A hidden row is left alone**: a delete, a cut, a paste and Replace all changed the rows a filter hides, unseen, and a
   copy took them along. They keep what they hold now, a copy and a search hold what is seen, and a paste goes past them.
   It is so for a row hidden by hand too: a file does not say which rows the filter of a table hides. A merge still keeps
