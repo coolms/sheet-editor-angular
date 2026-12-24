@@ -6,8 +6,8 @@
  * right is the difference between a grid you can move data into and one you
  * have to retype into.
  */
-import { pasteOffset, pastedRange, parseClipboardText, rangeCorner, toClipboardText } from './clipboard';
-import { offsetFormula, withPastedBlock, type SheetDto } from './sheet-document.model';
+import { pasteOffset, pastedRange, pastedRows, parseClipboardText, rangeCorner, rowsShown, toClipboardText } from './clipboard';
+import { offsetFormula, withClearedRange, withPastedBlock, type SheetDto } from './sheet-document.model';
 
 const SHEET: SheetDto = {
     cells: {
@@ -93,9 +93,38 @@ describe('reading a paste', () => {
     });
 });
 
+describe('hidden rows', () => {
+    it('are left out of a run of rows and of a copy', () => {
+        expect(rowsShown(2, 5, new Set([3, 5]))).toEqual([2, 4]);
+        expect(toClipboardText(SHEET, 'A1:B3', new Set([2]))).toBe('Item\tQty\nGadget\t=B2*2');
+    });
+
+    it('keep what they hold when the range over them is emptied', () => {
+        expect(withClearedRange(SHEET, 'A1:B3', new Set([2])).cells).toEqual({ A2: { value: 'Bolt' }, B2: { value: '4' } });
+    });
+});
+
 describe('where a paste lands', () => {
     it('reports the range a block fills', () => {
         expect(pastedRange('C3', [['a', 'b'], ['c', 'd']])).toBe('C3:D4');
+    });
+
+    it('goes past the hidden rows', () => {
+        expect(pastedRows('A2', 2)).toEqual([2, 3]);
+        expect(pastedRows('A2', 2, new Set([3, 4]))).toEqual([2, 5]);
+        expect(pastedRange('A2', [['a', 'b'], ['c', 'd']], new Set([3, 4]))).toBe('A2:B5');
+        expect(pastedRange('A2', [['a']], new Set([2])), 'the first row hidden itself').toBe('A3:A3');
+    });
+
+    it('moves each formula by the way of its own cell, past the hidden rows', () => {
+        const sheet: SheetDto = { cells: { A1: { formula: 'B1' }, A2: { formula: 'B2' }, A3: { formula: 'B3' } } };
+        const block = parseClipboardText(toClipboardText(sheet, 'A1:A3', new Set([2])));
+        expect(block).toEqual([['=B1'], ['=B3']]);
+
+        const together = withPastedBlock(sheet, 'D5', block, { rows: 4, columns: 3 }, undefined, [5, 6], [1, 3]);
+        expect([together.cells['D5'], together.cells['D6']]).toEqual([{ formula: 'E5' }, { formula: 'E6' }]);
+        const beside = withPastedBlock(sheet, 'D1', block, { rows: 0, columns: 3 }, undefined, [1, 3], [1, 3]);
+        expect([beside.cells['D1'], beside.cells['D2'], beside.cells['D3']]).toEqual([{ formula: 'E1' }, undefined, { formula: 'E3' }]);
     });
 
     it('measures the offset from one corner to another', () => {

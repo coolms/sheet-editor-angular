@@ -11,9 +11,15 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A hidden row is left alone**: a delete, a cut, a paste and Replace all changed the rows a filter hides, unseen, and a
+  copy took them along. They keep what they hold now, a copy and a search hold what is seen, and a paste goes past them.
+  It is so for a row hidden by hand too: a file does not say which rows the filter of a table hides. A merge still keeps
+  its first cell alone, hidden rows or not.
 - **A cell is drawn with the characters it has**: the page's font drew an x between digits as a multiplication sign
   (`14x2.5`, `M11x1,5x90`) and `->` as an arrow. Only the drawing did: the file kept the letter. The lists that open over
   the sheet are drawn so too, and a phone is asked to put no curly quotes, long dashes or capitals into a cell by itself.
+- **A cell pressed and left at once keeps its formula**: where the page draws a moment after a press, a second press before
+  that, with Shift or on a header, stored what the cell showed over its formula.
 - **A text pasted into a cell keeps its quotes**: `"quoted"` lost them, and a text that only began with a quote took the
   cells after it into its own. Quotes round a cell with a tab or a line break are still those of the clipboard.
   What was copied in the grid comes back cell for cell.

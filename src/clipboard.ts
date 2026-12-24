@@ -29,13 +29,15 @@ function quote(value: string): string {
  * elsewhere is offset and stays a formula, and pasted into Excel it arrives as
  * one too. Copying the computed values instead would quietly turn a table of
  * formulas into a table of numbers, which is a different document.
+ *
+ * The rows in `hidden` are left out: what is copied is what is seen.
  */
-export function copiedCells(sheet: SheetDto, range: string): string[][] {
+export function copiedCells(sheet: SheetDto, range: string, hidden: ReadonlySet<number> = new Set()): string[][] {
     const box = parseRange(range.includes(':') ? range : `${range}:${range}`);
     if (!box) return [];
 
     const block: string[][] = [];
-    for (let row = box.top; row <= box.bottom; row++) {
+    for (const row of rowsShown(box.top, box.bottom, hidden)) {
         const line: string[] = [];
         for (let column = box.left; column <= box.right; column++) {
             line.push(cellToInput(sheet.cells[indexToColumn(column) + row]));
@@ -52,8 +54,8 @@ export function clipboardTextOf(block: readonly (readonly string[])[]): string {
 }
 
 /** A range as the text a spreadsheet expects on the clipboard. */
-export function toClipboardText(sheet: SheetDto, range: string): string {
-    return clipboardTextOf(copiedCells(sheet, range));
+export function toClipboardText(sheet: SheetDto, range: string, hidden: ReadonlySet<number> = new Set()): string {
+    return clipboardTextOf(copiedCells(sheet, range, hidden));
 }
 
 /** Whether a clipboard gives back the text it was given: a system may write the line breaks its own way. */
@@ -123,15 +125,34 @@ export function parseClipboardText(text: string): string[][] {
     return rows;
 }
 
+/** The rows `from` to `to` without the hidden ones. */
+export function rowsShown(from: number, to: number, hidden: ReadonlySet<number>): number[] {
+    const rows: number[] = [];
+    for (let row = from; row <= to; row++) if (!hidden.has(row)) rows.push(row);
+
+    return rows;
+}
+
+/** The rows a block of `lines` lines goes to when pasted at `at`: from there down, past the hidden ones. */
+export function pastedRows(at: string, lines: number, hidden: ReadonlySet<number> = new Set()): number[] {
+    const rows: number[] = [];
+    const corner = parseRange(`${at}:${at}`);
+    for (let row = corner?.top ?? 0; row > 0 && rows.length < lines; row++) if (!hidden.has(row)) rows.push(row);
+
+    return rows;
+}
+
 /** The range a block of this shape fills when pasted at `at`. */
-export function pastedRange(at: string, block: readonly (readonly string[])[]): string {
+export function pastedRange(at: string, block: readonly (readonly string[])[], hidden: ReadonlySet<number> = new Set()): string {
     const corner = parseRange(`${at}:${at}`);
     if (!corner || block.length === 0) return at;
 
     const width = Math.max(...block.map(line => line.length));
     const right = indexToColumn(corner.left + Math.max(0, width - 1));
 
-    return `${indexToColumn(corner.left)}${corner.top}:${right}${corner.top + block.length - 1}`;
+    const rows = pastedRows(at, block.length, hidden);
+
+    return `${indexToColumn(corner.left)}${rows[0]}:${right}${rows[rows.length - 1]}`;
 }
 
 /** Where a paste at `at` moves a formula copied from `from`. */

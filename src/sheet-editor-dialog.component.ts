@@ -36,7 +36,7 @@ import {
 } from './cell-look';
 import { runsOver, type RunsOver, type WideCell } from './running-text';
 import {
-    pasteOffset, pastedRange, parseClipboardText, rangeCorner, copiedCells, clipboardTextOf, isSameClipboardText,
+    pasteOffset, pastedRange, pastedRows, parseClipboardText, rangeCorner, rowsShown, copiedCells, clipboardTextOf, isSameClipboardText,
 } from './clipboard';
 import {
     applyCompletion, argumentLabel, helperAt, pointInsertAt, referencesIn, signatureParts, type HelperState,
@@ -3500,11 +3500,15 @@ export class SheetEditorDialogComponent {
      */
     private leftAs: { ref: string; stored: string; value: string; from: number; to: number } | null = null;
 
-    /** What is typed in the active cell, taken before the selection moves away from it and leaves the focus there. */
+    /**
+     * What is typed in the active cell, taken before the selection moves away from it and leaves the focus there. As in
+     * {@link leaveCell} only a cell being edited holds something to store: one just selected may still show its result,
+     * where the page has not drawn it as the active one yet, and that would be stored over its formula.
+     */
     private takeTyped(): void {
         const ref = this.activeRef();
         const input = '' === ref ? null : this.inputFor(ref);
-        if (input && input === input.ownerDocument.activeElement) this.commitCell(ref, input);
+        if (this.editing && input && input === input.ownerDocument.activeElement) this.commitCell(ref, input);
         // The cell keeps the focus and is drawn by its result from here on, so leaving it later must not store that.
         this.editing = false;
     }
@@ -4002,7 +4006,7 @@ export class SheetEditorDialogComponent {
         if ('Delete' === event.key || 'Backspace' === event.key) {
             event.preventDefault();
             const range = this.selectionRange() ?? ref;
-            this.mutateCells(sheet => withClearedRange(sheet, range));
+            this.mutateCells(sheet => withClearedRange(sheet, range, this.hiddenRows()));
             // The DOM still holds what was cleared: the input is not re-bound
             // while it has the focus, so without this the cell reads as full
             // until the author clicks away and back. The cell with the focus
@@ -4179,8 +4183,8 @@ export class SheetEditorDialogComponent {
     // no permission to ask for and no reading of a clipboard the author did not
     // aim at this grid.
 
-    /** What was last copied FROM here: its cells are pasted back as they were, and a formula can be offset. */
-    private copied: { range: string; text: string; block: string[][] } | null = null;
+    /** What was last copied FROM here: its cells are pasted back as they were, and a formula can be offset; the rows are those that were shown. */
+    private copied: { range: string; text: string; block: string[][]; rows: readonly number[] } | null = null;
 
     /**
      * Ctrl+C and Ctrl+X over the grid.
@@ -4197,13 +4201,16 @@ export class SheetEditorDialogComponent {
         const range = this.selectionRange() ?? this.activeRef();
         if (!sheet || '' === range) return;
 
-        const block = copiedCells(sheet, range);
+        // A hidden row is neither copied nor, with a cut, emptied unseen.
+        const hidden = this.hiddenRows();
+        const block = copiedCells(sheet, range, hidden);
         const text = clipboardTextOf(block);
         event.clipboardData?.setData('text/plain', text);
         event.preventDefault();
-        this.copied = { range, text, block };
+        const box = parseRange(range.includes(':') ? range : `${range}:${range}`);
+        this.copied = { range, text, block, rows: box ? rowsShown(box.top, box.bottom, hidden) : [] };
 
-        if (cut) this.mutateCells(next => withClearedRange(next, range));
+        if (cut) this.mutateCells(next => withClearedRange(next, range, hidden));
     }
 
     /**
@@ -4234,13 +4241,16 @@ export class SheetEditorDialogComponent {
         // from a mail is the characters somebody typed.
         const offset = null === own ? null : pasteOffset(rangeCorner(own.range), at);
 
-        this.mutateCells(sheet => withPastedBlock(sheet, at, block, offset, this.shownIn));
+        // Past the hidden rows: what is in them is not written over unseen.
+        const hidden = this.hiddenRows();
+
+        this.mutateCells(sheet => withPastedBlock(sheet, at, block, offset, this.shownIn, pastedRows(at, block.length, hidden), own?.rows));
         // The block takes the place of what was being typed, and the cell keeps the focus without being edited.
         this.editing = false;
 
         // Select what arrived, which is both a confirmation and what an author
         // reaches for next -- to format it, or to move it again.
-        const filled = pastedRange(at, block);
+        const filled = pastedRange(at, block, hidden);
         this.anchorRef.set(at);
         this.activeRef.set(filled.split(':')[1] ?? at);
     }
@@ -5285,7 +5295,7 @@ export class SheetEditorDialogComponent {
     protected clearContents(): void {
         const range = this.selectionRange() ?? this.contextRef();
         if (null === range) return;
-        this.mutateCells(sheet => withClearedRange(sheet, range));
+        this.mutateCells(sheet => withClearedRange(sheet, range, this.hiddenRows()));
     }
 
     /**
@@ -5407,6 +5417,7 @@ export class SheetEditorDialogComponent {
         this.doc()?.sheets[this.activeSheet()],
         this.findQuery(),
         { matchCase: this.matchCase(), wholeCell: this.wholeCell() },
+        this.hiddenRows(),
     ));
 
     protected findCount(): number {
@@ -5519,7 +5530,7 @@ export class SheetEditorDialogComponent {
         const replacement = this.replaceWith();
         const options = this.findOptions();
 
-        this.mutateCells(sheet => withReplacedAll(sheet, query, replacement, options).sheet);
+        this.mutateCells(sheet => withReplacedAll(sheet, query, replacement, options, this.hiddenRows()).sheet);
     }
 
     // ---- Undo and redo -----------------------------------------------------
@@ -5826,7 +5837,7 @@ export class SheetEditorDialogComponent {
             // writing FALSE makes the cell's value match what is drawn, which
             // is what the generated workbook will carry.
             for (const ref of refsInRange(range.includes(':') ? range : `${range}:${range}`)) {
-                if (undefined === next.cells[ref]?.value) {
+                if (undefined === next.cells[ref]?.value && !this.hiddenRows().has(parseRef(ref)?.row ?? 0)) {
                     next = { ...next, cells: { ...next.cells, [ref]: { ...cellIn(next, ref), value: 'FALSE' } } };
                 }
             }
@@ -5936,7 +5947,11 @@ export class SheetEditorDialogComponent {
         () => this.closeFilterMenu(),
     );
 
-    /** The rows not shown: those the file hides, and those the filter does. */
+    /**
+     * The rows not shown: those the file hides, and those the filter does. No command over a selection writes to them,
+     * but for a merge, which keeps its first cell alone: a file does not say which of them the filter of a table hides, and
+     * nobody would see it.
+     */
     private readonly hiddenRows = computed<ReadonlySet<number>>(() => {
         const own = hiddenRowsOf(this.doc()?.sheets[this.activeSheet()]);
         const filtered = this.filteredRows();

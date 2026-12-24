@@ -127,6 +127,15 @@ describe('replacing across a sheet', () => {
         expect(count).toBe(3);
     });
 
+    it('finds nothing in the hidden rows and leaves them as they are', () => {
+        const hidden = new Set([2]);
+        expect(findMatches(SHEET, 'order', {}, hidden)).toEqual(['A1', 'B1']);
+
+        const { sheet, count } = withReplacedAll(SHEET, 'order', 'invoice', {}, hidden);
+        expect(count).toBe(2);
+        expect([sheet.cells['A1'].value, sheet.cells['A2'].value]).toEqual(['invoice number', 'order total']);
+    });
+
     /** A replaced formula is still a formula, not the text of one. */
     it('keeps a formula a formula', () => {
         const { sheet } = withReplacedAll(SHEET, 'C1:C9', 'D1:D9');
