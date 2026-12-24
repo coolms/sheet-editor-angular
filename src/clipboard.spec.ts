@@ -35,10 +35,10 @@ describe('copying cells out', () => {
         expect(toClipboardText(SHEET, 'B3')).toBe('=B2*2');
     });
 
-    it('quotes a cell that contains the separators', () => {
+    it('quotes a cell that contains the separators, and no other', () => {
         const awkward: SheetDto = { cells: { A1: { value: 'one\ttwo' }, B1: { value: 'say "hi"' } } };
 
-        expect(toClipboardText(awkward, 'A1:B1')).toBe('"one\ttwo"\t"say ""hi"""');
+        expect(toClipboardText(awkward, 'A1:B1')).toBe('"one\ttwo"\tsay "hi"');
     });
 });
 
@@ -67,7 +67,19 @@ describe('reading a paste', () => {
     it('keeps a separator that is inside a quoted cell', () => {
         expect(parseClipboardText('"one\ttwo"\tb')).toEqual([['one\ttwo', 'b']]);
         expect(parseClipboardText('"line\nbreak"')).toEqual([['line\nbreak']]);
-        expect(parseClipboardText('"say ""hi"""')).toEqual([['say "hi"']]);
+        expect(parseClipboardText('"say\n""hi"""\tb')).toEqual([['say\n"hi"', 'b']]);
+    });
+
+    it('keeps the quotes a text has itself, as Excel writes them', () => {
+        expect(parseClipboardText('"quoted"\t"14"" pipe"\r\n""\t"\n')).toEqual([['"quoted"', '"14"" pipe"'], ['""', '"']]);
+        expect(parseClipboardText('"open\tb\nc\t5')).toEqual([['"open', 'b'], ['c', '5']]);
+        expect(parseClipboardText('"a" and "b"\tc')).toEqual([['"a" and "b"', 'c']]);
+        expect(parseClipboardText('"a\tb" and c\td')).toEqual([['"a', 'b" and c', 'd']]);
+    });
+
+    it('gives back what it copied, with quotes, tabs and line breaks', () => {
+        const cells = { A1: { value: '"quoted"' }, B1: { value: '"a"\n"b"' }, A2: { value: '14" pipe' }, B2: { value: 'x\ty' } };
+        expect(parseClipboardText(toClipboardText({ cells }, 'A1:B2'))).toEqual([['"quoted"', '"a"\n"b"'], ['14" pipe', 'x\ty']]);
     });
 
     it('round-trips whatever was copied', () => {

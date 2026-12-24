@@ -119,3 +119,11 @@ export function withMoved(doc: SheetDocumentDto, now: SheetOrigins, stored: Shee
 
     return { ...doc, sheets };
 }
+
+/**
+ * The document with every sheet said to be a new one: nothing of the original is then laid over it. A sheet that says
+ * nothing is taken for the one of its name, and its pictures would go to the rows they had there.
+ */
+export function asNewSheets(doc: SheetDocumentDto): SheetDocumentDto {
+    return withMoved(doc, new Map(), new Map());
+}

@@ -305,7 +305,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
             it('are said until the next save', () => {
                 const fixture = opened();
                 save(fixture, { contentHash: 'v2', droppedDrawings: 2 });
-                expect(said(fixture)).toBe('2 pictures, charts or shapes are no longer in this file. Its earlier version still has them.');
+                expect(said(fixture)).toBe('2 pictures, charts or shapes are no longer in this file.');
                 save(fixture, { contentHash: 'v3', droppedDrawings: 0 });
                 expect(said(fixture)).toBeUndefined();
                 save(fixture, { contentHash: 'v4', droppedDrawings: null });
@@ -318,7 +318,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
                 const fixture = opened();
                 save(fixture, { contentHash: 'v2', droppedDrawings: 2, unlinkedFormulas: 3 });
                 expect(Array.from(fixture.nativeElement.querySelectorAll('[data-test="xlsx-left-behind"]'), e => (e as HTMLElement).textContent?.trim())).toEqual([
-                    '2 pictures, charts or shapes are no longer in this file. Its earlier version still has them.',
+                    '2 pictures, charts or shapes are no longer in this file.',
                     '3 formulas or names lead to a workbook this file has no link to, or to another program. Such a formula is saved as text, and such a name is left out.',
                 ]);
                 save(fixture, { contentHash: 'v3', droppedDrawings: 0, unlinkedFormulas: 1 });
@@ -330,7 +330,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
             it('are not said of the file as it is read again', () => {
                 const fixture = opened();
                 save(fixture, { contentHash: 'v2', droppedDrawings: 1 });
-                expect(said(fixture)).toBe('One picture, chart or shape is no longer in this file. Its earlier version still has it.');
+                expect(said(fixture)).toBe('One picture, chart or shape is no longer in this file.');
                 save(fixture, {}, 412);
                 click(fixture, 'Reload');
                 httpMock.expectOne(READ).flush({ sheet: sheet('a'), contentHash: 'v3', source: 'package', losses: [] });
@@ -352,7 +352,6 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
             it('go no further than a workbook the server can match: one it cannot is copied without them', async () => {
                 const refused = { type: '/errors/document/sheet-origin', status: 422, detail: 'No such row.' };
-                const alone = '/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget%20(copy).xlsx';
                 for (const from of ['a save', 'a copy']) {
                     const fixture = opened();
                     if ('a save' === from) {
@@ -363,9 +362,11 @@ describe('The sheet editor edits an .xlsx in place', () => {
                         fixture.detectChanges();
                     }
                     expect(fixture.nativeElement.querySelector('.sheet-editor__notice')?.textContent, from).toContain('nothing was saved over it');
-                    const copy = await copied(fixture, alone);
-                    expect([copy.request.method, copy.request.headers.get('If-None-Match')]).toEqual(['PUT', '*']);
-                    copy.flush({ contentHash: 'c1' }, { status: 201, statusText: 'Created' });
+                    const copy = await copied(fixture, COPIED);
+                    expect([copy.request.method, copy.request.headers.get('If-Match')], 'the original is named').toEqual(['POST', '"v1"']);
+                    expect(Object.values(copy.request.body.sheet.sheets), 'every sheet a new one').toEqual([expect.objectContaining({ was: null })]);
+                    expect(JSON.stringify(copy.request.body)).not.toMatch(/"(rowsWere|columnsWere)"/);
+                    copy.flush({ contentHash: 'c1', droppedDrawings: 2 }, { status: 201, statusText: 'Created' });
                     fixture.detectChanges();
                     expect(said(fixture), from).toContain('not in this copy');
                     fixture.destroy();
@@ -374,7 +375,10 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
             it('are not asked for where the version opened is not known', async () => {
                 const fixture = opened(null);
-                (await copied(fixture, '/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget%20(copy).xlsx')).flush({ contentHash: 'c1' }, { status: 201, statusText: 'Created' });
+                const copy = await copied(fixture, COPIED);
+                expect([copy.request.method, copy.request.headers.get('If-Match')], 'the original is named').toEqual(['POST', '"unknown"']);
+                expect(Object.values(copy.request.body.sheet.sheets)).toEqual([expect.objectContaining({ was: null })]);
+                copy.flush({ contentHash: 'c1', droppedDrawings: null }, { status: 201, statusText: 'Created' });
                 fixture.detectChanges();
                 expect(said(fixture)).toContain('not in this copy');
             });

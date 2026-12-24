@@ -84,7 +84,7 @@ export function droppedDrawingsLine(dropped: number | null | undefined, where: '
 
     return 'copy' === where
         ? `${what} of the original ${are} not in this copy.`
-        : `${what} ${are} no longer in this file. Its earlier version still has ${1 === dropped ? 'it' : 'them'}.`;
+        : `${what} ${are} no longer in this file.`;
 }
 
 /** What a person is told of a save or a copy that did not keep everything, a line for each thing. */

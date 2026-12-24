@@ -202,6 +202,92 @@ describe('SheetEditorDialogComponent', () => {
             expect(cellInput(fixture, 'A5')!.value, 'as it was typed').toBe('007');
         });
 
+        describe('with the characters it has', () => {
+            const TEXTS = ['14x2.5', 'M11x1,5x90', 'M8X20', '"quoted"', "it's", '1/2', '3/4', '--', '...', '->', '=>', '(c)', '(tm)', '+-', '10:30'];
+            const cells = Object.fromEntries(TEXTS.map((value, i) => [`A${i + 1}`, { value }]));
+            type Kept = { sheets: { S: { cells: Record<string, { value?: string }> } } };
+            const kept = (fixture: ReturnType<typeof makeFixture>, column: string): unknown[] => {
+                const { sheets } = (fixture.componentInstance as unknown as { doc(): Kept }).doc();
+
+                return TEXTS.map((_, i) => sheets.S.cells[`${column}${i + 1}`]?.value);
+            };
+
+            it('opens, takes and pastes them unchanged', () => {
+                const fixture = open({ cells });
+                expect(TEXTS.map((_, i) => cellInput(fixture, `A${i + 1}`)!.value)).toEqual(TEXTS);
+                TEXTS.forEach((text, i) => {
+                    const input = cellInput(fixture, `B${i + 1}`)!;
+                    input.focus();
+                    fixture.detectChanges();
+                    input.value = text;
+                    input.dispatchEvent(new Event('input'));
+                    input.blur();
+                    fixture.detectChanges();
+                });
+                cellInput(fixture, 'C1')!.focus();
+                fixture.detectChanges();
+                const data = new DataTransfer();
+                data.setData('text/plain', TEXTS.join('\n'));
+                fixture.nativeElement.querySelector('.sheet-editor__body')
+                    .dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+                fixture.detectChanges();
+                expect(['A', 'B', 'C'].map(column => kept(fixture, column))).toEqual([TEXTS, TEXTS, TEXTS]);
+            });
+
+            it('gives back the cells it copied or cut, whatever text they make together', () => {
+                const two = ['"a', 'b"'];
+                for (const type of ['copy', 'cut']) for (const lineBreak of ['\n', '\r\n']) {
+                    const fixture = open({ cells: { A1: { value: two[0] }, B1: { value: two[1] }, A2: { formula: 'C1*2' } } });
+                    const send = (kind: string, data: DataTransfer): unknown => fixture.nativeElement.querySelector('.sheet-editor__body')
+                        .dispatchEvent(new ClipboardEvent(kind, { clipboardData: data, bubbles: true, cancelable: true }));
+                    cellInput(fixture, 'A1')!.focus();
+                    fixture.detectChanges();
+                    cellInput(fixture, 'B2')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, shiftKey: true }));
+                    fixture.detectChanges();
+                    const taken = new DataTransfer();
+                    send(type, taken);
+                    fixture.detectChanges();
+                    expect(taken.getData('text/plain')).toBe('"a\tb"\n=C1*2\t');
+                    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+                    cellInput(fixture, 'A5')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                    cellInput(fixture, 'A5')!.focus();
+                    fixture.detectChanges();
+                    const given = new DataTransfer();
+                    given.setData('text/plain', taken.getData('text/plain').replaceAll('\n', lineBreak));
+                    send('paste', given);
+                    fixture.detectChanges();
+                    const { cells: now } = (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: Record<string, unknown> } } } }).doc().sheets.S;
+                    expect([now['A5'], now['B5'], now['A6']], `${type}, ${JSON.stringify(lineBreak)}`)
+                        .toEqual([{ value: two[0] }, { value: two[1] }, { formula: 'C5*2' }]);
+                    fixture.destroy();
+                }
+            });
+
+            it('lets no font draw others in their place, in a cell, a control or a list over the sheet', () => {
+                const fixture = open({
+                    cells: { ...cells, B1: { value: '14x2.5', wrap: true }, C1: { value: 'M11x1,5x90', strike: true, runs: [{ text: 'M11x1,5', bold: true }, { text: 'x90' }] } },
+                    validations: { 'D1:D2': { type: 'list', values: ['14x2.5', '16x2.5'] } },
+                });
+                fixture.nativeElement.querySelector('button[aria-label="Options for D1"]')
+                    .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                fixture.detectChanges();
+                const drawn = (of: ParentNode, selector: string): string[] =>
+                    [...new Set(Array.from(of.querySelectorAll(selector), one => getComputedStyle(one).fontVariantLigatures))];
+                expect(fixture.nativeElement.querySelector('textarea[aria-label="B1"]')).not.toBeNull();
+                expect(drawn(fixture.nativeElement, 'td, input, textarea, select, button, .sheet-editor__drawn-text, .sheet-editor__drawn-text > span')).toEqual(['none']);
+                expect(document.querySelectorAll('[role="listbox"] .sheet-editor__option').length, 'the list is open').toBe(2);
+                expect(drawn(document, '[role="listbox"] .sheet-editor__option')).toEqual(['none']);
+            });
+
+            it('asks the device to write none in their place', () => {
+                const fixture = open({ cells: { ...cells, B1: { value: '14x2.5', wrap: true } } });
+                for (const field of ['input[aria-label="A1"]', 'textarea[aria-label="B1"]']) {
+                    const element: HTMLElement | null = fixture.nativeElement.querySelector(field);
+                    expect(['autocorrect', 'autocapitalize', 'spellcheck'].map(name => element?.getAttribute(name)), field).toEqual(['off', 'off', 'false']);
+                }
+            });
+        });
+
         it('draws lines under and through the text of the control itself', () => {
             const fixture = open({ cells: { A1: { value: 'gone', underline: 'double', strike: true } } });
             expect(look(fixture, 'A1').textDecorationLine).toBe('underline line-through');
@@ -448,7 +534,8 @@ describe('SheetEditorDialogComponent', () => {
         });
 
         const settled = async (fixture: ReturnType<typeof makeFixture>): Promise<void> => {
-            await new Promise(done => setTimeout(done, 0));
+            // The marks of a narrow number wait for the page's fonts, however long those take.
+            await vi.waitFor(() => { fixture.detectChanges(); expect(fixture.componentInstance['fontsSettled']()).toBe(true); }, 10_000);
             fixture.detectChanges();
         };
         const place = (fixture: ReturnType<typeof makeFixture>, ref: string): DOMRect | undefined =>
@@ -5990,7 +6077,7 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
         TestBed.configureTestingModule({
             imports: [HttpClientTestingModule, SheetEditorDialogComponent, NgxsModule.forRoot([AppConfigState])],
             providers: [
-                { provide: DIALOG_DATA, useValue: { node: { path: '/docs/budget.dsheet', name: 'budget.dsheet', mimeType: 'application/x-coolms-sheet+json' } } },
+                { provide: DIALOG_DATA, useValue: { node: { id: 'n1', path: '/docs/budget.dsheet', name: 'budget.dsheet', mimeType: 'application/x-coolms-sheet+json' } } },
                 { provide: DialogRef, useValue: { close: (): void => {} } },
                 { provide: NativeDialogService, useValue: { input: () => Promise.resolve(copyName), confirm: () => Promise.resolve(true) } },
                 { provide: ConfirmDialogService, useValue: { confirmDiscard: () => of(discard) } },
@@ -6254,6 +6341,72 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
         const next = httpMock.expectOne('https://api.test/vfs/content?path=%2Fdocs%2Fbudget%20(copy).dsheet');
         expect(next.request.headers.get('If-Match')).toBe('"c1"');
         next.flush({ contentHash: 'c2' });
+    });
+
+    it('a copy names the file it is made from: the one opened, then the copy that is being edited', async () => {
+        const sheet = open();
+        serve();
+        sheet.detectChanges();
+        stored.hash = 'v9';
+        edit(sheet, 'mine');
+        click(sheet, 'Save');
+        serve();
+        sheet.detectChanges();
+
+        const made = async (answer: object): Promise<FormDataEntryValue | null> => {
+            click(sheet, 'Save as a copy');
+            await Promise.resolve();
+            await Promise.resolve();
+            const copy = httpMock.expectOne(BINARY);
+            copy.flush(answer);
+            sheet.detectChanges();
+            return (copy.request.body as FormData).get('copyOf');
+        };
+        const refused = (typed: string): void => {
+            edit(sheet, typed);
+            click(sheet, 'Save');
+            httpMock.expectOne('https://api.test/vfs/content?path=%2Fdocs%2Fbudget%20(copy).dsheet').flush({ title: 'Precondition Failed' }, { status: 412, statusText: 'Precondition Failed' });
+            sheet.detectChanges();
+        };
+        expect(await made({ id: 'n2', contentHash: 'c1' })).toBe('n1');
+        refused('more');
+        expect(await made({ contentHash: 'c2' }), 'the copy that was made').toBe('n2');
+        refused('more still');
+        expect(await made({ id: 'n4', contentHash: 'c3' }), 'an answer without an id leaves the one before').toBe('n2');
+    });
+
+    it('a copy names the file it is made from also where that was deleted meanwhile', async () => {
+        const sheet = open();
+        serve();
+        sheet.detectChanges();
+        stored.deleted = true;
+        edit(sheet, 'mine');
+        click(sheet, 'Save');
+        serve();
+        sheet.detectChanges();
+        click(sheet, 'Save as a copy');
+        await Promise.resolve();
+        await Promise.resolve();
+        const copy = httpMock.expectOne(BINARY);
+        expect((copy.request.body as FormData).get('copyOf')).toBe('n1');
+        copy.flush({ id: 'n2', contentHash: 'c1' });
+    });
+
+    it('a copy names the file the text was read from, where another one has come to its place', async () => {
+        const sheet = open();
+        httpMock.expectOne(URL).flush({ content: stored.content, contentHash: stored.hash, fileId: 'n7' });
+        sheet.detectChanges();
+        stored.deleted = true;
+        edit(sheet, 'mine');
+        click(sheet, 'Save');
+        serve();
+        sheet.detectChanges();
+        click(sheet, 'Save as a copy');
+        await Promise.resolve();
+        await Promise.resolve();
+        const copy = httpMock.expectOne(BINARY);
+        expect((copy.request.body as FormData).get('copyOf')).toBe('n7');
+        copy.flush({ id: 'n8', contentHash: 'c1' });
     });
 
     it('a refused copy says the server\'s declared words, naming the copy', async () => {

@@ -18,7 +18,7 @@ import {
 } from './defined-names';
 import { asNumber, codeFor, editForm, followsThePerson, formatCellValue, momentToSerial } from './number-format';
 import { type Face, loadFaces, offeredFamilies } from './font-families';
-import { originsOf, withLineMoved, withMoved, withSheetNamed, type SheetOrigins } from './line-origins';
+import { asNewSheets, originsOf, withLineMoved, withMoved, withSheetNamed, type SheetOrigins } from './line-origins';
 import { isAboutSize, NO_LIMITS, tooLargeToSave, type SaveLimits } from './workbook-size';
 import {
     isEditedAsXlsx, isOriginRefused, savedLines, xlsxContentUrl, xlsxCopyUrl, xlsxLossLines, type XlsxRead, type XlsxSaved,
@@ -36,7 +36,7 @@ import {
 } from './cell-look';
 import { runsOver, type RunsOver, type WideCell } from './running-text';
 import {
-    pasteOffset, pastedRange, parseClipboardText, rangeCorner, toClipboardText,
+    pasteOffset, pastedRange, parseClipboardText, rangeCorner, copiedCells, clipboardTextOf, isSameClipboardText,
 } from './clipboard';
 import {
     applyCompletion, argumentLabel, helperAt, pointInsertAt, referencesIn, signatureParts, type HelperState,
@@ -436,6 +436,7 @@ interface SheetStep {
                      stays in the box to be put right: a save would drop it
                      without a word. -->
                 <input class="cms-input cms-input-sm sheet-editor__link"
+                       autocorrect="off" autocapitalize="off" spellcheck="false"
                        type="text"
                        [title]="linkRefused()?.why ?? linkHint"
                        placeholder="Link"
@@ -701,13 +702,13 @@ interface SheetStep {
                             }
                         </select>
                         @if (ruleNeedsValue()) {
-                            <input class="cms-input sheet-editor__rules-value" type="text"
+                            <input class="cms-input sheet-editor__rules-value" type="text" autocorrect="off" autocapitalize="off" spellcheck="false"
                                    aria-label="Condition value" placeholder="Value"
                                    [value]="ruleValue()"
                                    (input)="ruleValue.set($any($event.target).value)" />
                         }
                         @if (ruleNeedsSecondValue()) {
-                            <input class="cms-input sheet-editor__rules-value" type="text"
+                            <input class="cms-input sheet-editor__rules-value" type="text" autocorrect="off" autocapitalize="off" spellcheck="false"
                                    aria-label="Condition second value" placeholder="and"
                                    [value]="ruleValue2()"
                                    (input)="ruleValue2.set($any($event.target).value)" />
@@ -765,6 +766,7 @@ interface SheetStep {
                 <div class="sheet-editor__names">
                     <div class="sheet-editor__names-add">
                         <input class="cms-input sheet-editor__names-input"
+                               autocorrect="off" autocapitalize="off" spellcheck="false"
                                type="text"
                                autocomplete="off"
                                placeholder="Name for {{ selectionRange() ?? activeRef() }}"
@@ -810,6 +812,7 @@ interface SheetStep {
                      be moved before it can be read. -->
                 <div class="sheet-editor__find" role="search" (keydown)="onFindKey($event)">
                     <input class="cms-input sheet-editor__find-input"
+                           autocorrect="off" autocapitalize="off" spellcheck="false"
                            type="search"
                            autocomplete="off"
                            placeholder="Find in this sheet"
@@ -817,6 +820,7 @@ interface SheetStep {
                            [value]="findQuery()"
                            (input)="findQuery.set($any($event.target).value)" />
                     <input class="cms-input sheet-editor__find-input"
+                           autocorrect="off" autocapitalize="off" spellcheck="false"
                            type="text"
                            autocomplete="off"
                            placeholder="Replace with"
@@ -1041,6 +1045,7 @@ interface SheetStep {
                                                  the text can break. -->
                                             @if (paint.wrap) {
                                             <textarea class="sheet-editor__input sheet-editor__input--wrap"
+                                                      autocorrect="off" autocapitalize="off" spellcheck="false"
                                                       [readOnly]="readOnly()"
                                                       [attr.aria-label]="ref"
                                                       [style]="paint.text"
@@ -1060,6 +1065,7 @@ interface SheetStep {
                                                       (mousedown)="extendTo(ref, $any($event))"></textarea>
                                             } @else {
                                             <input class="sheet-editor__input"
+                                                   autocorrect="off" autocapitalize="off" spellcheck="false"
                                                    [readOnly]="readOnly()"
                                                    [attr.aria-label]="ref"
                                                    [style]="paint.text"
@@ -1439,6 +1445,13 @@ interface SheetStep {
             border-radius: var(--cms-radius-lg);
             overflow: hidden;
             container: sheet-editor / inline-size;
+        }
+        /* The characters a cell has are the ones that are drawn. A font may draw others in their place: the page's own
+           an x between digits as a multiplication sign and -> as an arrow. The browser gives a control a font of its
+           own, so each is told, and so are the lists that open over the sheet, outside of it. */
+        :is(.sheet-editor, .sheet-editor__filter-menu, .sheet-editor__context),
+        :is(.sheet-editor, .sheet-editor__filter-menu, .sheet-editor__context) :is(input, textarea, select, button) {
+            font-variant-ligatures: none;
         }
         /* Full screen means the VIEWPORT, not the OS. A grid is the surface
            that most wants the room -- 1200px shows about eight columns of a
@@ -1979,6 +1992,8 @@ export class SheetEditorDialogComponent {
     private readonly host       = inject(ElementRef<HTMLElement>);
 
     readonly node = this.data.node;
+    /** The file a copy is made from, by its id: the one opened, and after a copy the copy, where its write named it. */
+    private source = this.node.id;
     private readonly prefs = inject(UserPreferencesService);
 
     /** The title's tooltip: the file's place as a person reads it ("Home/reports/budget.dsheet"), never a home id. */
@@ -4164,8 +4179,8 @@ export class SheetEditorDialogComponent {
     // no permission to ask for and no reading of a clipboard the author did not
     // aim at this grid.
 
-    /** What was last copied FROM here, so a formula pasted back can be offset. */
-    private copied: { range: string; text: string } | null = null;
+    /** What was last copied FROM here: its cells are pasted back as they were, and a formula can be offset. */
+    private copied: { range: string; text: string; block: string[][] } | null = null;
 
     /**
      * Ctrl+C and Ctrl+X over the grid.
@@ -4182,10 +4197,11 @@ export class SheetEditorDialogComponent {
         const range = this.selectionRange() ?? this.activeRef();
         if (!sheet || '' === range) return;
 
-        const text = toClipboardText(sheet, range);
+        const block = copiedCells(sheet, range);
+        const text = clipboardTextOf(block);
         event.clipboardData?.setData('text/plain', text);
         event.preventDefault();
-        this.copied = { range, text };
+        this.copied = { range, text, block };
 
         if (cut) this.mutateCells(next => withClearedRange(next, range));
     }
@@ -4206,7 +4222,9 @@ export class SheetEditorDialogComponent {
         const at = rangeCorner(this.selectionRange() ?? this.activeRef());
         if ('' === at) return;
 
-        const block = parseClipboardText(text);
+        // What was copied here is pasted from the cells themselves: two of them can make a text that reads as one.
+        const own = null !== this.copied && isSameClipboardText(this.copied.text, text) ? this.copied : null;
+        const block = own?.block ?? parseClipboardText(text);
         if (0 === block.length) return;
 
         event.preventDefault();
@@ -4214,9 +4232,7 @@ export class SheetEditorDialogComponent {
         // Offset a formula only when this grid is where it came from. Text from
         // somewhere else has no origin to be relative to, so `=A1+1` pasted
         // from a mail is the characters somebody typed.
-        const offset = null !== this.copied && this.copied.text === text
-            ? pasteOffset(rangeCorner(this.copied.range), at)
-            : null;
+        const offset = null === own ? null : pasteOffset(rangeCorner(own.range), at);
 
         this.mutateCells(sheet => withPastedBlock(sheet, at, block, offset, this.shownIn));
         // The block takes the place of what was being typed, and the cell keeps the focus without being edited.
@@ -6723,13 +6739,15 @@ export class SheetEditorDialogComponent {
         const form = new FormData();
         form.append('path', copyPath);
         form.append('overwrite', '0');
+        if (this.source) form.append('copyOf', this.source);
         form.append('file', new Blob([serialiseSheetDocument(doc)], { type: this.node.mimeType ?? 'application/json' }),
             chosen.trim());
-        this.http.post<{ contentHash?: string | null }>(binaryUrl, form)
+        this.http.post<{ id?: string; contentHash?: string | null }>(binaryUrl, form)
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
                 next: (res) => {
                     this.target.set({ path: copyPath, version: res?.contentHash ?? null });
+                    this.source = res?.id || this.source;
                     this.notice.set(res?.contentHash ? null : 'unversioned');
                     this.dirty.set(this.doc() !== doc);
                     this.toast.success('Saved as a copy', chosen.trim());
@@ -6743,7 +6761,8 @@ export class SheetEditorDialogComponent {
     /**
      * An Office spreadsheet's copy: created at the new path only if no file has that name (refused 409), with the
      * pictures, charts and shapes of the version opened (If-Match), whatever was saved over it or deleted since. Where
-     * that version is not known, or the server cannot match these sheets with it, the copy is made of the sheets alone.
+     * that version is not known (the server has none called "unknown"), or it could not match these sheets with it, they
+     * go as new ones. Always by the route that names the original: a copy is never more open than it.
      * A name typed without the original's extension takes it.
      */
     private copyInPlace(doc: SheetDocumentDto, dir: string, chosen: string, ext: string): void {
@@ -6753,15 +6772,13 @@ export class SheetEditorDialogComponent {
         const { path, version } = this.target();
         const alone = null === version || 'unmatched' === this.notice();
         const { body, origins } = this.toSave(doc);
-        const made = alone
-            ? this.http.put<XlsxSaved>(xlsxContentUrl(copyPath), { sheet: doc }, { headers: new HttpHeaders({ 'If-None-Match': '*' }) })
-            : this.http.post<XlsxSaved>(xlsxCopyUrl(copyPath, path), body, { headers: new HttpHeaders({ 'If-Match': `"${version}"` }) });
-        made
+        const headers = new HttpHeaders({ 'If-Match': `"${version ?? 'unknown'}"` });
+        this.http.post<XlsxSaved>(xlsxCopyUrl(copyPath, path), alone ? { sheet: asNewSheets(doc) } : body, { headers })
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
                 next: (res) => {
                     this.stored = origins;
-                    this.leftBehind.set(savedLines(alone ? { ...res, droppedDrawings: null } : res, 'copy'));
+                    this.leftBehind.set(savedLines(res, 'copy'));
                     this.target.set({ path: copyPath, version: res?.contentHash ?? null });
                     this.notice.set(res?.contentHash ? null : 'unversioned');
                     this.dirty.set(this.doc() !== doc);
@@ -6799,10 +6816,12 @@ export class SheetEditorDialogComponent {
         }
 
         // The content and the version it is at, from one read: the version every save of this content names.
-        this.http.get<{ content: string; contentHash?: string | null }>(url)
+        this.http.get<{ content: string; contentHash?: string | null; fileId?: string | null }>(url)
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
-                next: ({ content, contentHash }) => {
+                next: ({ content, contentHash, fileId }) => {
+                    // Read by its path: another file may stand there by now, and a copy is made from what was read.
+                    this.source = fileId || this.source;
                     this.target.update((t) => ({ ...t, version: contentHash ?? null }));
                     this.notice.set(contentHash ? null : 'unversioned');
                     this.apply(content);

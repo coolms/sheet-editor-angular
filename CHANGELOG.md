@@ -11,6 +11,14 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A cell is drawn with the characters it has**: the page's font drew an x between digits as a multiplication sign
+  (`14x2.5`, `M11x1,5x90`) and `->` as an arrow. Only the drawing did: the file kept the letter. The lists that open over
+  the sheet are drawn so too, and a phone is asked to put no curly quotes, long dashes or capitals into a cell by itself.
+- **A text pasted into a cell keeps its quotes**: `"quoted"` lost them, and a text that only began with a quote took the
+  cells after it into its own. Quotes round a cell with a tab or a line break are still those of the clipboard.
+  What was copied in the grid comes back cell for cell.
+- **A copy names the file it was made from**: Save as a copy carries `copyOf`, the id of the file that was open, and after a
+  copy the id of that copy. A server that does not know the field passes over it.
 - **A cell that goes off the page stores nothing it was not given**: with a filter on, Ctrl+Z after deleting a row could
   write the text of the selected cell over the value of a row the filter hides. The same with a cell that became a tick
   box again by Ctrl+Y.
