@@ -109,6 +109,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
         function edit(fixture: ReturnType<typeof open>, value: string): void {
             const input: HTMLInputElement = fixture.nativeElement.querySelector('input[aria-label="A1"]');
             input.value = value;
+            input.dispatchEvent(new Event('input'));
             input.dispatchEvent(new Event('change'));
             fixture.detectChanges();
         }

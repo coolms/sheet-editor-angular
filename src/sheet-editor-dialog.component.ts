@@ -952,8 +952,8 @@ export function locationOf(path: string): string | null {
                                                       (keyup)="trackCaret($any($event.target))"
                                                       (click)="trackCaret($any($event.target))"
                                                       (keydown)="onCellKey(col + row, $any($event))"
-                                                      (blur)="commitCell(col + row, $any($event.target))"
-                                                      (change)="commitCell(col + row, $any($event.target))"
+                                                      (blur)="leaveCell(col + row, $any($event.target))"
+                                                      (change)="leaveCell(col + row, $any($event.target))"
                                                       [attr.inputmode]="keyboardFor(col + row)"
                                                       (dblclick)="editAtPointer(col + row, $any($event))"
                                                       (pointerup)="onCellTap(col + row, $any($event))"
@@ -973,8 +973,8 @@ export function locationOf(path: string): string | null {
                                                    (keyup)="trackCaret($any($event.target))"
                                                    (click)="trackCaret($any($event.target))"
                                                    (keydown)="onCellKey(col + row, $any($event))"
-                                                   (blur)="commitCell(col + row, $any($event.target))"
-                                                   (change)="commitCell(col + row, $any($event.target))" />
+                                                   (blur)="leaveCell(col + row, $any($event.target))"
+                                                   (change)="leaveCell(col + row, $any($event.target))" />
                                             }
                                             }
                                             <!-- A dropdown cell keeps its text input — an author
@@ -3022,6 +3022,15 @@ export class SheetEditorDialogComponent {
         const untouched = input.value === this.editTextFor(ref) || (!this.editing && input.value === this.valueAt(ref));
         if (!untouched) this.edit(ref, input.value);
         this.dismissHelper();
+    }
+
+    /**
+     * The focus leaves a cell. Only one that was being edited holds something to store. A cell can also be left because it goes
+     * off the page: its row is hidden, or it becomes a tick box. By then the workbook may hold something else there, and what
+     * the cell still shows is what stood there before. The browser may tell of a change as well as of the focus.
+     */
+    protected leaveCell(ref: string, input: HTMLInputElement | HTMLTextAreaElement): void {
+        if (this.editing) this.commitCell(ref, input); else this.dismissHelper();
     }
 
     /** What is typed in the active cell, taken before the selection moves away from it and leaves the focus there. */
