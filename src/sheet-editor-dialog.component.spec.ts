@@ -199,6 +199,7 @@ describe('SheetEditorDialogComponent', () => {
 
             const a1 = cellInput(fixture, 'A1')!;
             a1.value = '10';
+            a1.dispatchEvent(new Event('input'));
             a1.dispatchEvent(new Event('change'));
             fixture.detectChanges();
 
@@ -335,6 +336,7 @@ describe('SheetEditorDialogComponent', () => {
 
         const input = cellInput(fixture, 'A1')!;
         input.value = '{var:company.name}';
+        input.dispatchEvent(new Event('input'));
         input.dispatchEvent(new Event('change'));
         fixture.detectChanges();
 
@@ -360,6 +362,7 @@ describe('SheetEditorDialogComponent', () => {
 
         const input = cellInput(fixture, 'B2')!;
         input.value = '{var:order.number}';
+        input.dispatchEvent(new Event('input'));
         input.dispatchEvent(new Event('change'));
         fixture.detectChanges();
 
@@ -604,6 +607,7 @@ describe('SheetEditorDialogComponent', () => {
         // An unrelated edit, purely to enable Save.
         const cell = cellInput(fixture, 'A1')!;
         cell.value = 'edited';
+        cell.dispatchEvent(new Event('input'));
         cell.dispatchEvent(new Event('change'));
         fixture.detectChanges();
 
@@ -636,6 +640,7 @@ describe('SheetEditorDialogComponent', () => {
 
         const input = cellInput(fixture, 'A1')!;
         input.value = 'typed into a file we could not read';
+        input.dispatchEvent(new Event('input'));
         input.dispatchEvent(new Event('change'));
         fixture.detectChanges();
 
@@ -1411,6 +1416,108 @@ describe('SheetEditorDialogComponent', () => {
 
     // ---- Context menu ------------------------------------------------------
 
+    /** The browser tells of a cell being left while it takes it off the page, when the workbook holds the next state already. */
+    describe('a cell that goes off the page with the focus stores nothing', () => {
+        const ROWS = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8'];
+        type Cells = Record<string, { value?: string } | undefined>;
+
+        function press(input: HTMLInputElement, key: string): Promise<void> {
+            input.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }));
+
+            return new Promise(done => setTimeout(done));
+        }
+
+        function written(fixture: ReturnType<typeof makeFixture>): Cells {
+            fixture.detectChanges();
+            saveButton(fixture).click();
+            const request = httpMock.expectOne(CONTENT_URL);
+            const { sheets }: { sheets: Record<string, { cells: Cells }> } = JSON.parse(request.request.body.content);
+            request.flush({ contentHash: 'v2' });
+
+            return sheets['S'].cells;
+        }
+
+        it('Ctrl+Z puts a deleted row back, and the rows a filter hides keep what they hold', async () => {
+            const cells = Object.fromEntries(ROWS.map((value, i) => [`A${i + 1}`, { value }]));
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells, autoFilter: 'A1:A8' } } });
+            fixture.detectChanges();
+            const editor = fixture.componentInstance;
+            editor['toggleFilterValue']('A', 'r4');
+            editor['toggleFilterValue']('A', 'r5');
+            fixture.detectChanges();
+            expect(cellInput(fixture, 'A5'), 'hidden by the filter').toBeNull();
+
+            rightClick(fixture, 'A3');
+            menuItem(fixture, 'Delete row 3').click();
+            fixture.detectChanges();
+            const input = cellInput(fixture, 'A5')!;
+            input.focus();
+            fixture.detectChanges();
+            expect(input.value).toBe('r6');
+            await press(input, 'z');
+            fixture.detectChanges();
+            const shown = cellInput(fixture, 'A5');
+            const saved = written(fixture);
+            expect(ROWS.map((_, i) => saved[`A${i + 1}`]?.value)).toEqual(ROWS);
+            expect(shown, 'hidden again').toBeNull();
+        });
+
+        it('Ctrl+Y puts a tick box back with its value', async () => {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'x' } } } } });
+            fixture.detectChanges();
+            cellInput(fixture, 'B2')!.focus();
+            cellInput(fixture, 'B2')!.blur();
+            await fixture.componentInstance['insertControl']('checkbox');
+            fixture.detectChanges();
+            fixture.componentInstance['undo']();
+            fixture.detectChanges();
+            const input = cellInput(fixture, 'B2')!;
+            input.focus();
+            fixture.detectChanges();
+            await press(input, 'y');
+            expect(written(fixture)['B2']?.value).toBe('FALSE');
+        });
+
+        it('nor when the browser tells of a change with it, for a text that was stored and taken back since', () => {
+            const cells = Object.fromEntries(ROWS.map((value, i) => [`A${i + 1}`, { value }]));
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells, autoFilter: 'A1:A8' } } });
+            fixture.detectChanges();
+            fixture.componentInstance['toggleFilterValue']('A', 'r4');
+            fixture.componentInstance['toggleFilterValue']('A', 'r5');
+            fixture.detectChanges();
+            rightClick(fixture, 'A3');
+            menuItem(fixture, 'Delete row 3').click();
+            fixture.detectChanges();
+            const input = cellInput(fixture, 'A5')!;
+            input.focus();
+            input.value = 'typed';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            mousedown(header(fixture, 'Select column B'));
+            expect(fixture.componentInstance['doc']()!.sheets['S'].cells['A5']?.value, 'stored, and the focus stays').toBe('typed');
+            void press(input, 'z');
+            void press(input, 'z');
+            // Chrome sends it by itself after real keys only; it comes before the cell is gone.
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            const saved = written(fixture);
+            expect(ROWS.map((_, i) => saved[`A${i + 1}`]?.value)).toEqual(ROWS);
+        });
+
+        it('a cell being edited still stores what was typed when the focus leaves it', () => {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'x' } } } } });
+            fixture.detectChanges();
+            const input = cellInput(fixture, 'A1')!;
+            input.focus();
+            input.value = 'typed';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.blur();
+            expect(written(fixture)['A1']?.value).toBe('typed');
+        });
+    });
+
     function rightClick(fixture: ReturnType<typeof makeFixture>, ref: string): void {
         const cell = cellInput(fixture, ref)!.closest('td')!;
         cell.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
@@ -1826,6 +1933,7 @@ describe('SheetEditorDialogComponent', () => {
         // payload can be inspected for what the filter did or did not leave in.
         const gadget = cellInput(fixture, 'A3')!;
         gadget.value = 'Gizmo';
+        gadget.dispatchEvent(new Event('input'));
         gadget.dispatchEvent(new Event('change'));
         fixture.detectChanges();
 
@@ -2413,6 +2521,7 @@ describe('SheetEditorDialogComponent', () => {
         const input = cellInput(fixture, 'A1')!;
         input.focus();
         input.value = '21/08/2026';
+        input.dispatchEvent(new Event('input'));
         input.dispatchEvent(new Event('change'));
         fixture.detectChanges();
 
@@ -4248,6 +4357,7 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
     function edit(fixture: ReturnType<typeof open>, value: string): void {
         const input: HTMLInputElement = fixture.nativeElement.querySelector('input[aria-label="A1"]');
         input.value = value;
+        input.dispatchEvent(new Event('input'));
         input.dispatchEvent(new Event('change'));
         fixture.detectChanges();
     }
