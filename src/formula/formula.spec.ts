@@ -121,7 +121,7 @@ describe('a typed formula as a workbook can hold it', () => {
         '', ' ', 'A1+', 'A1 + ', 'A1*(B1-', 'SUM(A1+)', 'SUM(A1+,2)', 'SUM(A1:', 'A1:', '*A1', 'SUM(*A1)', 'A1+*B1', 'A1)', 'SUM(A1))', ')A1(',
         '"abc', 'IF(A1="x', "'Q1!A1", '{1,2', 'T[a', 'A1,', '()', 'A1*()', '1,5', '1,5*A1', '2*1;5',
         'SUM(1,5;2)', 'SUM(2;1,5)', 'IF(A1>1,5;1;2)', 'IF(SUM(1,5;2)>1,1,2)', 'SUM(1,5;2',
-        'IF(A1>0;SUM(1,5);0)', 'IF(MAX(1,5)>2;1;A1)', '(1,5)*2', 'SUM((1,5))', '2*((1,5)+1)', 'SUM(', 'SUM()', 'sum( )', '_xlfn.CONCAT()',
+        'IF(A1>0;SUM(1,5);0)', 'IF(MAX(1,5)>2;1;A1)', '(1,5)*2', 'SUM((1,5))', '2*((1,5)+1)', 'SUM(', 'SUM()', 'sum(  )', '_xlfn.CONCAT()',
     ])('makes no formula of %j', typed => {
         expect(finishedFormula(typed)).toBeNull();
     });

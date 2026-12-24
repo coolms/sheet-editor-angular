@@ -11,6 +11,9 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A cell that goes off the page stores nothing it was not given**: with a filter on, Ctrl+Z after deleting a row could
+  write the text of the selected cell over the value of a row the filter hides. The same with a cell that became a tick
+  box again by Ctrl+Y.
 - **The short date is shown in the person's date format**, as in Excel, where the format of a file only says "short
   date": the date format and clock of the profile, on the grid, while a cell is edited and for what is typed or pasted.
   Short date, and Short date and time, are in the Format menu. A date is read in the order its cell shows: a cell that

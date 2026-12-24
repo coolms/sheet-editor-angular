@@ -1027,8 +1027,8 @@ export function locationOf(path: string): string | null {
                                                       (keyup)="trackCaret($any($event.target))"
                                                       (click)="onCellClick(ref, $any($event))"
                                                       (keydown)="onCellKey(ref, $any($event))"
-                                                      (blur)="commitCell(ref, $any($event.target))"
-                                                      (change)="commitCell(ref, $any($event.target))"
+                                                      (blur)="leaveCell(ref, $any($event.target))"
+                                                      (change)="leaveCell(ref, $any($event.target))"
                                                       [attr.inputmode]="keyboardFor(ref)"
                                                       (dblclick)="editAtPointer(ref, $any($event))"
                                                       (pointerup)="onCellTap(ref, $any($event))"
@@ -1050,8 +1050,8 @@ export function locationOf(path: string): string | null {
                                                    (keyup)="trackCaret($any($event.target))"
                                                    (click)="onCellClick(ref, $any($event))"
                                                    (keydown)="onCellKey(ref, $any($event))"
-                                                   (blur)="commitCell(ref, $any($event.target))"
-                                                   (change)="commitCell(ref, $any($event.target))" />
+                                                   (blur)="leaveCell(ref, $any($event.target))"
+                                                   (change)="leaveCell(ref, $any($event.target))" />
                                             }
                                             <!-- What a text control cannot show, drawn over it: the control
                                                  keeps the focus, the keys and the text being edited. -->
@@ -3426,6 +3426,15 @@ export class SheetEditorDialogComponent {
             if (stored !== value) this.leftAs = { ref, stored, value, from: selectionStart ?? value.length, to: selectionEnd ?? value.length };
         }
         this.dismissHelper();
+    }
+
+    /**
+     * The focus leaves a cell. Only one that was being edited holds something to store. A cell can also be left because it goes
+     * off the page: its row is hidden, or it becomes a tick box. By then the workbook may hold something else there, and what
+     * the cell still shows is what stood there before. The browser may tell of a change as well as of the focus.
+     */
+    protected leaveCell(ref: string, input: HTMLInputElement | HTMLTextAreaElement): void {
+        if (this.editing) this.commitCell(ref, input); else this.dismissHelper();
     }
 
     /**
