@@ -11,6 +11,10 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A cell that goes off the page stores nothing it was not given**: with a filter on, Ctrl+Z after deleting a row could
+  write the text of the selected cell over the value of a row the filter hides. The same with a cell that became a tick
+  box again by Ctrl+Y.
+
 - **Nothing is taken as saved that was not**: a cell typed into while a save was on its way counted as saved though the
   save did not hold it. It stays unsaved now. Drawn in a page, which takes the file as saved after every save, the editor
   takes no typing while one is on its way.
