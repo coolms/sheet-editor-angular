@@ -16,9 +16,13 @@ import { functionsByCategory, type FormulaFunction } from './formula/functions';
 import {
     definedNamesOf, nameProblem, scopedRange, withDefinedName, withoutDefinedName,
 } from './defined-names';
-import { asNumber, codeFor, editForm, followsThePerson, formatCellValue } from './number-format';
+import { asNumber, codeFor, editForm, followsThePerson, formatCellValue, momentToSerial } from './number-format';
 import { type Face, loadFaces, offeredFamilies } from './font-families';
-import { isEditedAsXlsx, xlsxContentUrl, xlsxLossLines, type XlsxRead } from './xlsx-content';
+import { originsOf, withLineMoved, withMoved, withSheetNamed, type SheetOrigins } from './line-origins';
+import { isAboutSize, NO_LIMITS, tooLargeToSave, type SaveLimits } from './workbook-size';
+import {
+    isEditedAsXlsx, isOriginRefused, savedLines, xlsxContentUrl, xlsxCopyUrl, xlsxLossLines, type XlsxRead, type XlsxSaved,
+} from './xlsx-content';
 import {
     findMatches, nextMatch, withReplacedAll, withReplacedIn, type FindOptions,
 } from './find-replace';
@@ -190,6 +194,12 @@ export function locationOf(path: string): string | null {
         return below === '' ? 'Home' : 'Home' + below;
     }
     return folder;
+}
+
+/** One step of the history: the workbook, and where its rows, columns and sheets stood when it was opened. */
+interface SheetStep {
+    readonly doc: SheetDocumentDto;
+    readonly origins: SheetOrigins;
 }
 
 @Component({
@@ -848,6 +858,7 @@ export function locationOf(path: string): string | null {
                         @switch (n) {
                             @case ('changed') { This file was saved by someone else since you opened it. Your edits are still here, and nothing of theirs was overwritten. }
                             @case ('deleted') { This file was deleted since you opened it. Your edits are still here; saving cannot make it again. }
+                            @case ('unmatched') { This file does not have the rows, columns or sheets you opened, so nothing was saved over it. Your edits are still here and can be saved as a copy. }
                             @case ('unversioned') { The version of this file could not be read, so it cannot be saved over. Your edits can be saved as a copy. }
                         }
                     </span>
@@ -865,6 +876,20 @@ export function locationOf(path: string): string | null {
                 <div class="sheet-editor__losses" role="status" data-test="xlsx-read-only">
                     <i class="bi bi-lock" aria-hidden="true"></i>
                     <div>{{ why }}</div>
+                </div>
+            }
+
+            @for (line of leftBehind(); track line) {
+                <div class="sheet-editor__notice" role="status" data-test="xlsx-left-behind">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <span>{{ line }}</span>
+                </div>
+            }
+
+            @if (tooLarge(); as line) {
+                <div class="sheet-editor__notice" role="status" data-test="xlsx-too-large">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <span>{{ line }}</span>
                 </div>
             }
 
@@ -1994,7 +2019,7 @@ export class SheetEditorDialogComponent {
      * was never read. The notice says so and offers Reload or Save as a copy; a save never retries on its own and
      * never merges.
      */
-    protected readonly notice = signal<'changed' | 'deleted' | 'unversioned' | null>(null);
+    protected readonly notice = signal<'changed' | 'deleted' | 'unversioned' | 'unmatched' | null>(null);
 
     protected readonly loading = signal(true);
     protected readonly saving  = signal(false);
@@ -2059,6 +2084,13 @@ export class SheetEditorDialogComponent {
 
         return shown[at + 1] ?? shown[at - 1] ?? '';
     }
+    /** What a save of this file takes at most, as its read says. */
+    private readonly saveLimits = signal<SaveLimits>(NO_LIMITS);
+    /** What the last save or copy did not keep: said until the next one. */
+    protected readonly leftBehind = signal<readonly string[]>([]);
+    /** Said for as long as a save of the workbook as it stands would be refused for its size. */
+    protected readonly tooLarge = signal<string | null>(null);
+
 
     /** Not the last sheet that is shown: Excel opens no workbook without one. */
     protected readonly canDeleteSheet = computed(() => canDeleteSheet(this.doc(), this.activeSheet()));
@@ -2879,6 +2911,14 @@ export class SheetEditorDialogComponent {
         this.destroyRef.onDestroy(this.unsaved.watch(this, () => this.dirty()));
         this.tellHost();
         this.load();
+        // Measured again when the edits rest: the line goes as soon as the workbook fits.
+        effect(onCleanup => {
+            this.doc();
+            this.readOnly();
+            if (this.saveLimits() === NO_LIMITS) return;
+            const timer = setTimeout(() => this.measure(), SheetEditorDialogComponent.MEASURE_AFTER_MS);
+            onCleanup(() => clearTimeout(timer));
+        });
         // Names for the font select. Memoised across dialog opens, so this is
         // one fetch per tab and usually none at all.
         void offeredFamilies().then((families) => this.fontFamilies.set(families));
@@ -2907,7 +2947,8 @@ export class SheetEditorDialogComponent {
     private readonly evaluated = computed<ReadonlyMap<string, CellValue>>(() => {
         const doc = this.doc();
 
-        return doc ? evaluateSheet(doc, this.activeSheet()) : new Map();
+        // A workbook shows today where it asks for it, as in Excel; in a template that is the day the document is made.
+        return doc ? evaluateSheet(doc, this.activeSheet(), this.inPlace() ? momentToSerial(new Date()) : undefined) : new Map();
     });
 
     /**
@@ -3542,8 +3583,9 @@ export class SheetEditorDialogComponent {
         const next = withRenamedSheet(doc, from, typed);
         if (next === doc) return;
 
-        this.commit(next);
-        this.selectSheet(safeSheetName(typed));
+        const name = safeSheetName(typed);
+        this.commit(next, origins => withSheetNamed(origins, from, name));
+        this.selectSheet(name);
     }
 
     protected async deleteSheet(): Promise<void> {
@@ -5218,7 +5260,9 @@ export class SheetEditorDialogComponent {
     /** On the workbook and not the sheet alone: the formulas of the other sheets, and the names, point into this one. */
     private changeLines(change: typeof withLineInserted, axis: 'row' | 'column', at: number): void {
         this.closeContextMenu();
-        this.mutateDoc(doc => change(doc, this.activeSheet(), axis, at));
+        const sheet = this.activeSheet();
+        const delta = change === withLineInserted ? 1 : -1;
+        this.mutateDoc(doc => change(doc, sheet, axis, at), origins => withLineMoved(origins, sheet, axis, at, delta));
     }
 
     /** Contents only -- the layout around the cells is not what was selected. */
@@ -5472,8 +5516,8 @@ export class SheetEditorDialogComponent {
 
     private static readonly UNDO_DEPTH = 50;
 
-    private readonly undoStack: SheetDocumentDto[] = [];
-    private readonly redoStack: SheetDocumentDto[] = [];
+    private readonly undoStack: SheetStep[] = [];
+    private readonly redoStack: SheetStep[] = [];
 
     /** Depths, as signals, because the toolbar buttons read them. */
     protected readonly undoDepth = signal(0);
@@ -5490,11 +5534,15 @@ export class SheetEditorDialogComponent {
      * though it were the old one. Holding the previous state instead means the
      * eleven write sites need to know nothing about history.
      */
-    private baseline: SheetDocumentDto | null = null;
+    private baseline: SheetStep | null = null;
 
-    /** Publish a change, remembering what it replaced. */
-    private commit(next: SheetDocumentDto): void {
+    /** Where the rows, columns and sheets stood in the version stored: a save says what moved since. */
+    private stored: SheetOrigins = new Map();
+
+    /** Publish a change, remembering what it replaced. `moved` says where rows, columns or a sheet's name went. */
+    private commit(next: SheetDocumentDto, moved: (origins: SheetOrigins) => SheetOrigins = origins => origins): void {
         if (this.readOnly()) return;
+        const origins = originsOf(next, moved(this.baseline?.origins ?? this.stored));
         if (null !== this.baseline) {
             this.undoStack.push(this.baseline);
             if (this.undoStack.length > SheetEditorDialogComponent.UNDO_DEPTH) this.undoStack.shift();
@@ -5503,7 +5551,7 @@ export class SheetEditorDialogComponent {
         }
 
         this.doc.set(next);
-        this.baseline = structuredClone(next);
+        this.baseline = { doc: structuredClone(next), origins };
         this.dirty.set(true);
         this.tellHistory();
     }
@@ -5512,7 +5560,8 @@ export class SheetEditorDialogComponent {
     private rebase(doc: SheetDocumentDto): void {
         this.undoStack.length = 0;
         this.redoStack.length = 0;
-        this.baseline = structuredClone(doc);
+        this.stored = originsOf(doc);
+        this.baseline = { doc: structuredClone(doc), origins: this.stored };
         this.tellHistory();
     }
 
@@ -5536,8 +5585,8 @@ export class SheetEditorDialogComponent {
         if (undefined === target || null === current) return;
 
         this.redoStack.push(current);
-        this.doc.set(target);
-        this.baseline = structuredClone(target);
+        this.doc.set(target.doc);
+        this.baseline = { doc: structuredClone(target.doc), origins: target.origins };
         this.afterHistory();
     }
 
@@ -5548,8 +5597,8 @@ export class SheetEditorDialogComponent {
         if (undefined === target || null === current) return;
 
         this.undoStack.push(current);
-        this.doc.set(target);
-        this.baseline = structuredClone(target);
+        this.doc.set(target.doc);
+        this.baseline = { doc: structuredClone(target.doc), origins: target.origins };
         this.afterHistory();
     }
 
@@ -5624,14 +5673,17 @@ export class SheetEditorDialogComponent {
      * through `mutateSheet` -- and going through `commit` directly would skip
      * the "nothing actually changed" check that keeps undo free of no-ops.
      */
-    private mutateDoc(transform: (doc: SheetDocumentDto) => SheetDocumentDto): void {
+    private mutateDoc(
+        transform: (doc: SheetDocumentDto) => SheetDocumentDto,
+        moved?: (origins: SheetOrigins) => SheetOrigins,
+    ): void {
         const doc = this.doc();
         if (!doc) return;
 
         const next = transform(doc);
         if (next === doc) return;
 
-        this.commit(next);
+        this.commit(next, moved);
     }
 
     private mutateSheet(transform: (sheet: SheetDto) => SheetDto): void {
@@ -6445,6 +6497,25 @@ export class SheetEditorDialogComponent {
         });
     }
 
+    /** How long the edits rest before the workbook is measured again: a large one takes a moment to write out. */
+    private static readonly MEASURE_AFTER_MS = 400;
+
+    /** Whether a save of the workbook as it stands would be refused for its size, and the line that says so. */
+    private measure(): string | null {
+        const doc = this.doc();
+        this.tooLarge.set(doc === null || this.readOnly() ? null : tooLargeToSave(this.withOrigins(doc), this.saveLimits()));
+
+        return this.tooLarge();
+    }
+
+    /** A workbook too large is not sent to be refused: the answer is known, and it is many megabytes. */
+    private refusedForSize(): boolean {
+        const line = this.measure();
+        if (line !== null) this.toast.error(line, 'Not saved');
+
+        return line !== null;
+    }
+
     protected save(): void {
         const doc = this.doc();
         const url = this.inPlace() ? xlsxContentUrl(this.target().path) : this.contentUrl();
@@ -6465,18 +6536,25 @@ export class SheetEditorDialogComponent {
             return;
         }
 
+        if (this.refusedForSize()) return;
+
         this.saving.set(true);
         const headers = new HttpHeaders({ 'If-Match': `"${version}"` });
-        const body = this.inPlace() ? { sheet: doc } : { content: serialiseSheetDocument(doc) };
-        this.http.put<{ contentHash?: string | null }>(url, body, { headers })
+        const { body, origins } = this.toSave(doc);
+        this.http.put<XlsxSaved>(url, body, { headers })
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
-                next: (res) => this.savedSheet(res, doc),
+                next: (res) => this.savedSheet(res, doc, origins),
                 error: (err: unknown) => {
                     this.saving.set(false);
                     const status = err instanceof HttpErrorResponse ? err.status : 0;
                     if (status === 412 || status === 404) {
                         this.notice.set(status === 412 ? 'changed' : 'deleted');
+
+                        return;
+                    }
+                    if (422 === status && err instanceof HttpErrorResponse && isOriginRefused(err.error)) {
+                        this.notice.set('unmatched');
 
                         return;
                     }
@@ -6491,11 +6569,33 @@ export class SheetEditorDialogComponent {
     }
 
     /**
+     * What a save sends: a grid document's text, or an Office spreadsheet's grid with what moved since the version
+     * stored. `origins` is where everything stands in it, and in the version it makes.
+     */
+    private toSave(doc: SheetDocumentDto): { body: object; origins: SheetOrigins } {
+        return {
+            body: this.inPlace() ? { sheet: this.withOrigins(doc) } : { content: serialiseSheetDocument(doc) },
+            origins: this.originsNow(),
+        };
+    }
+
+    private originsNow(): SheetOrigins {
+        return this.baseline?.origins ?? this.stored;
+    }
+
+    /** The sheets of an Office spreadsheet as they are sent. */
+    private withOrigins(doc: SheetDocumentDto): SheetDocumentDto {
+        return withMoved(doc, this.originsNow(), this.stored);
+    }
+
+    /**
      * A save answered: the version the file is at now, and `sent`, the workbook it took, stored. A workbook changed since
      * still has something to save. In a page nothing can be typed while a save is on its way, since the page takes the
      * file as saved whatever is said here.
      */
-    private savedSheet(res: { contentHash?: string | null } | null, sent: SheetDocumentDto): string | null {
+    private savedSheet(res: XlsxSaved | null, sent: SheetDocumentDto, origins: SheetOrigins): string | null {
+        this.stored = origins;
+        this.leftBehind.set(savedLines(res, 'file'));
         const next = res?.contentHash ?? null;
         this.target.update((t) => ({ ...t, version: next }));
         if (next === null) {
@@ -6516,13 +6616,15 @@ export class SheetEditorDialogComponent {
         const doc = this.doc();
         const url = this.inPlace() ? xlsxContentUrl(this.target().path) : this.contentUrl();
         if (!doc || !url) throw new HostedSaveRefused(0, null);
+        const large = this.measure();
+        if (large !== null) throw new HostedSaveRefused(413, large);
         this.saving.set(true);
-        const body = this.inPlace() ? { sheet: doc } : { content: serialiseSheetDocument(doc) };
+        const { body, origins } = this.toSave(doc);
         try {
-            const res = await firstValueFrom(this.http.put<{ contentHash?: string | null }>(
+            const res = await firstValueFrom(this.http.put<XlsxSaved>(
                 url, body, { headers: new HttpHeaders({ 'If-Match': `"${version}"` }) },
             ));
-            return this.savedSheet(res, doc) ?? version;
+            return this.savedSheet(res, doc, origins) ?? version;
         } catch (err: unknown) {
             this.saving.set(false);
             const status = err instanceof HttpErrorResponse ? err.status : 0;
@@ -6573,6 +6675,7 @@ export class SheetEditorDialogComponent {
     protected reload(): void {
         const go = (): void => {
             this.notice.set(null);
+            this.leftBehind.set([]);
             this.dirty.set(false);
             this.loading.set(true);
             this.load();
@@ -6638,23 +6741,35 @@ export class SheetEditorDialogComponent {
     }
 
     /**
-     * An Office spreadsheet's copy: created at the new path through the xlsx endpoint, only if no file has that name
-     * (If-None-Match: *, refused 409). A name typed without the original's extension takes it.
+     * An Office spreadsheet's copy: created at the new path only if no file has that name (refused 409), with the
+     * pictures, charts and shapes of the version opened (If-Match), whatever was saved over it or deleted since. Where
+     * that version is not known, or the server cannot match these sheets with it, the copy is made of the sheets alone.
+     * A name typed without the original's extension takes it.
      */
     private copyInPlace(doc: SheetDocumentDto, dir: string, chosen: string, ext: string): void {
+        if (this.refusedForSize()) return;
         const named = isEditedAsXlsx(chosen) ? chosen : `${chosen}${ext}`;
         const copyPath = `${dir}/${named}`;
-        const headers = new HttpHeaders({ 'If-None-Match': '*' });
-        this.http.put<{ contentHash?: string | null }>(xlsxContentUrl(copyPath), { sheet: doc }, { headers })
+        const { path, version } = this.target();
+        const alone = null === version || 'unmatched' === this.notice();
+        const { body, origins } = this.toSave(doc);
+        const made = alone
+            ? this.http.put<XlsxSaved>(xlsxContentUrl(copyPath), { sheet: doc }, { headers: new HttpHeaders({ 'If-None-Match': '*' }) })
+            : this.http.post<XlsxSaved>(xlsxCopyUrl(copyPath, path), body, { headers: new HttpHeaders({ 'If-Match': `"${version}"` }) });
+        made
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
                 next: (res) => {
+                    this.stored = origins;
+                    this.leftBehind.set(savedLines(alone ? { ...res, droppedDrawings: null } : res, 'copy'));
                     this.target.set({ path: copyPath, version: res?.contentHash ?? null });
                     this.notice.set(res?.contentHash ? null : 'unversioned');
                     this.dirty.set(this.doc() !== doc);
                     this.toast.success('Saved as a copy', named);
                 },
                 error: (err: unknown) => {
+                    // The next try makes the copy of the sheets alone: better without its pictures than none.
+                    if (err instanceof HttpErrorResponse && 422 === err.status && isOriginRefused(err.error)) this.notice.set('unmatched');
                     this.toast.error(refusalWords(err), named);
                 },
             });
@@ -6708,9 +6823,14 @@ export class SheetEditorDialogComponent {
                 next: (read) => {
                     this.target.update((t) => ({ ...t, version: read.contentHash ?? null }));
                     this.notice.set(read.contentHash ? null : 'unversioned');
-                    this.losses.set(xlsxLossLines(read));
+                    const limits = { bytes: read.saveLimit ?? null, cells: read.cellLimit ?? null };
+                    const limited = limits.bytes !== null || limits.cells !== null;
+                    this.saveLimits.set(limited ? limits : NO_LIMITS);
+                    // The size is measured here, all the time the file is open: not said a second time from the read.
+                    this.losses.set(xlsxLossLines({ ...read, losses: read.losses?.filter(l => !limited || !isAboutSize(l.what)) }));
                     this.readOnlyReason.set(read.readOnlyReason ?? null);
                     this.apply(read.sheet ? JSON.stringify(read.sheet) : '');
+                    this.measure();
                 },
                 // Never an empty grid a Save could write over the real workbook: unread, there is nothing to edit.
                 error: (err: unknown) => {

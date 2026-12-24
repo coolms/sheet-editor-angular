@@ -100,6 +100,11 @@ export function dateToSerial(year: number, month: number, day: number): number {
     return days > PHANTOM_LEAP_DAY ? days : days - 1;
 }
 
+/** A moment as the clock here has it, as a serial number with the time of day in its fraction. */
+export function momentToSerial(at: Date): number {
+    return dateToSerial(at.getFullYear(), at.getMonth() + 1, at.getDate()) + (at.getHours() * 3600 + at.getMinutes() * 60 + at.getSeconds()) / 86_400;
+}
+
 /** The pieces a format code is made of. */
 type Piece =
     | { kind: 'literal'; text: string }

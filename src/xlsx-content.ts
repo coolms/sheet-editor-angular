@@ -40,6 +40,9 @@ export interface XlsxRead {
     readonly losses?: readonly XlsxLoss[];
     /** Why the workbook is only read here: it holds what a save would lose. Null or absent, it can be edited. */
     readonly readOnlyReason?: string | null;
+    /** How many bytes the body of a save may have, and how many cells all its sheets together. Absent, nothing is said. */
+    readonly saveLimit?: number | null;
+    readonly cellLimit?: number | null;
 }
 
 /** The files edited in place through the xlsx endpoints, by extension: an Office spreadsheet and its template. */
@@ -50,6 +53,54 @@ export function isEditedAsXlsx(path: string): boolean {
 /** The read and write endpoint of one `.xlsx` or `.xltx`. */
 export function xlsxContentUrl(path: string): string {
     return `/api/v1/document/xlsx/content?path=${encodeURIComponent(path)}`;
+}
+
+/**
+ * Where a workbook is saved as a new file that has the pictures, charts and shapes of the one it was opened from: they
+ * are not in the grid, and the server takes them from the version the request names.
+ */
+export function xlsxCopyUrl(path: string, from: string): string {
+    return `/api/v1/document/xlsx/copy?path=${encodeURIComponent(path)}&from=${encodeURIComponent(from)}`;
+}
+
+/** What a save or a copy answers. */
+export interface XlsxSaved {
+    readonly contentHash?: string | null;
+    /** How many pictures, charts and shapes did not come along; null where they could not be read. Absent, none. */
+    readonly droppedDrawings?: number | null;
+    /** How many formulas and names lead to a workbook the file has no link to, or to a program. Absent, none. */
+    readonly unlinkedFormulas?: number;
+}
+
+/** What a person is told of the pictures a save or a copy left behind; null when there are none. */
+export function droppedDrawingsLine(dropped: number | null | undefined, where: 'file' | 'copy'): string | null {
+    if (undefined === dropped || 0 === dropped) return null;
+    if (null === dropped) {
+        return 'copy' === where
+            ? 'The pictures, charts and shapes of the original could not be read. If it had any, they are not in this copy.'
+            : 'The pictures, charts and shapes of this file could not be read. If it had any, they are no longer in it.';
+    }
+    const [what, are] = 1 === dropped ? ['One picture, chart or shape', 'is'] : [`${dropped} pictures, charts or shapes`, 'are'];
+
+    return 'copy' === where
+        ? `${what} of the original ${are} not in this copy.`
+        : `${what} ${are} no longer in this file. Its earlier version still has ${1 === dropped ? 'it' : 'them'}.`;
+}
+
+/** What a person is told of a save or a copy that did not keep everything, a line for each thing. */
+export function savedLines(res: XlsxSaved | null, where: 'file' | 'copy'): readonly string[] {
+    const loose = res?.unlinkedFormulas ?? 0;
+
+    return [
+        droppedDrawingsLine(res?.droppedDrawings, where),
+        0 === loose ? null : `${1 === loose ? 'One formula or name leads' : `${loose} formulas or names lead`} to a workbook this file has no `
+            + 'link to, or to another program. Such a formula is saved as text, and such a name is left out.',
+    ].filter(line => null !== line);
+}
+
+/** Whether a save was refused because the sheets, rows or columns it names are not in the version it goes over. */
+export function isOriginRefused(problem: unknown): boolean {
+    return 'object' === typeof problem && null !== problem && 'type' in problem && '/errors/document/sheet-origin' === problem.type;
 }
 
 /**

@@ -9,6 +9,7 @@ import {
     hiddenColumnsOf, hiddenRowsOf, hiddenSheetsOf, LAST, shownSheetsOf, shownWithin, withLinesHidden, withLinesShown, withSheetHidden,
     withSheetShown,
 } from './hidden-lines';
+import { originsOf, withLineMoved, withMoved, withSheetNamed, type LineRun, type SheetMovedDto, type SheetOrigins } from './line-origins';
 import { dateToSerial } from './number-format';
 import {
     autoFilterOf,
@@ -2194,5 +2195,102 @@ describe('where a cell\'s link leads', () => {
         expect(problem('//example.test')).toContain('https://');
         expect(problem('#Gone!A1')).toBe('This workbook has no "Gone!A1"');
         expect(cleanLink('\u00a0 https://example.test/a\tb \n')).toBe('https://example.test/ab');
+    });
+});
+
+describe('a formula that leads to another workbook', () => {
+    it('keeps that part as written, whatever moves or is renamed here', () => {
+        const written = ['[1]S!A5', "'[1]S'!A5:B7", "'[2]Q 1'!A5", '[1]!Rate', 'A5+[1]S!A5', 'SUM([1]S!A5,S!A5)'];
+        const cells = Object.fromEntries(written.map((formula, i) => [`${indexToColumn(i + 1)}1`, { formula }]));
+        const doc = { version: 1 as const, sheets: { S: { cells } } };
+        const formulas = (of: SheetDocumentDto): unknown[] => Object.values(Object.values(of.sheets)[0].cells).map(cell => cell.formula);
+        expect(formulas(withLineInserted(doc, 'S', 'row', 3))).toEqual([...written.slice(0, 4), 'A6+[1]S!A5', 'SUM([1]S!A5,S!A6)']);
+        expect(formulas(withRenamedSheet(doc, 'S', 'T'))).toEqual([...written.slice(0, 5), 'SUM([1]S!A5,T!A5)']);
+    });
+});
+
+describe('where the rows, columns and sheets of a workbook stood in the version stored', () => {
+    const book = (...names: string[]) => ({ version: 1 as const, sheets: Object.fromEntries(names.map(name => [name, { cells: {} }])) });
+    const told = (names: string[], now: SheetOrigins, stored: SheetOrigins): Record<string, SheetMovedDto> => {
+        const sheets = withMoved(book(...names), now, stored).sheets as Record<string, SheetMovedDto & { cells: object }>;
+
+        return Object.fromEntries(Object.entries(sheets).map(([name, { cells, ...moved }]) => [name, moved]));
+    };
+
+    it('says nothing when nothing moved, or when it moved and came back', () => {
+        const stored = originsOf(book('S'));
+        expect(told(['S'], stored, stored)).toEqual({ S: {} });
+        const there = withLineMoved(stored, 'S', 'row', 5, 1);
+        expect(told(['S'], withLineMoved(there, 'S', 'row', 5, -1), stored)).toEqual({ S: {} });
+    });
+
+    it('says runs of rows, a new one in none of them', () => {
+        const stored = originsOf(book('S'));
+        // One put in above row 5, then the old row 9, now 10, deleted.
+        const now = withLineMoved(withLineMoved(stored, 'S', 'row', 5, 1), 'S', 'row', 10, -1);
+        expect(told(['S'], now, stored)).toEqual({ S: { rowsWere: [[1, 1, 4], [6, 5, 4], [10, 10, null]] } });
+        // The other way round, once that is what is stored.
+        expect(told(['S'], stored, now)).toEqual({ S: { rowsWere: [[1, 1, 4], [5, 6, 4], [10, 10, null]] } });
+    });
+
+    it('says columns by number, apart from the rows, and only for the sheet they are in', () => {
+        const stored = originsOf(book('S', 'T'));
+        const now = withLineMoved(withLineMoved(stored, 'T', 'column', 2, 1), 'T', 'row', 1, -1);
+        expect(told(['S', 'T'], now, stored)).toEqual({ S: {}, T: { rowsWere: [[1, 2, null]], columnsWere: [[1, 1, 1], [3, 2, null]] } });
+        expect(withLineMoved(stored, 'none', 'row', 1, 1)).toBe(stored);
+    });
+
+    it('knows a sheet by what it was, not by its name', () => {
+        const stored = originsOf(book('S', 'T'));
+        const renamed = originsOf(book('U', 'T'), withSheetNamed(stored, 'S', 'U'));
+        expect(told(['U', 'T'], renamed, stored)).toEqual({ U: { was: 'S' }, T: {} });
+        // A new sheet that takes the name is a new sheet, and so is one made after the sheet of that name was deleted.
+        expect(told(['U', 'T', 'S'], originsOf(book('U', 'T', 'S'), renamed), stored)).toEqual({ U: { was: 'S' }, T: {}, S: { was: null } });
+        const gone = originsOf(book('S'), stored);
+        expect(told(['S', 'T'], originsOf(book('S', 'T'), gone), stored)).toEqual({ S: {}, T: { was: null } });
+    });
+
+    it('agrees with a plain list of rows, whatever is put in, taken out, taken back and stored in between', () => {
+        let seed = 7;
+        const pick = (below: number): number => {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+
+            return Math.floor(seed / 65536) % below;
+        };
+        const ROWS = 60;
+        let moves = 0;
+        for (let round = 0; round < 150; round++) {
+            let list = Array.from({ length: ROWS }, (_, i) => `old ${i + 1}`), storedList = list;
+            let now = originsOf(book('S')), stored = now;
+            const history: [string[], SheetOrigins][] = [];
+            for (let step = 0; step < 25; step++) {
+                const what = pick(10), at = 1 + pick(20);
+                if (what < 7) history.push([list, now]);
+                if (what < 4) {
+                    list = [...list.slice(0, at - 1), `new ${round} ${step}`, ...list.slice(at - 1)];
+                    now = withLineMoved(now, 'S', 'row', at, 1);
+                } else if (what < 7) {
+                    list = [...list.slice(0, at - 1), ...list.slice(at)];
+                    now = withLineMoved(now, 'S', 'row', at, -1);
+                } else if (what < 9) {
+                    [list, now] = history.pop() ?? [list, now];
+                } else {
+                    [storedList, stored] = [list, now];
+                }
+                const runs: LineRun[] = told(['S'], now, stored)['S'].rowsWere ?? [[1, 1, null]];
+                const was = (row: number): number | undefined => {
+                    const run = runs.find(([from, , count]) => row >= from && (null === count || row < from + count));
+
+                    return run && run[1] + row - run[0];
+                };
+                for (let row = 1; row <= 30; row++) {
+                    const place = storedList.indexOf(list[row - 1]);
+                    expect(was(row), `round ${round}, step ${step}, row ${row}`).toBe(place < 0 ? undefined : place + 1);
+                }
+                expect(runs.every(([from, then], i) => 0 === i || (from > runs[i - 1][0] && then > runs[i - 1][1])), 'both ascend').toBe(true);
+                if (runs.length > 1) moves++;
+            }
+        }
+        expect(moves, 'the control: most steps have something to say').toBeGreaterThan(1000);
     });
 });

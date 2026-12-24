@@ -14,6 +14,7 @@
 import type { BinaryOperator, FormulaNode, ParseResult } from './ast';
 import { significant, tokenise, type Token } from './tokenise';
 import type { FormulaError } from './values';
+import { indexToColumn, LAST_LINE } from '../sheet-document.model';
 
 /** Binding power. Higher binds tighter. */
 const BINARY_PRECEDENCE: Readonly<Record<string, number>> = {
@@ -166,6 +167,20 @@ class Parser {
                 return { ok: true, node: { kind: 'error', code: token.text as FormulaError } };
             case 'ref':
                 return this.maybeRange(token);
+            case 'lines': {
+                const [from, to] = token.text.split(':');
+                const columns = /[A-Z]/.test(from);
+
+                return {
+                    ok: true,
+                    node: {
+                        kind: 'range',
+                        from: columns ? `${from}1` : `A${from}`,
+                        to: columns ? `${to}${LAST_LINE.row}` : `${indexToColumn(LAST_LINE.column)}${to}`,
+                        ...(token.sheet === undefined ? {} : { sheet: token.sheet }),
+                    },
+                };
+            }
             case 'name':
                 return this.call(token);
             case 'open-paren': {
