@@ -1648,11 +1648,13 @@ export function withDeletedColumn(sheet: SheetDto, column: string): SheetDto {
  * number format, and merges, sizes, filters and form elements describe the
  * SHAPE of the sheet, which an author clearing three cells has not asked to
  * dismantle.
+ *
+ * The rows in `spared` keep what they hold: they are hidden, and nobody would see them emptied.
  */
-export function withClearedRange(sheet: SheetDto, range: string): SheetDto {
+export function withClearedRange(sheet: SheetDto, range: string, spared: ReadonlySet<number> = new Set()): SheetDto {
     const cells = { ...sheet.cells };
     for (const ref of refsInRange(range.includes(':') ? range : `${range}:${range}`)) {
-        if (!(ref in cells)) continue;
+        if (!(ref in cells) || (spared.size > 0 && spared.has(parseRef(ref)?.row ?? 0))) continue;
         putCell(cells, sheet, ref, inputToCell('', cells[ref]));
     }
 
@@ -1930,6 +1932,9 @@ export function offsetFormula(formula: string, rows: number, columns: number): s
  * `offset` moves the references in any pasted formula; null for text that came
  * from OUTSIDE, where a formula is just the characters somebody typed and has
  * no origin to be relative to.
+ *
+ * `toRows` are the rows the lines go to, where that is not line under line: past the hidden ones. `fromRows` are
+ * those they were copied from; each formula moves by the way of its own cell.
  */
 export function withPastedBlock(
     sheet: SheetDto,
@@ -1937,6 +1942,8 @@ export function withPastedBlock(
     block: readonly (readonly string[])[],
     offset: { rows: number; columns: number } | null = null,
     shownIn: ShownIn = itsOwn,
+    toRows?: readonly number[],
+    fromRows?: readonly number[],
 ): SheetDto {
     const corner = parseRef(at);
     if (!corner) return sheet;
@@ -1945,10 +1952,12 @@ export function withPastedBlock(
     const left = columnToIndex(corner.column);
 
     block.forEach((line, rowOffset) => {
+        const row = toRows?.[rowOffset] ?? corner.row + rowOffset;
+        const from = fromRows?.[rowOffset];
         line.forEach((raw, columnOffset) => {
-            const ref = indexToColumn(left + columnOffset) + (corner.row + rowOffset);
+            const ref = indexToColumn(left + columnOffset) + row;
             const text = null !== offset && raw.startsWith('=')
-                ? '=' + offsetFormula(raw.slice(1), offset.rows, offset.columns)
+                ? '=' + offsetFormula(raw.slice(1), undefined === from ? offset.rows : row - from, offset.columns)
                 : raw;
             putCell(cells, sheet, ref, inputToCell(text, cellIn(sheet, ref), shownIn));
         });

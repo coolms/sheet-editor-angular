@@ -51,6 +51,7 @@ export function findMatches(
     sheet: SheetDto | undefined,
     query: string,
     options: FindOptions = {},
+    hidden: ReadonlySet<number> = new Set(),
 ): string[] {
     if (!sheet || '' === query) return [];
 
@@ -58,7 +59,7 @@ export function findMatches(
     for (const [ref, cell] of Object.entries(sheet.cells)) {
         if (!matchesQuery(cellToInput(cell), query, options)) continue;
         const at = parseRef(ref);
-        if (at) found.push({ ref, row: at.row, column: columnToIndex(at.column) });
+        if (at && !hidden.has(at.row)) found.push({ ref, row: at.row, column: columnToIndex(at.column) });
     }
 
     found.sort((a, b) => a.row - b.row || a.column - b.column);
@@ -146,15 +147,16 @@ export function withReplacedIn(
  *
  * CELLS changed, not occurrences: it is the number an author can check by
  * looking, and "3 cells" is a thing they can verify where "5 replacements"
- * is not.
+ * is not. The rows in `hidden` are left as they are, for the same reason.
  */
 export function withReplacedAll(
     sheet: SheetDto,
     query: string,
     replacement: string,
     options: FindOptions = {},
+    hidden: ReadonlySet<number> = new Set(),
 ): { sheet: SheetDto; count: number } {
-    const matches = findMatches(sheet, query, options);
+    const matches = findMatches(sheet, query, options, hidden);
     if (0 === matches.length) return { sheet, count: 0 };
 
     const cells = { ...sheet.cells };

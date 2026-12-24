@@ -4426,6 +4426,26 @@ describe('SheetEditorDialogComponent', () => {
         expect((doc() as typeof KEPT).sheets.S.cells).toEqual({ ...KEPT.sheets.S.cells, B4: { formula: 'A1*2' }, B5: { value: '5' } });
     });
 
+    /** A page may draw a moment after an event, and a quick hand presses again before it does. */
+    it('writes nothing into a cell selected and left before it is drawn as selected', () => {
+        const KEPT = { version: 1, sheets: { S: { cells: { A1: { value: '1234.5', numberFormat: '#,##0.00' }, B2: { formula: 'A1*2' } } } } };
+        const fixture = makeFixture();
+        respondWith(KEPT);
+        fixture.detectChanges();
+        const doc = (): unknown => (fixture.componentInstance as unknown as { doc(): unknown }).doc();
+        for (const ref of ['A1', 'B2']) {
+            for (const pressed of ['.sheet-editor__col-head', '.sheet-editor__row-head', '.sheet-editor__corner', 'input[aria-label="D4"]']) {
+                cellInput(fixture, ref)!.focus();
+                fixture.nativeElement.querySelector(pressed)!.dispatchEvent(
+                    new MouseEvent('mousedown', { bubbles: true, cancelable: true, shiftKey: pressed.startsWith('input') }));
+                fixture.detectChanges();
+                cellInput(fixture, 'D5')!.focus();
+                fixture.detectChanges();
+                expect(doc(), `${ref}, ${pressed}`).toEqual(KEPT);
+            }
+        }
+    });
+
     it('takes what was typed into a cell when the selection moves away and the focus does not', () => {
         for (const pressed of ['.sheet-editor__col-head', '.sheet-editor__row-head', '.sheet-editor__corner', 'input[aria-label="C3"]']) {
             const fixture = makeFixture();
@@ -5055,6 +5075,138 @@ describe('SheetEditorDialogComponent', () => {
         grid(fixture).dispatchEvent(event);
 
         expect(event.defaultPrevented).toBe(false);
+    });
+
+    describe('with hidden rows', () => {
+        const FILTERED = {
+            autoFilter: 'A1:B4',
+            cells: {
+                A1: { value: 'Item' }, B1: { value: 'Qty' }, A2: { value: 'ink' }, B2: { value: '2' },
+                A3: { value: 'pen' }, B3: { value: '5' }, A4: { value: 'ink' }, B4: { value: '10' },
+            },
+        };
+        const PEN = [{ value: 'pen' }, { value: '5' }];
+        const held = (fixture: ReturnType<typeof makeFixture>, ...refs: string[]): unknown[] =>
+            refs.map(ref => fixture.componentInstance['doc']()!.sheets['S'].cells[ref]);
+
+        /** A2 to B4 selected, with row 3 hidden by the file, or by a choice made here. */
+        const opened = (by: 'the file' | 'a choice made here'): ReturnType<typeof makeFixture> => {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: 'the file' === by ? { ...FILTERED, hiddenRows: [3] } : FILTERED } });
+            fixture.detectChanges();
+            if ('the file' !== by) {
+                filterHandle(fixture, 'A')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                fixture.detectChanges();
+                filterOption(fixture, 'pen').click();
+                fixture.detectChanges();
+                fixture.componentInstance['closeFilterMenu']();
+                fixture.detectChanges();
+            }
+            expect(cellInput(fixture, 'A3'), 'row 3 is hidden').toBeNull();
+            cellInput(fixture, 'A2')!.focus();
+            shiftClick(cellInput(fixture, 'B4')!);
+            fixture.detectChanges();
+
+            return fixture;
+        };
+
+        for (const by of ['the file', 'a choice made here'] as const) {
+            it(`leaves them when those around them are emptied, hidden by ${by}`, () => {
+                const fixture = opened(by);
+                cellInput(fixture, 'A2')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+                fixture.detectChanges();
+
+                expect(held(fixture, 'A2', 'B2', 'A4', 'B4')).toEqual([undefined, undefined, undefined, undefined]);
+                expect(held(fixture, 'A3', 'B3')).toEqual(PEN);
+            });
+
+            it(`cuts what is seen and pastes past them, hidden by ${by}`, () => {
+                const fixture = opened(by);
+                const cut = clipboardEvent('cut');
+                grid(fixture).dispatchEvent(cut);
+                fixture.detectChanges();
+                expect(cut.clipboardData!.getData('text/plain')).toBe('ink\t2\nink\t10');
+                expect(held(fixture, 'B2', 'A3', 'B3', 'B4')).toEqual([undefined, ...PEN, undefined]);
+
+                cellInput(fixture, 'A2')!.focus();
+                fixture.detectChanges();
+                grid(fixture).dispatchEvent(clipboardEvent('paste', 'a\tb\nc\td'));
+                fixture.detectChanges();
+                expect(held(fixture, 'A2', 'B2', 'A3', 'B3', 'A4', 'B4')).toEqual([{ value: 'a' }, { value: 'b' }, ...PEN, { value: 'c' }, { value: 'd' }]);
+                expect(activeRef(fixture), 'the far corner of what landed').toBe('B4');
+            });
+        }
+
+        it('leaves them when the menu clears the selection', () => {
+            const fixture = opened('the file');
+            rightClick(fixture, 'B4');
+            menuItem(fixture, 'Clear contents').click();
+            fixture.detectChanges();
+
+            expect(held(fixture, 'A2', 'B4')).toEqual([undefined, undefined]);
+            expect(held(fixture, 'A3', 'B3')).toEqual(PEN);
+        });
+
+        it('pastes a formula copied here so that it reads its own row', () => {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: {
+                cells: { A1: { value: 'Qty' }, B1: { value: 'Twice' }, B2: { formula: 'A2*2' }, B3: { formula: 'A3*2' }, B4: { formula: 'A4*2' } },
+                autoFilter: 'A1:B4', hiddenRows: [3],
+            } } });
+            fixture.detectChanges();
+            cellInput(fixture, 'B2')!.focus();
+            shiftClick(cellInput(fixture, 'B4')!);
+            fixture.detectChanges();
+            const copy = clipboardEvent('copy');
+            grid(fixture).dispatchEvent(copy);
+
+            cellInput(fixture, 'B6')!.focus();
+            fixture.detectChanges();
+            grid(fixture).dispatchEvent(clipboardEvent('paste', copy.clipboardData!.getData('text/plain')));
+            fixture.detectChanges();
+            expect(held(fixture, 'B6', 'B7', 'B8')).toEqual([{ formula: 'A6*2' }, { formula: 'A7*2' }, undefined]);
+        });
+
+        it('leaves a row hidden with no filter of the sheet, by a hand or by the filter of a table', () => {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells: FILTERED.cells, hiddenRows: [3] } } });
+            fixture.detectChanges();
+            cellInput(fixture, 'A2')!.focus();
+            shiftClick(cellInput(fixture, 'B4')!);
+            fixture.detectChanges();
+            cellInput(fixture, 'A2')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+
+            expect(held(fixture, 'A2', 'A3', 'B3', 'B4')).toEqual([undefined, ...PEN, undefined]);
+        });
+
+        it('replaces in what is shown alone, and counts that', () => {
+            const fixture = opened('the file');
+            search(fixture, 'n');
+            expect(fixture.componentInstance['findMatchesHere']()).toEqual(['A2', 'A4']);
+            const replacement = findInput(fixture, 'Replace with');
+            replacement.value = 'm';
+            replacement.dispatchEvent(new Event('input'));
+            fixture.detectChanges();
+            findAction(fixture, 'Replace all').click();
+            fixture.detectChanges();
+
+            expect(held(fixture, 'A2', 'A3', 'A4')).toEqual([{ value: 'imk' }, { value: 'pen' }, { value: 'imk' }]);
+        });
+
+        it('writes no tick into a hidden row', async () => {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'Paid' } }, hiddenRows: [3] } } });
+            fixture.detectChanges();
+            cellInput(fixture, 'A2')!.focus();
+            shiftClick(cellInput(fixture, 'A4')!);
+            fixture.detectChanges();
+            chooseInsert(fixture, 'checkbox');
+            await fixture.whenStable();
+            fixture.detectChanges();
+
+            expect(held(fixture, 'A2', 'A3', 'A4')).toEqual([{ value: 'FALSE' }, undefined, { value: 'FALSE' }]);
+        });
     });
 
     it('pastes a block and selects what arrived', () => {
