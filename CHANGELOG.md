@@ -11,6 +11,14 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A cell is drawn with the characters it has**: the page's font drew an x between digits as a multiplication sign
+  (`14x2.5`, `M11x1,5x90`) and `->` as an arrow. Only the drawing did: the file kept the letter. The lists that open over
+  the sheet are drawn so too, and a phone is asked to put no curly quotes, long dashes or capitals into a cell by itself.
+- **A text pasted into a cell keeps its quotes**: `"quoted"` lost them, and a text that only began with a quote took the
+  cells after it into its own. Quotes round a cell with a tab or a line break are still those of the clipboard.
+  What was copied in the grid comes back cell for cell.
+- **A copy names the file it was made from**: Save as a copy carries `copyOf`, the id of the file that was open, and after a
+  copy the id of that copy. A server that does not know the field passes over it.
 - **A cell that goes off the page stores nothing it was not given**: with a filter on, Ctrl+Z after deleting a row could
   write the text of the selected cell over the value of a row the filter hides. The same with a cell that became a tick
   box again by Ctrl+Y.
@@ -71,6 +79,31 @@ predate this file would be a worse record than not having them.
 - **Nothing is taken as saved that was not**: a cell typed into while a save was on its way counted as saved though the
   save did not hold it. It stays unsaved now. Drawn in a page, which takes the file as saved after every save, the editor
   takes no typing while one is on its way.
+- **A workbook too large to save says so while it is**: the read names how many bytes a save takes (`saveLimit`) and how
+  many cells (`cellLimit`); the editor measures the workbook as it opens and when the edits rest, and shows one line above
+  the grid until it fits. Such a workbook is not sent: Save, a copy and a save asked by the host page answer with the same
+  line. A server that names no limit changes nothing.
+- **Conditional totals count what Excel counts**: `COUNTIF(A:A, ">5")` took headings and any other text for more than five, `0`
+  met empty cells, `"*"` met numbers, and an error in a range that is only looked at made the whole answer that error. A
+  lookup passes over cells of another kind the same way. SUM, AVERAGE, COUNT and the others take only the numbers of the
+  cells they are given, not TRUE or a number kept as text; AND and OR pass over text. An empty text is no zero.
+- **Whole columns and rows** (`B:B`, `5:6`) are read in formulas and in defined names; names may be in any alphabet, stand
+  for a number, and lead to a sheet of any name.
+- **Over sixty more functions**: SUBTOTAL, PMT, PV, FV, NPER, NPV, VAR, VAR.S, VAR.P, SUMIFS, COUNTIFS, AVERAGEIFS, MAXIFS, MINIFS, SUMPRODUCT with a calculation for every row, TRUNC,
+  CEILING, FLOOR, MROUND, QUOTIENT, LOG, LOG10, LN, EXP, PI, MEDIAN, LARGE, SMALL, RANK, RANK.EQ, STDEV, STDEV.S, STDEV.P,
+  IFNA, IFS, SWITCH, CONCATENATE, TEXTJOIN, FIND, SEARCH, REPLACE, PROPER, REPT, EXACT, CHAR, TIME, HOUR, MINUTE, SECOND,
+  WEEKNUM, ISOWEEKNUM, NETWORKDAYS, WORKDAY, DATEDIF, XLOOKUP, LOOKUP, CHOOSE, ROW, COLUMN, ROWS, COLUMNS, NA, ISNA, ISERR,
+  ISLOGICAL, ISEVEN and ISODD. TODAY and NOW show the day in a workbook; in a template they wait for the document.
+- **What is not known is never made into a number**: `IFERROR` put its fallback, and `COUNT` its count, in the place of a
+  formula this editor does not understand, or of a total that stands in its own range. Those now say `#NAME?` and
+  `#CYCLE!`. A long circle of cells is found at once.
+- **Array formulas with a condition**: of `MIN(IF(A1:A9="x", B1:B9))` the rows left out count as nothing, not as zero. A
+  range that `IF` or `CHOOSE` takes is the whole range, and a condition may name a date: `">=2026-01-31"`, `">=31.01.2026"`.
+- **A date typed as a formula shows as a date**: `=TODAY()`, `=DATE(2026,12,23)` and `=TODAY()+7` in a cell without a
+  format of its own.
+- **A range where one value is meant** is the cell in the formula's own row or column, and an array formula is worked out as
+  one. A formula that reads another workbook shows the value it last had (`lastValue`).
+
 - **Selecting a cell never changes it**: a formula was replaced by its result, and a formatted number by the text drawn for
   it, when the selection moved on before the focus did: with an arrow key, by dragging, Shift and a click, a row's or a
   column's header, or a pasted block. What was typed is now kept when a header is pressed next, and Delete on a selected
@@ -101,6 +134,14 @@ predate this file would be a worse record than not having them.
 - **Escape on a cell never closes the editor**: with nothing to take back it does nothing, as in Excel. Pressed twice, to
   leave a cell and once more out of habit, it asked whether to discard the changes, and closed the editor on a yes. A
   file open for reading still closes with it.
+- **A save of an Excel file says what moved since the version it goes over**: per sheet `was`, the name it had there (null
+  for a new sheet), and `rowsWere` and `columnsWere`, runs of [now, then, how many]. A server that keeps the pictures and
+  shapes of the file can so move them along with their cells. What did not move is not said, and one that does not read
+  the three saves as before.
+- **A copy of an Excel file has its pictures, charts and shapes**: it is made with `POST /api/v1/document/xlsx/copy`, which
+  takes them from the version that was opened. What a save or a copy does not keep is said above the grid until the next
+  one. A workbook whose rows, columns or sheets the server cannot match with its file is not saved over it, and is
+  offered as a copy.
 - **A workbook keeps the order of its sheets and which are hidden**: the sheets stand as the workbook has them (one named
   with a number no longer comes first), a renamed sheet stays in its place and stays hidden, and the last sheet that is
   shown is never deleted.

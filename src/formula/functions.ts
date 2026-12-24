@@ -13,10 +13,10 @@
  * what to evaluate. `IF(A1=0, 0, 1/A1)` must not compute `1/A1` when `A1` is
  * zero; eager arguments would make that `#DIV/0!` and be wrong.
  *
- * **No volatile functions.** `TODAY`, `NOW` and `RAND` are deliberately absent:
- * this grid edits a TEMPLATE, and a date captured while authoring is not the
- * date the document will be generated on. Offering them would invite an author
- * to bake in an answer the backend is supposed to compute.
+ * **`TODAY` and `NOW` are read but never offered.** A workbook that has them
+ * shows today, as Excel does. In a TEMPLATE a date shown while authoring is not
+ * the date the document will be generated on, so there they have no value yet,
+ * and offering them would invite an author to bake one in.
  *
  * **Where the semantics are Excel's rather than the safer choice, they are
  * Excel's on purpose.** A formula is written through to the `.xlsx` verbatim,
@@ -25,460 +25,20 @@
  * approximate match is the standing example: it is a footgun, and changing it
  * would be a worse one.
  */
-import { dateToSerial, formatCellValue, serialToDate, type DateParts } from '../number-format';
-import type { FormulaNode } from './ast';
+import { dateToSerial, formatCellValue } from '../number-format';
 import {
-    BLANK, bool, comparesTrue, err, isError, num, propagate, text, toBoolean, toNumber, toText,
-    type CellValue,
+    collect, conditionsIn, dateArg, datePart, digitsOf, firstColumn, FUNCTION_CATEGORIES, inCategory, matchIndex, numberArgs, numbersOf, numeric,
+    pickedWhere, predicate, rounder, shiftMonths, textual, unary, valuesOf, waiting, type FormulaFunction, type FunctionCategory,
+} from './function-kit';
+import { MORE_FUNCTIONS, UNOFFERED_FUNCTIONS } from './more-functions';
+import {
+    BLANK, bool, err, isError, isUnsettled, num, propagate, text, toBoolean, toNumber, toText,
 } from './values';
 
-/**
- * The shelves the browsable list puts functions on.
- *
- * A spreadsheet author already knows this vocabulary from every other
- * spreadsheet, so it is theirs and not ours. Kept short for the same reason the
- * number-format menu is: a category nobody can predict the contents of is worse
- * than one more entry in a category they can.
- */
-export type FunctionCategory =
-    'Math' | 'Statistical' | 'Logical' | 'Text' | 'Date' | 'Lookup' | 'Info';
-
-export const FUNCTION_CATEGORIES: readonly FunctionCategory[] =
-    ['Math', 'Statistical', 'Logical', 'Text', 'Date', 'Lookup', 'Info'];
-
-export interface FunctionContext {
-    /** One value: a range collapses to its first cell, as a scalar context does. */
-    evaluate(node: FormulaNode): CellValue;
-    /** Every value: a range spreads, a scalar yields one. */
-    spread(node: FormulaNode): readonly CellValue[];
-    /**
-     * Every value, in ROWS.
-     *
-     * `spread` flattens, which is all `SUM` ever needed. `VLOOKUP` and `INDEX`
-     * are about POSITION -- "the third column of this block" -- and a flat list
-     * cannot answer that: twelve values are a 3x4 block or a 4x3 one, and the
-     * difference is the answer.
-     */
-    grid(node: FormulaNode): readonly (readonly CellValue[])[];
-}
-
-export interface FormulaFunction {
-    readonly name: string;
-    readonly category: FunctionCategory;
-    readonly minArgs: number;
-    readonly maxArgs: number;
-    /** Shown in the helper, e.g. `SUM(number1, [number2, ...])`. */
-    readonly signature: string;
-    /** One sentence, shown under the signature. */
-    readonly summary: string;
-    call(args: readonly FormulaNode[], ctx: FunctionContext): CellValue;
-}
-
-/** An entry before it is shelved -- see {@link inCategory}. */
-type FunctionSpec = Omit<FormulaFunction, 'category'>;
-
-/**
- * Stamp a group of entries with the category they are declared under.
- *
- * The alternative is a `category` field on all forty-odd entries, where a
- * wrong one reads exactly like a right one. Declaring the group once puts the
- * shelf in the SHAPE of the file, so a function in the wrong place is visible.
- */
-const inCategory = (category: FunctionCategory, fns: readonly FunctionSpec[]): FormulaFunction[] =>
-    fns.map((fn) => ({ ...fn, category }));
-
-/** Every argument's values, flattened, with the first error or unresolved won. */
-function collect(args: readonly FormulaNode[], ctx: FunctionContext): CellValue[] | CellValue {
-    const out: CellValue[] = [];
-    for (const arg of args) {
-        for (const v of ctx.spread(arg)) {
-            const stop = propagate(v);
-            if (stop) return stop;
-            out.push(v);
-        }
-    }
-
-    return out;
-}
-
-/** The numbers among some values -- text and blanks ignored, as `SUM` does. */
-function numbersOf(values: readonly CellValue[]): number[] | CellValue {
-    const out: number[] = [];
-    for (const v of values) {
-        if (v.kind === 'blank' || v.kind === 'text') continue;
-        const n = toNumber(v);
-        if (!n.ok) return n.value;
-        out.push(n.value);
-    }
-
-    return out;
-}
-
-/** A function over the numbers in its arguments. */
-function numeric(
-    name: string,
-    signature: string,
-    summary: string,
-    minArgs: number,
-    reduce: (numbers: readonly number[]) => CellValue,
-): FunctionSpec {
-    return {
-        name,
-        minArgs,
-        maxArgs: Number.POSITIVE_INFINITY,
-        signature,
-        summary,
-        call(args, ctx) {
-            const values = collect(args, ctx);
-            if (!Array.isArray(values)) return values;
-            const numbers = numbersOf(values);
-            if (!Array.isArray(numbers)) return numbers;
-
-            return reduce(numbers);
-        },
-    };
-}
-
-/** A function of exactly one number. */
-function unary(
-    name: string,
-    signature: string,
-    summary: string,
-    apply: (n: number) => CellValue,
-): FunctionSpec {
-    return {
-        name,
-        minArgs: 1,
-        maxArgs: 1,
-        signature,
-        summary,
-        call(args, ctx) {
-            const v = ctx.evaluate(args[0]);
-            const stop = propagate(v);
-            if (stop) return stop;
-            const n = toNumber(v);
-
-            return n.ok ? apply(n.value) : n.value;
-        },
-    };
-}
-
-/** A function of exactly one string. */
-function textual(
-    name: string,
-    signature: string,
-    summary: string,
-    apply: (s: string) => CellValue,
-): FunctionSpec {
-    return {
-        name,
-        minArgs: 1,
-        maxArgs: 1,
-        signature,
-        summary,
-        call(args, ctx) {
-            const v = ctx.evaluate(args[0]);
-            const stop = propagate(v);
-            if (stop) return stop;
-
-            return apply(toText(v));
-        },
-    };
-}
-
-/** A function that asks one question about one value's kind. */
-function predicate(
-    name: string,
-    signature: string,
-    summary: string,
-    holds: (v: CellValue) => boolean,
-): FunctionSpec {
-    return {
-        name,
-        minArgs: 1,
-        maxArgs: 1,
-        signature,
-        summary,
-        // NOT propagated: asking "is this an error?" about an error must answer
-        // the question rather than become the error.
-        call: (args, ctx) => bool(holds(ctx.evaluate(args[0]))),
-    };
-}
-
-const round = (n: number, digits: number, mode: 'half' | 'up' | 'down'): number => {
-    const factor = 10 ** digits;
-    //  `1.005 * 100` lands at 100.49999999999999, so rounding the scaled
-    // double gives 1 where every spreadsheet gives 1.01. Excel rounds the
-    // DECIMAL the author sees, so normalise to the 15 significant digits a
-    // double actually carries before deciding. The same artefact bites
-    // ROUNDDOWN: `4.35 * 100` is 434.99999999999994.
-    const scaled = Number((n * factor).toPrecision(15));
-    const rounded = mode === 'half'
-        // Away from zero at the halfway point, which is what a spreadsheet does
-        // and what `Math.round` does NOT for negatives.
-        ? Math.sign(scaled) * Math.round(Math.abs(scaled))
-        : mode === 'up' ? Math.sign(scaled) * Math.ceil(Math.abs(scaled))
-            : Math.sign(scaled) * Math.floor(Math.abs(scaled));
-
-    return rounded / factor;
-};
-
-const digitsOf = (args: readonly FormulaNode[], ctx: FunctionContext): number | CellValue => {
-    if (args.length < 2) return 0;
-    const v = ctx.evaluate(args[1]);
-    const stop = propagate(v);
-    if (stop) return stop;
-    const n = toNumber(v);
-
-    return n.ok ? Math.trunc(n.value) : n.value;
-};
-
-function rounder(name: string, summary: string, mode: 'half' | 'up' | 'down'): FunctionSpec {
-    return {
-        name,
-        minArgs: 1,
-        maxArgs: 2,
-        signature: `${name}(number, [digits])`,
-        summary,
-        call(args, ctx) {
-            const v = ctx.evaluate(args[0]);
-            const stop = propagate(v);
-            if (stop) return stop;
-            const n = toNumber(v);
-            if (!n.ok) return n.value;
-            const digits = digitsOf(args, ctx);
-            if (typeof digits !== 'number') return digits;
-
-            return num(round(n.value, digits, mode));
-        },
-    };
-}
-
-// -- Criteria, wildcards and lookup ------------------------------------------
-
-/** `">10"` splits into an operator and an operand; a bare value is equality. */
-const CRITERION = /^(<=|>=|<>|<|>|=)?([\s\S]*)$/u;
-
-/** Every character a regex would read as syntax. */
-const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-
-/**
- * `*` matches any run, `?` exactly one, `~` escapes either -- as a spreadsheet
- * spells it. Case-insensitive, because every other text comparison here is.
- */
-function wildcardPattern(source: string): RegExp {
-    let out = '';
-    for (let i = 0; i < source.length; i++) {
-        const ch = source[i];
-        const next = source[i + 1];
-        if (ch === '~' && (next === '*' || next === '?' || next === '~')) {
-            out += escapeRegex(next);
-            i += 1;
-            continue;
-        }
-        if (ch === '*') { out += '[\\s\\S]*'; continue; }
-        if (ch === '?') { out += '[\\s\\S]'; continue; }
-        out += escapeRegex(ch);
-    }
-
-    return new RegExp(`^${out}$`, 'iu');
-}
-
-/**
- * A `SUMIF`/`COUNTIF` criterion, as the test it stands for.
- *
- * The criterion is a comparison SPELLED AS TEXT -- `">10"` is not the text
- * `">10"`, it is "greater than ten" -- which is the one thing about these
- * functions everybody gets wrong the first time. The ordering it compares with
- * is `compareValues`, the same one `>` uses, so a criterion and an operator can
- * never disagree about what is bigger.
- */
-function matcherFor(criterion: CellValue): (candidate: CellValue) => boolean {
-    if (criterion.kind !== 'text') {
-        return (candidate) => comparesTrue('=', candidate, criterion);
-    }
-
-    const parsed = CRITERION.exec(criterion.value);
-    const op = parsed?.[1] ?? '=';
-    const rest = (parsed?.[2] ?? '').trim();
-    const asNumber = Number(rest);
-    const operand: CellValue = rest !== '' && Number.isFinite(asNumber) ? num(asNumber) : text(rest);
-
-    // Wildcards are an EQUALITY test and nothing else: `">a*"` has no meaning a
-    // spreadsheet defines, so a pattern under an ordering operator is treated
-    // as the literal text it looks like.
-    if ((op === '=' || op === '<>') && operand.kind === 'text' && /[*?]/u.test(operand.value)) {
-        const pattern = wildcardPattern(operand.value);
-
-        return (candidate) => pattern.test(toText(candidate)) === ('=' === op);
-    }
-
-    return (candidate) => comparesTrue(op, candidate, operand);
-}
-
-/**
- * Equality as a LOOKUP means it.
- *
- * Deliberately not {@link matcherFor}: a lookup key is a value, not a
- * criterion, so a key that happens to begin `<` is that text and not a
- * comparison. Wildcards still apply, because `MATCH("wid*", ...)` is an idiom.
- */
-function looksUp(key: CellValue): (candidate: CellValue) => boolean {
-    if (key.kind === 'text' && /[*?]/u.test(key.value)) {
-        const pattern = wildcardPattern(key.value);
-
-        return (candidate) => pattern.test(toText(candidate));
-    }
-
-    return (candidate) => comparesTrue('=', candidate, key);
-}
-
-/**
- * Where a key sits in a vector, or -1.
- *
- * `type` 0 is an exact match. 1 wants the vector ASCENDING and answers with the
- * last value not greater than the key; -1 wants it descending. Both give a
- * wrong answer on unsorted data rather than an error -- which is what every
- * spreadsheet does, and this engine has to agree with the workbook the formula
- * is written into.
- */
-function matchIndex(key: CellValue, values: readonly CellValue[], type: number): number {
-    if (0 === type) {
-        const matches = looksUp(key);
-
-        return values.findIndex((v) => matches(v));
-    }
-
-    let found = -1;
-    for (let i = 0; i < values.length; i++) {
-        const within = type > 0
-            ? comparesTrue('<=', values[i], key)
-            : comparesTrue('>=', values[i], key);
-        if (!within) break;
-        found = i;
-    }
-
-    return found;
-}
-
-/**
- * The values a criterion picks out of a range, paired with a second range.
- *
- *  The two ranges must hold the same NUMBER of cells. Excel resizes a short
- * `sum_range` from its top-left corner to match; this engine cannot see past
- * the range it was handed, so it says `#VALUE!` rather than quietly summing a
- * column that stops early. The mismatch is a mistake far more often than an
- * intention.
- */
-function pickedBy(
-    args: readonly FormulaNode[],
-    ctx: FunctionContext,
-    targetIndex: number,
-): CellValue[] | CellValue {
-    const tested = ctx.spread(args[0]);
-    const criterion = ctx.evaluate(args[1]);
-    const stop = propagate(criterion, ...tested);
-    if (stop) return stop;
-
-    const target = args[targetIndex] === undefined ? tested : ctx.spread(args[targetIndex]);
-    if (target.length !== tested.length) return err('#VALUE!');
-    const stopTarget = propagate(...target);
-    if (stopTarget) return stopTarget;
-
-    const matches = matcherFor(criterion);
-    const out: CellValue[] = [];
-    for (let i = 0; i < tested.length; i++) {
-        if (matches(tested[i])) out.push(target[i]);
-    }
-
-    return out;
-}
-
-/** A run of arguments as plain numbers, or the value that stopped them. */
-function numberArgs(
-    args: readonly FormulaNode[],
-    ctx: FunctionContext,
-    from: number,
-    count: number,
-): number[] | CellValue {
-    const out: number[] = [];
-    for (let i = from; i < from + count; i++) {
-        const v = ctx.evaluate(args[i]);
-        const stop = propagate(v);
-        if (stop) return stop;
-        const n = toNumber(v);
-        if (!n.ok) return n.value;
-        out.push(n.value);
-    }
-
-    return out;
-}
-
-/** One argument as a calendar date, or the value that stopped it. */
-function dateArg(
-    args: readonly FormulaNode[],
-    ctx: FunctionContext,
-    index: number,
-): DateParts | CellValue {
-    const v = ctx.evaluate(args[index]);
-    const stop = propagate(v);
-    if (stop) return stop;
-    const n = toNumber(v);
-    if (!n.ok) return n.value;
-
-    return serialToDate(n.value) ?? err('#NUM!');
-}
-
-/** `YEAR`, `MONTH`, `DAY` -- one reading of a date, three times over. */
-function datePart(name: string, summary: string, read: (d: DateParts) => number): FunctionSpec {
-    return {
-        name,
-        minArgs: 1,
-        maxArgs: 1,
-        signature: `${name}(date)`,
-        summary,
-        call(args, ctx) {
-            const date = dateArg(args, ctx, 0);
-
-            return 'year' in date ? num(read(date)) : date;
-        },
-    };
-}
-
-/**
- * `EDATE` and `EOMONTH`, which differ only in which day of the month they land on.
- *
- * The 31st of a month shifted onto a 30-day month CLAMPS to the 30th rather
- * than rolling into the next month: an invoice dated the 31st of January is due
- * on the 28th of February, not the 3rd of March, and every spreadsheet agrees.
- */
-function shiftMonths(
-    args: readonly FormulaNode[],
-    ctx: FunctionContext,
-    endOfMonth: boolean,
-): CellValue {
-    const date = dateArg(args, ctx, 0);
-    if (!('year' in date)) return date;
-    const months = toNumber(ctx.evaluate(args[1]));
-    if (!months.ok) return months.value;
-
-    const total = date.year * 12 + (date.month - 1) + Math.trunc(months.value);
-    const year = Math.floor(total / 12);
-    const month = (total % 12) + 1;
-    // Day 0 of the NEXT month is the last day of this one, which is how the
-    // length of February gets answered without a table of month lengths.
-    const last = serialToDate(dateToSerial(year, month + 1, 0))?.day ?? 28;
-    const day = endOfMonth ? last : Math.min(date.day, last);
-    const serial = dateToSerial(year, month, day);
-
-    return Number.isFinite(serial) && serial >= 1 ? num(serial) : err('#NUM!');
-}
-
-/** The first column of a grid, which is what `VLOOKUP` searches. */
-const firstColumn = (rows: readonly (readonly CellValue[])[]): CellValue[] =>
-    rows.map((row) => row[0] ?? BLANK);
+export { FUNCTION_CATEGORIES, type FormulaFunction, type FunctionCategory, type FunctionContext } from './function-kit';
 
 const FUNCTIONS: readonly FormulaFunction[] = [
+    ...MORE_FUNCTIONS,
     ...inCategory('Math', [
         numeric('SUM', 'SUM(number1, [number2, …])', 'Adds its arguments.', 1,
             (ns) => num(ns.reduce((a, b) => a + b, 0))),
@@ -533,7 +93,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             signature: 'SUMIF(range, criterion, [sum_range])',
             summary: 'Adds the cells that meet a condition, e.g. SUMIF(A2:A9, ">10").',
             call(args, ctx) {
-                const values = pickedBy(args, ctx, 2);
+                const values = pickedWhere(args.slice(0, 2), ctx, args[2]);
                 if (!Array.isArray(values)) return values;
                 const numbers = numbersOf(values);
                 if (!Array.isArray(numbers)) return numbers;
@@ -545,9 +105,9 @@ const FUNCTIONS: readonly FormulaFunction[] = [
 
     ...inCategory('Statistical', [
         numeric('MIN', 'MIN(number1, [number2, …])', 'The smallest number.', 1,
-            (ns) => num(ns.length === 0 ? 0 : Math.min(...ns))),
+            (ns) => num(ns.length === 0 ? 0 : ns.reduce((a, b) => Math.min(a, b)))),
         numeric('MAX', 'MAX(number1, [number2, …])', 'The largest number.', 1,
-            (ns) => num(ns.length === 0 ? 0 : Math.max(...ns))),
+            (ns) => num(ns.length === 0 ? 0 : ns.reduce((a, b) => Math.max(a, b)))),
         numeric('AVERAGE', 'AVERAGE(number1, [number2, …])', 'The mean of the numbers.', 1,
             // Dividing by zero here is `#DIV/0!` and not `0`: the average of nothing
             // is not a number, and a spreadsheet says so.
@@ -567,13 +127,14 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 // meets. COUNT has to walk past one.
                 let count = 0;
                 for (const arg of args) {
-                    for (const value of ctx.spread(arg)) {
-                        //  UNRESOLVED still stops it: a template token means
-                        // the answer is not known until the document is
-                        // generated, which is not the same as "not a number".
-                        if (value.kind === 'unresolved') return value;
-                        if (value.kind === 'error' || value.kind === 'blank' || value.kind === 'text') continue;
-                        if (toNumber(value).ok) ++count;
+                    const { values, asCells } = valuesOf(arg, ctx);
+                    for (const value of values) {
+                        // What is not known still stops it: that is not the
+                        // same as "not a number".
+                        if (isUnsettled(value)) return value;
+                        if (value.kind === 'error' || value.kind === 'blank') continue;
+                        // Of cells only numbers count; written into the formula TRUE and "3" are numbers too.
+                        if (value.kind === 'number' || (!asCells && toNumber(value).ok)) ++count;
                     }
                 }
 
@@ -587,23 +148,26 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             signature: 'COUNTA(value1, [value2, …])',
             summary: 'How many arguments are not empty.',
             call(args, ctx) {
-                const values = collect(args, ctx);
-                if (!Array.isArray(values)) return values;
+                const values = args.flatMap((arg) => valuesOf(arg, ctx).values);
 
-                return num(values.filter((v) => v.kind !== 'blank').length);
+                // An error is not empty: it counts, and stops nothing.
+                return waiting(values) ?? num(values.filter((v) => v.kind !== 'blank').length);
             },
         },
         {
             name: 'COUNTBLANK',
             minArgs: 1,
-            maxArgs: Number.POSITIVE_INFINITY,
+            maxArgs: 1,
             signature: 'COUNTBLANK(range)',
             summary: 'How many cells in the range are empty.',
             call(args, ctx) {
-                const values = collect(args, ctx);
-                if (!Array.isArray(values)) return values;
+                const values = ctx.spread(args[0]);
+                const box = ctx.box(args[0]);
+                // Of whole columns only the rows in use are read; all below them are empty.
+                const cells = box ? (box.bottom - box.top + 1) * (box.right - box.left + 1) : values.length;
+                const filled = values.filter((v) => v.kind !== 'blank' && !(v.kind === 'text' && '' === v.value));
 
-                return num(values.filter((v) => v.kind === 'blank').length);
+                return waiting(values) ?? num(cells - filled.length);
             },
         },
         {
@@ -613,7 +177,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             signature: 'COUNTIF(range, criterion)',
             summary: 'How many cells meet a condition, e.g. COUNTIF(A2:A9, "Widget").',
             call(args, ctx) {
-                const values = pickedBy(args, ctx, 2);
+                const values = pickedWhere(args.slice(0, 2), ctx, args[2]);
 
                 return Array.isArray(values) ? num(values.length) : values;
             },
@@ -625,7 +189,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             signature: 'AVERAGEIF(range, criterion, [average_range])',
             summary: 'The mean of the cells that meet a condition.',
             call(args, ctx) {
-                const values = pickedBy(args, ctx, 2);
+                const values = pickedWhere(args.slice(0, 2), ctx, args[2]);
                 if (!Array.isArray(values)) return values;
                 const numbers = numbersOf(values);
                 if (!Array.isArray(numbers)) return numbers;
@@ -665,10 +229,10 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             summary: 'The value, or the fallback when it is an error.',
             call(args, ctx) {
                 const value = ctx.evaluate(args[0]);
-                // An UNRESOLVED value is not an error and must not be swallowed: the
+                // What is NOT KNOWN is not a mistake and must not be swallowed: the
                 // author would see the fallback and believe the formula settled,
-                // when in truth it is still waiting for the data.
-                if (isError(value)) return ctx.evaluate(args[1]);
+                // when in truth it waits for the data, or for Excel.
+                if (isError(value) && !isUnsettled(value)) return ctx.evaluate(args[1]);
 
                 return value;
             },
@@ -680,15 +244,9 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             signature: 'AND(condition1, [condition2, …])',
             summary: 'True when every condition holds.',
             call(args, ctx) {
-                const values = collect(args, ctx);
-                if (!Array.isArray(values)) return values;
-                for (const v of values) {
-                    const b = toBoolean(v);
-                    if (!b.ok) return b.value;
-                    if (!b.value) return bool(false);
-                }
+                const said = conditionsIn(args, ctx);
 
-                return bool(true);
+                return Array.isArray(said) ? bool(said.every((holds) => holds)) : said;
             },
         },
         {
@@ -698,15 +256,9 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             signature: 'OR(condition1, [condition2, …])',
             summary: 'True when any condition holds.',
             call(args, ctx) {
-                const values = collect(args, ctx);
-                if (!Array.isArray(values)) return values;
-                for (const v of values) {
-                    const b = toBoolean(v);
-                    if (!b.ok) return b.value;
-                    if (b.value) return bool(true);
-                }
+                const said = conditionsIn(args, ctx);
 
-                return bool(false);
+                return Array.isArray(said) ? bool(said.some((holds) => holds)) : said;
             },
         },
         {
@@ -981,7 +533,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 const column = Math.trunc(index.value);
                 if (column < 1) return err('#VALUE!');
                 const first = firstColumn(rows);
-                const stop = propagate(key, ...first);
+                const stop = propagate(key) ?? waiting(first);
                 if (stop) return stop;
 
                 const at = matchIndex(key, first, sorted ? 1 : 0);
@@ -1014,7 +566,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 const rowIndex = Math.trunc(index.value);
                 if (rowIndex < 1) return err('#VALUE!');
                 const header = rows[0] ?? [];
-                const stop = propagate(key, ...header);
+                const stop = propagate(key) ?? waiting(header);
                 if (stop) return stop;
 
                 const at = matchIndex(key, header, sorted ? 1 : 0);
@@ -1034,7 +586,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             call(args, ctx) {
                 const key = ctx.evaluate(args[0]);
                 const values = ctx.spread(args[1]);
-                const stop = propagate(key, ...values);
+                const stop = propagate(key) ?? waiting(values);
                 if (stop) return stop;
 
                 let type = 1;
@@ -1079,11 +631,12 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 // Zero means "the whole row or column" in a spreadsheet's array
                 // context. This engine has no arrays, so it is out of range
                 // rather than a silent first cell.
-                if (row < 1 || row > rows.length) return err('#REF!');
-                const line = rows[row - 1];
-                if (column < 1 || column > line.length) return err('#REF!');
+                const box = ctx.box(args[0]);
+                const last = box ? { row: box.bottom - box.top + 1, column: box.right - box.left + 1 } : { row: rows.length, column: rows[0]?.length ?? 0 };
+                if (row < 1 || column < 1 || row > last.row || column > last.column) return err('#REF!');
 
-                return line[column - 1];
+                // Of whole columns only the rows in use are read: below them it is empty.
+                return rows[row - 1]?.[column - 1] ?? BLANK;
             },
         },
     ]),
@@ -1118,7 +671,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
     ]),
 ];
 
-const BY_NAME = new Map(FUNCTIONS.map((f) => [f.name, f]));
+const BY_NAME = new Map([...FUNCTIONS, ...UNOFFERED_FUNCTIONS].map((f) => [f.name, f]));
 
 /**
  * OOXML stores a function NEWER than the format's baseline under this prefix.

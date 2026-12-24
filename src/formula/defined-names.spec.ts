@@ -89,8 +89,8 @@ describe('defined names', () => {
         expect(displayValue(evaluateFormula('first_line*3', two, { sheet: 'Sheet1' }))).toBe('21');
     });
 
-    it('answers #REF! when a name stands for something that is not a range', () => {
-        expect(shown('SUM(items_amount)', LINES, { items_amount: 'Sheet1!not-a-range' })).toBe('#REF!');
+    it('says that it does not know a name that stands for something else than cells or a value', () => {
+        expect(shown('SUM(items_amount)', LINES, { items_amount: 'Sheet1!not-a-range' })).toBe('#NAME?');
     });
 
     /** A name in a position that wants a GRID, not a flat list. */

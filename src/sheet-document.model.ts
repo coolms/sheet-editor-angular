@@ -10,6 +10,7 @@
  * component is the only part that needs one.
  */
 
+import { typedLook } from './formula/typed-look';
 import type { ConditionalDto } from './conditional';
 import { finishedFormula } from './formula/finish';
 import { parseDateInput, SHORT_DATE, SHORT_DATE_TIME } from './number-format';
@@ -78,6 +79,8 @@ export interface SheetCellDto {
     arrayRange?: string;
     /** What the array formula gave when the file was last saved. */
     arrayResult?: string;
+    /** What a formula that reads another workbook gave when it was last worked out; that workbook is not here to ask. */
+    lastValue?: string;
     /** What the value is, stated only where it differs from what its text says: a number kept as text. */
     valueType?: 'number' | 'text' | 'boolean' | 'error';
     /** The value in pieces, each with its own look. */
@@ -110,7 +113,7 @@ export type SheetStyleDto = Omit<SheetCellDto, ContentKey | 'link' | 'plain'>;
  *
  * What is typed replaces all of them: a result, a kind or the pieces of the text before would describe a value that is gone.
  */
-const CONTENT_KEYS = ['value', 'formula', 'arrayRange', 'arrayResult', 'valueType', 'runs'] as const;
+const CONTENT_KEYS = ['value', 'formula', 'arrayRange', 'arrayResult', 'lastValue', 'valueType', 'runs'] as const;
 
 type ContentKey = (typeof CONTENT_KEYS)[number];
 
@@ -466,7 +469,10 @@ export function inputToCell(raw: string, previous: SheetCellDto | undefined, sho
 
         // One that ends in the middle stays in the cell as the text it is, to be gone on with: as a formula it would
         // make the whole workbook one that Excel calls damaged.
-        return null === formula ? { value: text, ...kept } : { formula, ...kept };
+        if (null === formula) return { value: text, ...kept };
+        const look = kept.numberFormat === undefined ? typedLook(formula) : undefined;
+
+        return { formula, ...kept, ...(look === undefined ? {} : { numberFormat: look }) };
     }
 
     // A date cell EDITS as a date and STORES as a serial -- see `editForm`.
@@ -1219,7 +1225,7 @@ const ABSOLUTE = '$';
 export const REF_ERROR = '#REF!';
 
 /** The last row and the last column a sheet has. */
-const LAST_LINE = { row: 1_048_576, column: 16_384 } as const;
+export const LAST_LINE = { row: 1_048_576, column: 16_384 } as const;
 
 /** One reference in a formula: a cell, a range, or whole columns or rows. */
 export interface WrittenReference {

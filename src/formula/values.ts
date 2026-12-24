@@ -51,6 +51,18 @@ export const unresolved = (because: string): CellValue => ({ kind: 'unresolved',
 export const isError = (v: CellValue): boolean => v.kind === 'error';
 export const isUnresolved = (v: CellValue): boolean => v.kind === 'unresolved';
 
+/** What a formula gives that is not understood here, such as one with a function this engine has not: Excel may well have it. */
+export const NOT_KNOWN_HERE: CellValue = err('#NAME?');
+
+/**
+ * Whether a value says that the answer is NOT KNOWN: template data, a formula not understood here, a circle.
+ *
+ * A mistake such as `#DIV/0!` is an answer: `IFERROR` puts something in its place and `COUNT` passes it over. Done to
+ * one of these, that shows a number which the workbook, once Excel works it out, does not have.
+ */
+export const isUnsettled = (v: CellValue): boolean =>
+    v.kind === 'unresolved' || v === NOT_KNOWN_HERE || (v.kind === 'error' && '#CYCLE!' === v.code);
+
 /**
  * Errors and unresolved values travel OUTWARD: an operand that has no answer
  * makes the whole expression have no answer, and an error names itself all the
@@ -89,8 +101,8 @@ export function toNumber(v: CellValue): { ok: true; value: number } | { ok: fals
             return { ok: true, value: 0 };
         case 'text': {
             const trimmed = v.value.trim();
-            if (trimmed === '') return { ok: true, value: 0 };
-            const n = Number(trimmed);
+            // An empty TEXT is no zero, unlike an empty cell: `=""+1` is #VALUE!.
+            const n = trimmed === '' ? Number.NaN : Number(trimmed);
 
             return Number.isFinite(n)
                 ? { ok: true, value: n }

@@ -1,11 +1,13 @@
+import { vi } from 'vitest';
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
-import { ConfirmDialogService, NativeDialogService } from '@coolms/ui-angular';
+import { ConfirmDialogService, NativeDialogService, ToastService } from '@coolms/ui-angular';
 import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
+import { isAboutSize, tooLargeToSave } from './workbook-size';
 import { isEditedAsXlsx, xlsxContentUrl, xlsxLossLines, XLSX_MIME } from './xlsx-content';
 
 /**
@@ -64,6 +66,41 @@ describe('The sheet editor edits an .xlsx in place', () => {
         const sentence = 'Formatting applied to part of a cell was flattened to plain text.';
         expect(xlsxLossLines({ source: 'package', losses: [{ what: sentence, count: 1, reason: '', kept: false }] })).toEqual([sentence]);
         expect(xlsxLossLines({ source: 'package', losses: [{ what: sentence, count: 3, reason: '', kept: false }] })).toEqual([`${sentence} (3 times)`]);
+    });
+
+    describe('the size of a save', () => {
+        const book = (...sheets: Record<string, { value?: string }>[]) =>
+            ({ version: 1, sheets: Object.fromEntries(sheets.map((cells, i) => [`S${i}`, { cells }])) });
+        const cells = (n: number, value = '1') => Object.fromEntries(Array.from({ length: n }, (_, i) => [`A${i + 1}`, { value }]));
+
+        it('counts the cells of all sheets, and says how many there are over the limit', () => {
+            const doc = book(cells(700), cells(600));
+            expect(tooLargeToSave(doc, { bytes: null, cells: 1300 })).toBeNull();
+            expect(tooLargeToSave(doc, { bytes: null, cells: 1299 })).toBe('This workbook is too large to save here: it has 1,300 cells, '
+                + 'and a save takes at most 1,299. Divide it into smaller workbooks.');
+        });
+
+        it('counts the bytes of what is sent, not its characters', () => {
+            for (const value of ['n', '\u043f\u0440\u0438\u0432\u0435\u0442', '\u4e2d\u6587', '\u{1f600}', '"\n']) {
+                const doc = book(cells(50, value.repeat(20)));
+                const bytes = new TextEncoder().encode(JSON.stringify({ sheet: doc })).length;
+                expect(tooLargeToSave(doc, { bytes, cells: null }), `${value}: exactly the limit`).toBeNull();
+                expect(tooLargeToSave(doc, { bytes: bytes - 1, cells: null }), `${value}: one byte over`).not.toBeNull();
+            }
+        });
+
+        it('names the size as the server does, rounded up to a tenth', () => {
+            const doc = book({ A1: { value: 'n'.repeat(2_010_000) } });
+            const said = 'This workbook is too large to save here: its content, unpacked, is 2.1 MB, and a save takes at most 2 MB. '
+                + 'Divide it into smaller workbooks.';
+            expect(tooLargeToSave(doc, { bytes: 2_000_000, cells: 250_000 })).toBe(said);
+            expect(isAboutSize(said)).toBe(true);
+            expect(isAboutSize('Formatting applied to part of a cell was flattened to plain text.')).toBe(false);
+        });
+
+        it('says nothing where the read names no limit', () => {
+            expect(tooLargeToSave(book(cells(700)), { bytes: null, cells: null })).toBeNull();
+        });
     });
 
     describe('in the dialog', () => {
@@ -164,6 +201,214 @@ describe('The sheet editor edits an .xlsx in place', () => {
             httpMock.expectNone(r => r.method === 'PUT');
         });
 
+        describe('too large to save', () => {
+            const LINE = 'This workbook is too large to save here: it has 3 cells, and a save takes at most 2. Divide it into smaller workbooks.';
+            const three = { version: 1, sheets: { S: { cells: { A1: { value: '1' }, A2: { value: '2' }, A3: { value: '3' } } } } };
+            const line = (fixture: ReturnType<typeof open>): string | undefined =>
+                (fixture.nativeElement as HTMLElement).querySelector('[data-test="xlsx-too-large"]')?.textContent?.trim();
+
+            async function settled(fixture: ReturnType<typeof open>, expected: string | undefined): Promise<void> {
+                await vi.waitFor(() => {
+                    fixture.detectChanges();
+                    expect(line(fixture)).toBe(expected);
+                }, { timeout: 3000 });
+            }
+
+            it('says so as it opens, once, whatever the grid came from, and beside what the file loses', () => {
+                for (const source of ['part', 'package']) {
+                    const fixture = open();
+                    const losses = [{ what: LINE, count: 1, reason: '', kept: false }, { what: 'Chart', count: 2, reason: '', kept: true }];
+                    httpMock.expectOne(READ).flush({ sheet: three, contentHash: 'v1', source, losses, saveLimit: 15_000_000, cellLimit: 2 });
+                    fixture.detectChanges();
+                    expect(line(fixture), source).toBe(LINE);
+                    expect(lossBlock(fixture)?.textContent?.includes('too large') ?? false, 'not a second time').toBe(false);
+                    expect(lossBlock(fixture) !== null).toBe('package' === source);
+                    fixture.destroy();
+                }
+            });
+
+            it('is not sent, by Save or as a copy, and the line goes once it fits', async () => {
+                const fixture = open();
+                httpMock.expectOne(READ).flush({ sheet: three, contentHash: 'v1', source: 'package', losses: [], cellLimit: 2 });
+                fixture.detectChanges();
+                edit(fixture, 'more');
+                click(fixture, 'Save');
+                httpMock.expectNone(() => true);
+
+                edit(fixture, '');
+                await settled(fixture, undefined);
+                click(fixture, 'Save');
+                httpMock.expectOne(r => r.method === 'PUT').flush({ contentHash: 'v2' });
+            });
+
+            it('says so when typing makes it too large', async () => {
+                const fixture = open();
+                httpMock.expectOne(READ).flush({ sheet: sheet('1'), contentHash: 'v1', source: 'part', losses: [], saveLimit: 1000 });
+                fixture.detectChanges();
+                expect(line(fixture)).toBeUndefined();
+                edit(fixture, 'n'.repeat(1000));
+                await vi.waitFor(() => {
+                    fixture.detectChanges();
+                    expect(line(fixture)).toContain('its content, unpacked, is');
+                }, { timeout: 3000 });
+            });
+
+            it('says nothing where the server names no limit, and leaves its own note where it is', () => {
+                const fixture = open();
+                httpMock.expectOne(READ).flush({
+                    sheet: three, contentHash: 'v1', source: 'package', losses: [{ what: LINE, count: 1, reason: '', kept: false }],
+                });
+                fixture.detectChanges();
+                expect(line(fixture)).toBeUndefined();
+                expect(lossBlock(fixture)?.textContent).toContain(LINE);
+            });
+
+            it('is not made as a copy either', async () => {
+                const error = vi.spyOn(TestBed.inject(ToastService), 'error');
+                const fixture = open();
+                httpMock.expectOne(READ).flush({ sheet: three, contentHash: null, source: 'package', losses: [], cellLimit: 2 });
+                fixture.detectChanges();
+                click(fixture, 'Save as a copy');
+                await vi.waitFor(() => expect(error).toHaveBeenCalledWith(LINE, 'Not saved'));
+                httpMock.expectNone(() => true);
+            });
+        });
+
+        describe('the pictures, charts and shapes a save leaves behind', () => {
+            const COPIED = '/api/v1/document/xlsx/copy?path=%2Fdocs%2FBudget%20(copy).xlsx&from=%2Fdocs%2FBudget.xlsx';
+            const said = (fixture: ReturnType<typeof open>): string | undefined =>
+                fixture.nativeElement.querySelector('[data-test="xlsx-left-behind"]')?.textContent.trim();
+
+            function opened(contentHash: string | null = 'v1') {
+                const fixture = open();
+                httpMock.expectOne(READ).flush({ sheet: sheet('a'), contentHash, source: 'package', losses: [] });
+                fixture.detectChanges();
+
+                return fixture;
+            }
+
+            function save(fixture: ReturnType<typeof open>, answer: object, status = 200): void {
+                edit(fixture, `edit ${Math.random()}`);
+                click(fixture, 'Save');
+                httpMock.expectOne(READ).flush(answer, { status, statusText: 'x' });
+                fixture.detectChanges();
+            }
+
+            async function copied(fixture: ReturnType<typeof open>, url: string) {
+                click(fixture, 'Save as a copy');
+                await Promise.resolve();
+                await Promise.resolve();
+
+                return httpMock.expectOne(url);
+            }
+
+            it('are said until the next save', () => {
+                const fixture = opened();
+                save(fixture, { contentHash: 'v2', droppedDrawings: 2 });
+                expect(said(fixture)).toBe('2 pictures, charts or shapes are no longer in this file.');
+                save(fixture, { contentHash: 'v3', droppedDrawings: 0 });
+                expect(said(fixture)).toBeUndefined();
+                save(fixture, { contentHash: 'v4', droppedDrawings: null });
+                expect(said(fixture)).toContain('could not be read');
+                save(fixture, { contentHash: 'v5' });
+                expect(said(fixture), 'a server that does not count them').toBeUndefined();
+            });
+
+            it('are said beside the formulas a save kept as text only', () => {
+                const fixture = opened();
+                save(fixture, { contentHash: 'v2', droppedDrawings: 2, unlinkedFormulas: 3 });
+                expect(Array.from(fixture.nativeElement.querySelectorAll('[data-test="xlsx-left-behind"]'), e => (e as HTMLElement).textContent?.trim())).toEqual([
+                    '2 pictures, charts or shapes are no longer in this file.',
+                    '3 formulas or names lead to a workbook this file has no link to, or to another program. Such a formula is saved as text, and such a name is left out.',
+                ]);
+                save(fixture, { contentHash: 'v3', droppedDrawings: 0, unlinkedFormulas: 1 });
+                expect(said(fixture)).toContain('One formula or name leads to a workbook');
+                save(fixture, { contentHash: 'v4', droppedDrawings: 0, unlinkedFormulas: 0 });
+                expect(said(fixture)).toBeUndefined();
+            });
+
+            it('are not said of the file as it is read again', () => {
+                const fixture = opened();
+                save(fixture, { contentHash: 'v2', droppedDrawings: 1 });
+                expect(said(fixture)).toBe('One picture, chart or shape is no longer in this file.');
+                save(fixture, {}, 412);
+                click(fixture, 'Reload');
+                httpMock.expectOne(READ).flush({ sheet: sheet('a'), contentHash: 'v3', source: 'package', losses: [] });
+                fixture.detectChanges();
+                expect(said(fixture)).toBeUndefined();
+            });
+
+            it('are said of a copy, whose original may be gone', async () => {
+                for (const [droppedDrawings, line] of [[1, 'One picture, chart or shape of the original is not in this copy.'],
+                    [null, 'The pictures, charts and shapes of the original could not be read. If it had any, they are not in this copy.'], [0, undefined]] as const) {
+                    const fixture = opened();
+                    save(fixture, {}, 404);
+                    (await copied(fixture, COPIED)).flush({ contentHash: 'c1', droppedDrawings }, { status: 201, statusText: 'Created' });
+                    fixture.detectChanges();
+                    expect(said(fixture)).toBe(line);
+                    fixture.destroy();
+                }
+            });
+
+            it('go no further than a workbook the server can match: one it cannot is copied without them', async () => {
+                const refused = { type: '/errors/document/sheet-origin', status: 422, detail: 'No such row.' };
+                for (const from of ['a save', 'a copy']) {
+                    const fixture = opened();
+                    if ('a save' === from) {
+                        save(fixture, refused, 422);
+                    } else {
+                        save(fixture, {}, 412);
+                        (await copied(fixture, COPIED)).flush(refused, { status: 422, statusText: 'x' });
+                        fixture.detectChanges();
+                    }
+                    expect(fixture.nativeElement.querySelector('.sheet-editor__notice')?.textContent, from).toContain('nothing was saved over it');
+                    const copy = await copied(fixture, COPIED);
+                    expect([copy.request.method, copy.request.headers.get('If-Match')], 'the original is named').toEqual(['POST', '"v1"']);
+                    expect(Object.values(copy.request.body.sheet.sheets), 'every sheet a new one').toEqual([expect.objectContaining({ was: null })]);
+                    expect(JSON.stringify(copy.request.body)).not.toMatch(/"(rowsWere|columnsWere)"/);
+                    copy.flush({ contentHash: 'c1', droppedDrawings: 2 }, { status: 201, statusText: 'Created' });
+                    fixture.detectChanges();
+                    expect(said(fixture), from).toContain('not in this copy');
+                    fixture.destroy();
+                }
+            });
+
+            it('are not asked for where the version opened is not known', async () => {
+                const fixture = opened(null);
+                const copy = await copied(fixture, COPIED);
+                expect([copy.request.method, copy.request.headers.get('If-Match')], 'the original is named').toEqual(['POST', '"unknown"']);
+                expect(Object.values(copy.request.body.sheet.sheets)).toEqual([expect.objectContaining({ was: null })]);
+                copy.flush({ contentHash: 'c1', droppedDrawings: null }, { status: 201, statusText: 'Created' });
+                fixture.detectChanges();
+                expect(said(fixture)).toContain('not in this copy');
+            });
+        });
+
+        it('shows the day in a workbook, and what a formula into another workbook last gave, which goes back with it', () => {
+            const cells = { A1: { value: 'x' }, A2: { formula: 'ISNUMBER(TODAY())' }, A3: { formula: '[1]Rates!B2', lastValue: '1.5' }, A4: { formula: 'A3*2' } };
+            const fixture = open();
+            httpMock.expectOne(READ).flush({ sheet: { version: 1, sheets: { S: { cells } } }, contentHash: 'v1', source: 'package', losses: [] });
+            fixture.detectChanges();
+            const shown = (ref: string): string => (fixture.nativeElement.querySelector(`input[aria-label="${ref}"]`) as HTMLInputElement).value;
+            expect(['A2', 'A3', 'A4'].map(shown)).toEqual(['TRUE', '1.5', '3']);
+
+            edit(fixture, 'mine');
+            click(fixture, 'Save');
+            const save = httpMock.expectOne(READ);
+            expect(save.request.body.sheet.sheets.S.cells.A3).toEqual({ formula: '[1]Rates!B2', lastValue: '1.5' });
+            save.flush({ contentHash: 'v2' });
+
+            const input: HTMLInputElement = fixture.nativeElement.querySelector('input[aria-label="A3"]');
+            input.value = '7';
+            input.dispatchEvent(new Event('input'));
+            input.dispatchEvent(new Event('change'));
+            fixture.detectChanges();
+            click(fixture, 'Save');
+            const next = httpMock.expectOne(READ);
+            expect(next.request.body.sheet.sheets.S.cells.A3).toEqual({ value: '7' });
+            next.flush({ contentHash: 'v3' });
+        });
+
         it('shows nothing about losses when the grid came from the part kept in the file', () => {
             const fixture = open();
             httpMock.expectOne(READ).flush({ sheet: sheet('a'), contentHash: 'v1', source: 'part', losses: [] });
@@ -183,7 +428,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
             await Promise.resolve();
             await Promise.resolve();
             const COPY = '/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget%20(copy).xlsx';
-            const copy = httpMock.expectOne(COPY);
+            const copy = httpMock.expectOne('/api/v1/document/xlsx/copy?path=%2Fdocs%2FBudget%20(copy).xlsx&from=%2Fdocs%2FBudget.xlsx');
             edit(fixture, 'since');
             copy.flush({ contentHash: 'c1' }, { status: 201, statusText: 'Created' });
             fixture.detectChanges();
@@ -209,10 +454,10 @@ describe('The sheet editor edits an .xlsx in place', () => {
             await Promise.resolve();
             await Promise.resolve();
 
-            const copy = httpMock.expectOne('/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget%20(copy).xlsx');
-            expect(copy.request.method).toBe('PUT');
-            expect(copy.request.headers.get('If-None-Match')).toBe('*');
-            expect(copy.request.headers.get('If-Match')).toBeNull();
+            // The version opened, for its pictures: not the one somebody saved since.
+            const copy = httpMock.expectOne('/api/v1/document/xlsx/copy?path=%2Fdocs%2FBudget%20(copy).xlsx&from=%2Fdocs%2FBudget.xlsx');
+            expect(copy.request.method).toBe('POST');
+            expect(copy.request.headers.get('If-Match')).toBe('"v1"');
             expect(copy.request.body.sheet.sheets.S.cells.A1.value).toBe('mine');
             copy.flush({ contentHash: 'c1' }, { status: 201, statusText: 'Created' });
             httpMock.expectNone('https://api.test/vfs/binary');
@@ -223,6 +468,149 @@ describe('The sheet editor edits an .xlsx in place', () => {
             const next = httpMock.expectOne('/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget%20(copy).xlsx');
             expect(next.request.headers.get('If-Match')).toBe('"c1"');
             next.flush({ contentHash: 'c2' });
+        });
+
+        describe('says what moved since the version it saves over', () => {
+            type Moved = { was?: string | null; rowsWere?: unknown; columnsWere?: unknown };
+
+            function opened(limits: object = {}) {
+                const fixture = open();
+                const cells = Object.fromEntries(['A1', 'A5', 'A9', 'B2'].map(ref => [ref, { value: ref }]));
+                httpMock.expectOne(READ).flush({ sheet: { version: 1, sheets: { S: { cells } } }, contentHash: 'v1', source: 'part', losses: [], ...limits });
+                fixture.detectChanges();
+
+                return fixture;
+            }
+
+            function menu(fixture: ReturnType<typeof open>, ref: string, label: string): void {
+                const cell = (fixture.nativeElement as HTMLElement).querySelector(`input[aria-label="${ref}"]`)!.closest('td')!;
+                cell.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+                fixture.detectChanges();
+                const item = Array.from(document.querySelectorAll<HTMLButtonElement>('.sheet-editor__context button')).find(b => (b.textContent ?? '').trim() === label);
+                if (!item) throw new Error('no "' + label + '" in the menu');
+                item.click();
+                fixture.detectChanges();
+            }
+
+            async function press(fixture: ReturnType<typeof open>, title: string): Promise<void> {
+                (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(`button[title="${title}"], button[aria-label="${title}"]`)!.click();
+                await new Promise(done => setTimeout(done));
+                fixture.detectChanges();
+            }
+
+            /** What the next save says of each sheet, that it names the version, and its answer. */
+            function saved(fixture: ReturnType<typeof open>, over: string, makes: string | number): Record<string, Moved> {
+                click(fixture, 'Save');
+                const save = httpMock.expectOne(READ);
+                expect(save.request.headers.get('If-Match')).toBe(`"${over}"`);
+                if (typeof makes === 'string') save.flush({ contentHash: makes }); else save.flush({}, { status: makes, statusText: 'no' });
+                fixture.detectChanges();
+
+                return movedIn(save.request.body);
+            }
+
+            const movedIn = (body: { sheet: { sheets: Record<string, Moved & { cells: unknown }> } }): Record<string, Moved> =>
+                Object.fromEntries(Object.entries(body.sheet.sheets).map(([name, { was, rowsWere, columnsWere }]) =>
+                    [name, { ...(was === undefined ? {} : { was }), ...(rowsWere ? { rowsWere } : {}), ...(columnsWere ? { columnsWere } : {}) }]));
+
+            it('rows and columns, until a save stores them, and again when they are taken back', async () => {
+                const fixture = opened();
+                edit(fixture, 'mine');
+                expect(saved(fixture, 'v1', 'v2'), 'only a cell changed').toEqual({ S: {} });
+
+                menu(fixture, 'A5', 'Insert row above');
+                menu(fixture, 'A10', 'Delete row 10');
+                menu(fixture, 'B2', 'Insert column left');
+                const moved = { S: { rowsWere: [[1, 1, 4], [6, 5, 4], [10, 10, null]], columnsWere: [[1, 1, 1], [3, 2, null]] } };
+                expect(saved(fixture, 'v2', 500), 'refused, so nothing is stored').toEqual(moved);
+                expect(saved(fixture, 'v2', 'v3')).toEqual(moved);
+
+                edit(fixture, 'again');
+                expect(saved(fixture, 'v3', 'v4'), 'stored now').toEqual({ S: {} });
+
+                await press(fixture, 'Undo');
+                await press(fixture, 'Undo');
+                expect(saved(fixture, 'v4', 'v5'), 'the new column is gone again').toEqual({ S: { columnsWere: [[1, 1, 1], [2, 3, null]] } });
+                await press(fixture, 'Redo');
+                expect(saved(fixture, 'v5', 'v6'), 'and back, as a new one').toEqual({ S: { columnsWere: [[1, 1, 1], [3, 2, null]] } });
+            });
+
+            it('a row put in while a save is on its way is said in the next one', () => {
+                const fixture = opened();
+                edit(fixture, 'mine');
+                click(fixture, 'Save');
+                const save = httpMock.expectOne(READ);
+                menu(fixture, 'A1', 'Insert row above');
+                save.flush({ contentHash: 'v2' });
+                fixture.detectChanges();
+                edit(fixture, 'more');
+                expect(movedIn(save.request.body)).toEqual({ S: {} });
+                expect(saved(fixture, 'v2', 'v3')).toEqual({ S: { rowsWere: [[2, 1, null]] } });
+            });
+
+            it('a renamed sheet by the name it had, and a new one as new, also under a name that was taken', async () => {
+                const fixture = opened();
+                copyName = 'Plan';
+                await press(fixture, 'Rename sheet');
+                copyName = 'S';
+                await press(fixture, 'Add sheet');
+                expect(saved(fixture, 'v1', 'v2')).toEqual({ Plan: { was: 'S' }, S: { was: null } });
+                menu(fixture, 'A5', 'Insert row above');
+                expect(saved(fixture, 'v2', 'v3')).toEqual({ Plan: {}, S: { rowsWere: [[1, 1, 4], [6, 5, null]] } });
+                await press(fixture, 'Delete sheet');
+                await press(fixture, 'Add sheet');
+                expect(saved(fixture, 'v3', 'v4'), 'another sheet of that name').toEqual({ Plan: {}, S: { was: null } });
+            });
+
+            it('the same when the page around the editor saves', async () => {
+                const fixture = opened();
+                menu(fixture, 'A5', 'Insert row above');
+                const done = fixture.componentInstance.saveOver('v1');
+                const save = httpMock.expectOne(READ);
+                expect(movedIn(save.request.body)).toEqual({ S: { rowsWere: [[1, 1, 4], [6, 5, null]] } });
+                save.flush({ contentHash: 'v2' });
+                expect(await done).toBe('v2');
+                edit(fixture, 'mine');
+                expect(saved(fixture, 'v2', 'v3')).toEqual({ S: {} });
+            });
+
+            it('counts what it says of the moved lines in the size of the save', () => {
+                const first = opened();
+                menu(first, 'A5', 'Insert row above');
+                click(first, 'Save');
+                const sent = httpMock.expectOne(READ);
+                const bytes = new TextEncoder().encode(JSON.stringify(sent.request.body)).length;
+                sent.flush({ contentHash: 'v2' });
+                first.destroy();
+                for (const over of [0, 1]) {
+                    const fixture = opened({ saveLimit: bytes - over });
+                    menu(fixture, 'A5', 'Insert row above');
+                    click(fixture, 'Save');
+                    if (over) httpMock.expectNone(READ); else httpMock.expectOne(READ).flush({ contentHash: 'v2' });
+                    fixture.detectChanges();
+                    expect(null !== fixture.nativeElement.querySelector('[data-test="xlsx-too-large"]'), `${over} over`).toBe(1 === over);
+                    fixture.destroy();
+                }
+            });
+
+            it('a copy starts anew', async () => {
+                const COPY = '/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget%20(copy).xlsx';
+                const fixture = opened();
+                menu(fixture, 'A5', 'Insert row above');
+                saved(fixture, 'v1', 412);
+                click(fixture, 'Save as a copy');
+                await Promise.resolve();
+                await Promise.resolve();
+                const copy = httpMock.expectOne('/api/v1/document/xlsx/copy?path=%2Fdocs%2FBudget%20(copy).xlsx&from=%2Fdocs%2FBudget.xlsx');
+                expect(movedIn(copy.request.body), 'its pictures move along').toEqual({ S: { rowsWere: [[1, 1, 4], [6, 5, null]] } });
+                copy.flush({ contentHash: 'c1' });
+                fixture.detectChanges();
+                edit(fixture, 'mine');
+                click(fixture, 'Save');
+                const next = httpMock.expectOne(COPY);
+                expect(movedIn(next.request.body)).toEqual({ S: {} });
+                next.flush({ contentHash: 'c2' });
+            });
         });
     });
 });

@@ -176,4 +176,18 @@ describe('SheetEditorDialogComponent -- drawn in a host page', () => {
         expect(host.refused).toHaveBeenCalledWith('The version of this file could not be read, so it is never saved over.');
         expect(host.register).not.toHaveBeenCalled();
     });
+
+    it('refuses a save of a workbook too large with the line that says so, and sends nothing', async () => {
+        Object.assign((TestBed.inject(DIALOG_DATA) as { node: object }).node, { path: '/docs/Budget.xlsx', name: 'Budget.xlsx' });
+        const fixture = TestBed.createComponent(SheetEditorDialogComponent);
+        fixture.detectChanges();
+        http.expectOne(r => 'GET' === r.method).flush({
+            sheet: { version: 1, sheets: { S: { cells: { A1: { value: '1' }, A2: { value: '2' } } } } },
+            contentHash: 'v1', source: 'part', losses: [], cellLimit: 1,
+        });
+        fixture.detectChanges();
+        await expect(registered().save('v1')).rejects.toEqual(new HostedSaveRefused(413,
+            'This workbook is too large to save here: it has 2 cells, and a save takes at most 1. Divide it into smaller workbooks.'));
+        http.expectNone(r => 'PUT' === r.method);
+    });
 });

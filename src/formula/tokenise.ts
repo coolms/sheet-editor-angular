@@ -10,6 +10,8 @@
 import { FORMULA_ERRORS, type FormulaError } from './values';
 
 export type TokenKind =
+    /** Whole columns or rows, `A:C` or `5:6`. */
+    | 'lines'
     | 'number' | 'string' | 'boolean' | 'error'
     | 'ref' | 'name'
     | 'operator' | 'open-paren' | 'close-paren' | 'comma' | 'colon'
@@ -39,10 +41,14 @@ const OPERATORS = ['<>', '<=', '>=', '+', '-', '*', '/', '^', '&', '=', '<', '>'
  * `referencesIn()`, which highlights whatever this calls a reference.
  */
 const REF = /^\$?([A-Za-z]{1,3})\$?([1-9]\d*)(?![\w.(])/;
-/** A bare name: a function, or `TRUE`/`FALSE`. */
-const NAME = /^[A-Za-z_][\w.]*/;
+/** Whole columns or rows: `A:C`, `$A:$A`, `5:6`. */
+const LINES = /^(?:\$?([A-Za-z]{1,3}):\$?([A-Za-z]{1,3})|\$?([1-9]\d*):\$?([1-9]\d*))(?![\p{L}\p{N}_.($!:])/u;
+/** A bare name, in any alphabet: a function, `TRUE`/`FALSE`, or one the workbook defines. */
+const NAME = /^[\p{L}_][\p{L}\p{N}_.]*/u;
 /** `Sheet1!` or `'My Sheet'!` in front of a reference. */
 const SHEET_PREFIX = /^(?:'((?:[^']|'')+)'|([\p{L}_][\p{L}\p{N}_. ]*))!/u;
+
+const linesText = ([, from, to, first, last]: RegExpExecArray): string => `${from ?? first}:${to ?? last}`.toUpperCase();
 
 /**
  * Tokens, in order, including whitespace.
@@ -97,6 +103,13 @@ export function tokenise(input: string): Token[] {
         }
 
         // A number BEFORE a reference, so `1` is not read as part of a name.
+        const lines = LINES.exec(rest);
+        if (lines) {
+            out.push({ kind: 'lines', text: linesText(lines), start: i });
+            i += lines[0].length;
+            continue;
+        }
+
         const number = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|^\.\d+/.exec(rest);
         if (number) {
             out.push({ kind: 'number', text: number[0], start: i });
@@ -110,6 +123,13 @@ export function tokenise(input: string): Token[] {
         if (prefix) {
             const after = rest.slice(prefix[0].length);
             const ref = REF.exec(after);
+            const lines = LINES.exec(after);
+            if (lines) {
+                const sheet = (prefix[1] ?? prefix[2] ?? '').replace(/''/gu, "'");
+                out.push({ kind: 'lines', text: linesText(lines), start: i, sheet });
+                i += prefix[0].length + lines[0].length;
+                continue;
+            }
             if (ref) {
                 const sheet = (prefix[1] ?? prefix[2] ?? '').replace(/''/gu, "'");
                 out.push({
