@@ -198,6 +198,8 @@ export function pointInsertAt(text: string, caret: number): { from: number; to: 
     if (!text.startsWith('=')) return null;
 
     const at = Math.max(0, Math.min(caret, text.length));
+    // In front of the `=` nothing goes: `B2=A1` is no formula.
+    if (0 === at) return null;
     const tokens = tokenise(text);
 
     // Every token the caret TOUCHES -- at a boundary it touches two, and the

@@ -36,19 +36,19 @@ describe('The sheet editor edits an .xlsx in place', () => {
     });
 
     it('lists each item a save would change on a line of its own, in the order the server gives, with what its count counts', () => {
-        // audi.xlsx, as the server counts it: one line per item, so a line goes when its item is done (decided 2026-12-21).
+        // As the server counts a workbook: one line per item, so a line goes when its item is done.
         expect(xlsxLossLines({ source: 'package', losses: [
-            { what: 'links inside the workbook', count: 7, reason: '', kept: false, unit: 'link' },
+            { what: 'links inside the workbook', count: 3, reason: '', kept: false, unit: 'link' },
             { what: 'hidden columns', count: 1, reason: '', kept: false, unit: 'column' },
-            { what: 'print settings (margins, headers and footers, breaks, print areas)', count: 8, reason: '', kept: false, unit: 'sheet' },
-            { what: 'colours taken from the workbook\'s theme', count: 5715, reason: '', kept: false, unit: 'cell' },
-            { what: 'Formatting applied to part of a cell\'s text was flattened to plain text.', count: 150, reason: '', kept: false },
+            { what: 'print settings (margins, headers and footers, breaks, print areas)', count: 4, reason: '', kept: false, unit: 'sheet' },
+            { what: 'colours taken from the workbook\'s theme', count: 1200, reason: '', kept: false, unit: 'cell' },
+            { what: 'Formatting applied to part of a cell\'s text was flattened to plain text.', count: 25, reason: '', kept: false },
         ] })).toEqual([
-            'links inside the workbook: 7 links',
+            'links inside the workbook: 3 links',
             'hidden columns: 1 column',
-            'print settings (margins, headers and footers, breaks, print areas): 8 sheets',
-            'colours taken from the workbook\'s theme: 5715 cells',
-            'Formatting applied to part of a cell\'s text was flattened to plain text. (150 times)',
+            'print settings (margins, headers and footers, breaks, print areas): 4 sheets',
+            'colours taken from the workbook\'s theme: 1200 cells',
+            'Formatting applied to part of a cell\'s text was flattened to plain text. (25 times)',
         ]);
     });
 
@@ -168,6 +168,31 @@ describe('The sheet editor edits an .xlsx in place', () => {
             httpMock.expectOne(READ).flush({ sheet: sheet('a'), contentHash: 'v1', source: 'part', losses: [] });
             fixture.detectChanges();
             expect(lossBlock(fixture)).toBeNull();
+        });
+
+        it('edited while a copy is being made in place: the change made since is unsaved, and goes to the copy', async () => {
+            const fixture = open();
+            httpMock.expectOne(READ).flush({ sheet: sheet('opening balance'), contentHash: 'v1', source: 'part', losses: [] });
+            fixture.detectChanges();
+            edit(fixture, 'mine');
+            click(fixture, 'Save');
+            httpMock.expectOne(READ).flush({ title: 'Precondition Failed' }, { status: 412, statusText: 'Precondition Failed' });
+            fixture.detectChanges();
+            click(fixture, 'Save as a copy');
+            await Promise.resolve();
+            await Promise.resolve();
+            const COPY = '/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget%20(copy).xlsx';
+            const copy = httpMock.expectOne(COPY);
+            edit(fixture, 'since');
+            copy.flush({ contentHash: 'c1' }, { status: 201, statusText: 'Created' });
+            fixture.detectChanges();
+            click(fixture, 'Save');
+            const next = httpMock.expectOne(COPY);
+            expect(next.request.body.sheet.sheets.S.cells.A1.value).toBe('since');
+            next.flush({ contentHash: 'c2' });
+            fixture.detectChanges();
+            click(fixture, 'Save');
+            httpMock.expectNone(COPY);
         });
 
         it('a copy is created at its new path only if the name is free, keeping the extension, and is edited from then on', async () => {

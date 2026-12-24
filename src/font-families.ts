@@ -53,8 +53,8 @@ export function offeredFamilies(): Promise<readonly string[]> {
     return once ??= readManifest()
         .then(async ({ fonts }) => (await import('@coolms/document-engine')).offeredFontFamilies(fonts))
         .catch((error: unknown) => {
-            // Not rethrown: an empty list leaves the select at "Default", which
-            // is a workbook that inherits -- an editor that will not open
+            // Not rethrown: an empty list leaves the select with the workbook's own
+            // font and the cell's -- an editor that will not open
             // because a font list did not arrive would be the worse failure.
             // The optional peer being absent altogether lands here too, and
             // means the same thing to the person editing the sheet.

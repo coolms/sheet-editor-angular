@@ -393,7 +393,7 @@ function decimalHalfUp(value: number, places: number): string {
 
 /**
  * A number as Excel holds it for showing: rounded to 15 significant digits. A file stores the nearest binary value
- * (40.3 is written 40.299999999999997) and Excel never shows the digits past the fifteenth; neither do we. The value
+ * (87.3 is written 87.299999999999997) and Excel never shows the digits past the fifteenth; neither do we. The value
  * itself is never changed: this is for the eye only, and saving writes back what the file holds.
  */
 export function fifteenDigits(number: number): number {
@@ -498,32 +498,103 @@ export function editForm(value: string, code: string | undefined): string {
     return isDateFormat(code) ? formatCellValue(value, code) : value;
 }
 
+/**
+ * The two built-in formats whose code is only a place holder: Excel shows them in the date format of the person who
+ * looks, whatever their code says. A format an author typed in the same letters comes with its dashes escaped, and is
+ * shown as typed.
+ */
+export const SHORT_DATE = 'mm-dd-yy';
+export const SHORT_DATE_TIME = 'm/d/yy h:mm';
+
+export function followsThePerson(code: string | undefined): boolean {
+    return SHORT_DATE === code || SHORT_DATE_TIME === code;
+}
+
+/** The code a cell is shown and typed in for one person: their date format for the two that follow it, else its own. */
+export function codeFor(code: string | undefined, dateFormat: string, clock: '12h' | '24h'): string | undefined {
+    // The profile's formats are days, months and years between signs; anything else is not one to guess at.
+    if (!followsThePerson(code) || !/^(?=.*d)(?=.*M)(?=.*y)[dMy ,./-]+$/.test(dateFormat)) return code;
+    const date = dateFormat.toLowerCase();
+
+    return SHORT_DATE === code ? date : `${date} ${'12h' === clock ? 'h:mm AM/PM' : 'hh:mm'}`;
+}
+
 /** `21/08/2026`, `2026-08-21`, `21.08.2026` -- the ways a date is typed. */
 const TYPED_DATE = /^(\d{1,4})[./-](\d{1,2})[./-](\d{1,4})$/;
+/** `21 Aug 2026` and `Aug 21, 2026`, as a format with the month's name shows a date. */
+const DAY_THEN_NAME = /^(\d{1,2})[ .-]+([a-z]{3,9})\.?[ .,-]+(\d{2}|\d{4})$/i;
+const NAME_THEN_DAY = /^([a-z]{3,9})\.? +(\d{1,2}),? +(\d{2}|\d{4})$/i;
+/** The time after a date, or on its own. */
+const TYPED_TIME = /(?:^|\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([ap])m)?$/i;
+
+/** Whether a code puts the month before the day. */
+function monthFirst(code: string): boolean {
+    const tokens = (pieces(sections(code)[0] ?? '') ?? []).filter((p) => p.kind === 'token').map((p) => p.text[0].toLowerCase());
+    // An `m` after an hour or before a second is minutes.
+    const days = tokens.filter((letter, at) => 'd' === letter || ('m' === letter && 'h' !== tokens[at - 1] && 's' !== tokens[at + 1]));
+
+    return 'm' === days[0] && days.includes('d');
+}
+
+/** Year, month and day as they were typed, or null. */
+function typedDay(text: string, code: string): { year: string; month: number; day: number } | null {
+    const month = (name: string): number => 1 + MONTHS.findIndex((full) => full.toLowerCase().startsWith(name.toLowerCase()));
+    const named = DAY_THEN_NAME.exec(text);
+    if (named) return { year: named[3], month: month(named[2]), day: Number(named[1]) };
+    const american = NAME_THEN_DAY.exec(text);
+    if (american) return { year: american[3], month: month(american[1]), day: Number(american[2]) };
+
+    const match = TYPED_DATE.exec(text);
+    if (!match) return null;
+    const [, a, b, c] = match;
+    if (a.length === 4) return { year: a, month: Number(b), day: Number(c) };
+
+    return monthFirst(code)
+        ? { year: c, month: Number(a), day: Number(b) }
+        : { year: c, month: Number(b), day: Number(a) };
+}
+
+/** A typed time as a part of a day, or null when there is no such time. */
+function typedTime(match: RegExpExecArray): number | null {
+    const [, h, m, s, half] = match;
+    const hour = Number(h);
+    if (half !== undefined && (hour < 1 || hour > 12)) return null;
+    const hours = half === undefined ? hour : (hour % 12) + ('p' === half.toLowerCase() ? 12 : 0);
+    if (hours > 23 || Number(m) > 59 || Number(s ?? 0) > 59) return null;
+
+    return (hours * 3600 + Number(m) * 60 + Number(s ?? 0)) / 86_400;
+}
 
 /**
  * A typed date as its serial, or null when the text is not one.
  *
- * Day-first when the format is: `dd/mm/yyyy` is what the toolbar offers and
- * what most of the world writes, and guessing the other way round turns the
- * fifth of March into the third of May without saying so. A four-digit FIRST
- * number is unambiguous and read as a year, since nobody means day 2026.
+ * In the order the cell shows: `dd/mm/yyyy` is what the toolbar offers and
+ * what most of the world writes, `mm/dd/yyyy` puts the month first, and
+ * guessing the other way round turns the fifth of March into the third of May
+ * without saying so. A four-digit FIRST number is unambiguous and read as a
+ * year, since nobody means day 2026. Whatever a date cell shows while it is
+ * edited is read back: the month's name and a time too.
  */
 export function parseDateInput(text: string, code: string | undefined): number | null {
-    if (!isDateFormat(code)) return null;
+    if (code === undefined || !isDateFormat(code)) return null;
 
-    const match = TYPED_DATE.exec(text.trim());
-    if (!match) return null;
+    const typed = text.trim();
+    const clocked = TYPED_TIME.exec(typed);
+    const time = clocked === null ? 0 : typedTime(clocked);
+    if (time === null) return null;
+    const words = clocked === null ? typed : typed.slice(0, clocked.index);
+    // A time alone is one only where the cell shows a time.
+    if (clocked !== null && '' === words) return /h/i.test(code) ? time : null;
 
-    const [, a, b, c] = match;
-    const yearFirst = a.length === 4;
-    const year = Number(yearFirst ? a : c);
-    const month = Number(b);
-    const day = Number(yearFirst ? c : a);
+    const date = typedDay(words, code);
+    if (date === null) return null;
+    const { month, day } = date;
+    const year = Number(date.year);
 
     if (month < 1 || month > 12 || day < 1 || day > 31) return null;
 
-    const full = year < 100 ? 2000 + year : year;
+    // Two digits as Excel reads them: 30 and later are the last century's.
+    const full = year >= 100 ? year : year + (year < 30 ? 2000 : 1900);
     const serial = dateToSerial(full, month, day);
     if (!Number.isFinite(serial) || serial < 1) return null;
 
@@ -531,5 +602,5 @@ export function parseDateInput(text: string, code: string | undefined): number |
     // of March. A date that does not exist was a typing mistake, not a date.
     const back = serialToDate(serial);
 
-    return back?.year === full && back.month === month && back.day === day ? serial : null;
+    return back?.year === full && back.month === month && back.day === day ? serial + time : null;
 }

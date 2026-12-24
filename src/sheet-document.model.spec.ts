@@ -3,6 +3,7 @@ import {
 } from './cell-look';
 import { type Row, runsOver } from './running-text';
 import { cleanLink, linkProblem, linkTarget } from './cell-links';
+import { blockEdge, lastUsed, type MovingGrid, nearestShown, type Place, placeBeside } from './grid-moves';
 import { type OddTrack, pxBefore, shownAway, trackAt } from './grid-tracks';
 import {
     hiddenColumnsOf, hiddenRowsOf, hiddenSheetsOf, LAST, shownSheetsOf, shownWithin, withLinesHidden, withLinesShown, withSheetHidden,
@@ -57,6 +58,7 @@ import {
     isKnownFormat,
     isMergeAnchor,
     mergeCovering,
+    parseRange,
     mergeSpan,
     parseRef,
     parseSheetDocument,
@@ -152,6 +154,13 @@ describe('sheet document model', () => {
             expect(inputToCell('plain', undefined)).toEqual({ value: 'plain' });
         });
 
+        it('stores a formula as a workbook can hold it, and one that ends in the middle as the text it is', () => {
+            expect(inputToCell('=SUM(A1;A3', { bold: true })).toEqual({ formula: 'SUM(A1,A3)', bold: true });
+            const half = inputToCell('=A1+', { formula: 'A1', bold: true });
+            expect(half).toEqual({ value: '=A1+', bold: true });
+            expect(cellToInput(half!), 'to be gone on with').toBe('=A1+');
+        });
+
         /**
          * THE one that matters. The number format is the author's TYPE
          * DECLARATION -- `@` is what keeps an order number like `00412`
@@ -196,6 +205,15 @@ describe('sheet document model', () => {
          */
         it('leaves a date-shaped value alone in a cell that is not a date', () => {
             expect(inputToCell('21/08/2026', undefined)).toEqual({ value: '21/08/2026' });
+        });
+
+        it('reads a date in the format its cell is shown in, and keeps the one it stores', () => {
+            const shownIn = (code: string | undefined): string | undefined => ('mm-dd-yy' === code ? 'dd.mm.yyyy' : code);
+            const cell = { value: String(dateToSerial(2026, 3, 5)), numberFormat: 'mm-dd-yy' };
+            expect(inputToCell('05.03.2026', { numberFormat: 'mm-dd-yy' }, shownIn)).toEqual(cell);
+
+            const sheet: SheetDto = { cells: { A1: { numberFormat: 'mm-dd-yy' } } };
+            expect(withPastedBlock(sheet, 'A1', [['05.03.2026']], null, shownIn).cells['A1']).toEqual(cell);
         });
 
         it('keeps text that is not a date in a date cell', () => {
@@ -259,6 +277,15 @@ describe('sheet document model', () => {
             expect(withNumberFormat(undefined, '@')).toEqual({ numberFormat: '@' });
         });
 
+        it('gets no colour from a change that is not about colour', () => {
+            const changes = { bold: withBold({ value: 'Total' }, true), italic: withItalic({ value: 'Total' }, true), format: withNumberFormat({ value: 'Total' }, '@') };
+            for (const [name, cell] of Object.entries(changes)) {
+                expect(Object.keys(cell ?? {}), name).not.toContain('color');
+                const doc = { version: 1 as const, sheets: { S: { cells: { A1: cell! } } } };
+                expect(serialiseSheetDocument(doc), name).not.toMatch(/color/i);
+            }
+        });
+
         it('drops a cell once nothing is left worth storing', () => {
             expect(withNumberFormat({ numberFormat: '@' }, undefined)).toBeNull();
             expect(withBold({ bold: true }, false)).toBeNull();
@@ -286,6 +313,7 @@ describe('sheet document model', () => {
         it('recognises which codes the menu can represent', () => {
             expect(isKnownFormat(undefined)).toBe(true);
             expect(isKnownFormat('@')).toBe(true);
+            expect(isKnownFormat('mm-dd-yy'), 'the short date').toBe(true);
             expect(isKnownFormat('#,##0.00\\ [$€-407]')).toBe(false);
         });
 
@@ -1785,6 +1813,73 @@ describe('where rows and columns are', () => {
             .toEqual([1, 1, 2, 2, 4, 4, 5, 6, 6, 7, 7, 8]);
         expect(trackAt(-5, 20, odd)).toBe(1);
         expect(trackAt(4000, 20, [])).toBe(201);
+    });
+});
+
+describe('where a key takes the cursor', () => {
+    const last = { row: 20, column: 10 };
+    /** A grid of these filled cells; a merge counts as filled when its first cell is. */
+    const grid = (filled: string, merges: string[] = [], hidden: { row?: number[]; column?: number[] } = {}): MovingGrid => {
+        const sheet: SheetDto = { cells: Object.fromEntries(filled.split(' ').map(ref => [ref, { value: 'x' }])), merges };
+        const covering = (at: Place): string | null => mergeCovering(sheet, indexToColumn(at.column) + at.row);
+
+        return {
+            hidden: { row: new Set(hidden.row), column: new Set(hidden.column) },
+            mergeAt: at => parseRange(covering(at) ?? ''),
+            filledAt: at => undefined !== sheet.cells[covering(at)?.split(':')[0] ?? indexToColumn(at.column) + at.row],
+        };
+    };
+    const place = (ref: string): Place => ({ column: columnToIndex(ref.replace(/\d+/, '')), row: Number(ref.replace(/\D+/, '')) });
+    const said = (at: Place | null): string | null => null === at ? null : indexToColumn(at.column) + at.row;
+
+    it('is the next place shown, and none beyond the edges', () => {
+        const plain = grid('A1', [], { row: [3, 4], column: [1] });
+        expect(said(placeBeside(place('B2'), 'down', plain, last))).toBe('B5');
+        expect(said(placeBeside(place('B5'), 'up', plain, last))).toBe('B2');
+        expect(said(placeBeside(place('B5'), 'right', plain, last))).toBe('C5');
+        expect(placeBeside(place('B5'), 'left', plain, last), 'the only column before it is hidden').toBeNull();
+        expect(placeBeside(place('B1'), 'up', plain, last)).toBeNull();
+        expect(placeBeside(place('B20'), 'down', plain, last)).toBeNull();
+        expect(placeBeside(place('J5'), 'right', plain, last)).toBeNull();
+    });
+
+    it('is past the whole of a merge, in the row or the column it was entered by', () => {
+        const merged = grid('B2', ['B2:D4']);
+        expect(said(placeBeside(place('B2'), 'right', merged, last))).toBe('E2');
+        expect(said(placeBeside(place('B2'), 'down', merged, last))).toBe('B5');
+        expect(said(placeBeside(place('C4'), 'up', merged, last))).toBe('C1');
+        expect(said(placeBeside(place('D3'), 'left', merged, last))).toBe('A3');
+        expect(said(placeBeside(place('E3'), 'left', merged, last)), 'into it, where it came from').toBe('D3');
+    });
+
+    it('is the edge of the filled block, else the next filled cell, else the edge of the grid', () => {
+        const blocks = grid('A1 A2 A3 A6 A7 C1');
+        const down = (from: string): string | null => said(blockEdge(place(from), 'down', blocks, last));
+        expect(['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A20'].map(down)).toEqual(['A3', 'A3', 'A6', 'A6', 'A6', 'A7', 'A20', 'A20']);
+        const up = (from: string): string | null => said(blockEdge(place(from), 'up', blocks, last));
+        expect(['A20', 'A7', 'A6', 'A5', 'A3', 'A1'].map(up)).toEqual(['A7', 'A6', 'A3', 'A3', 'A1', 'A1']);
+        expect(said(blockEdge(place('A1'), 'right', blocks, last))).toBe('C1');
+        expect(said(blockEdge(place('C1'), 'right', blocks, last))).toBe('J1');
+        expect(said(blockEdge(place('C1'), 'left', blocks, last))).toBe('A1');
+    });
+
+    it('takes a merge as one cell of the block, and what is hidden as not there', () => {
+        const table = grid('A1 D1 E1 G1', ['A1:C1'], { column: [6] });
+        expect(said(blockEdge(place('A1'), 'right', table, last))).toBe('G1');
+        expect(said(blockEdge(place('G1'), 'left', table, last))).toBe('C1');
+        expect(said(blockEdge(place('B5'), 'up', table, last))).toBe('B1');
+    });
+
+    it('is the last cell in use where the last row and the last column cross', () => {
+        expect(said(lastUsed(['B7', 'AA2', 'C3', 'no cell']))).toBe('AA7');
+        expect(said(lastUsed([]))).toBe('A1');
+    });
+
+    it('is the nearest line shown, before it first', () => {
+        expect(nearestShown(5, 9, new Set([4, 5]))).toBe(3);
+        expect(nearestShown(3, 9, new Set([1, 2, 3, 4]))).toBe(5);
+        expect(nearestShown(12, 9, new Set())).toBe(9);
+        expect(nearestShown(4, 9, new Set([5]))).toBe(4);
     });
 });
 

@@ -11,7 +11,8 @@
  */
 
 import type { ConditionalDto } from './conditional';
-import { parseDateInput } from './number-format';
+import { finishedFormula } from './formula/finish';
+import { parseDateInput, SHORT_DATE, SHORT_DATE_TIME } from './number-format';
 
 export interface SheetCellDto {
     /** Literal content. May carry DTMPL tokens. Mutually exclusive with `formula`. */
@@ -401,13 +402,14 @@ export function putCell(cells: Record<string, SheetCellDto>, sheet: SheetDto, re
     delete cell.plain;
 
     const inherited = inheritedStyle(sheet, ref);
-    if (undefined !== inherited && !(ref in cells) && sameLook(cell, inherited)) return;
+    if (undefined !== inherited && !(ref in cells) && sameCell(cell, inherited)) return;
 
     if (undefined !== inherited && !hasLook(cell)) cell.plain = true;
     if (isBlank(cell)) delete cells[ref]; else cells[ref] = cell;
 }
 
-const sameLook = (a: SheetCellDto, b: SheetCellDto): boolean =>
+/** Whether two cells say the same, in whatever order they say it. */
+export const sameCell = (a: SheetCellDto, b: SheetCellDto): boolean =>
     JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 
 /** Whether a cell states anything about how it looks. */
@@ -434,8 +436,10 @@ export function cellToInput(cell: SheetCellDto | undefined): string {
  * is the author's TYPE DECLARATION and losing it on an unrelated edit
  * would turn an order number back into arithmetic. Returning `null` for an
  * emptied cell keeps the document sparse, which is how the backend writes it.
+ *
+ * `shownIn` gives the code a cell is typed in for the person at the keyboard, where that is not the one it stores.
  */
-export function inputToCell(raw: string, previous: SheetCellDto | undefined): SheetCellDto | null {
+export function inputToCell(raw: string, previous: SheetCellDto | undefined, shownIn: ShownIn = itsOwn): SheetCellDto | null {
     const text = raw;
 
     //  Everything the cell had EXCEPT what this edit replaces. Naming the
@@ -457,16 +461,27 @@ export function inputToCell(raw: string, previous: SheetCellDto | undefined): Sh
         return isBlank(kept) ? null : kept;
     }
 
-    if (text.startsWith('=')) return { formula: text.slice(1), ...kept };
+    if (text.startsWith('=')) {
+        const formula = finishedFormula(text.slice(1));
+
+        // One that ends in the middle stays in the cell as the text it is, to be gone on with: as a formula it would
+        // make the whole workbook one that Excel calls damaged.
+        return null === formula ? { value: text, ...kept } : { formula, ...kept };
+    }
 
     // A date cell EDITS as a date and STORES as a serial -- see `editForm`.
     // Without this half the round trip is one-way: the author is shown
     // `21/08/2026`, types over it, and the cell becomes the text of a date
     // that no longer computes.
-    const serial = parseDateInput(text, kept.numberFormat);
+    const serial = parseDateInput(text, shownIn(kept.numberFormat));
 
     return { value: serial === null ? text : String(serial), ...kept };
 }
+
+/** The code a stored number format is shown and typed in. */
+export type ShownIn = (code: string | undefined) => string | undefined;
+
+const itsOwn: ShownIn = code => code;
 
 /** A number format the toolbar offers. `code` undefined means General. */
 export interface NumberFormatOption {
@@ -493,6 +508,9 @@ export const NUMBER_FORMATS: readonly NumberFormatOption[] = [
     { label: 'Integer', code: '0' },
     { label: 'Percent', code: '0.00%' },
     { label: 'Date', code: 'dd/mm/yyyy' },
+    // Shown in the date format of the person who looks, here and in Excel.
+    { label: 'Short date', code: SHORT_DATE },
+    { label: 'Short date and time', code: SHORT_DATE_TIME },
 ];
 
 /**
@@ -1912,6 +1930,7 @@ export function withPastedBlock(
     at: string,
     block: readonly (readonly string[])[],
     offset: { rows: number; columns: number } | null = null,
+    shownIn: ShownIn = itsOwn,
 ): SheetDto {
     const corner = parseRef(at);
     if (!corner) return sheet;
@@ -1925,7 +1944,7 @@ export function withPastedBlock(
             const text = null !== offset && raw.startsWith('=')
                 ? '=' + offsetFormula(raw.slice(1), offset.rows, offset.columns)
                 : raw;
-            putCell(cells, sheet, ref, inputToCell(text, cellIn(sheet, ref)));
+            putCell(cells, sheet, ref, inputToCell(text, cellIn(sheet, ref), shownIn));
         });
     });
 

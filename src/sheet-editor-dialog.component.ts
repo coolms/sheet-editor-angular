@@ -16,7 +16,7 @@ import { functionsByCategory, type FormulaFunction } from './formula/functions';
 import {
     definedNamesOf, nameProblem, scopedRange, withDefinedName, withoutDefinedName,
 } from './defined-names';
-import { asNumber, editForm, formatCellValue } from './number-format';
+import { asNumber, codeFor, editForm, followsThePerson, formatCellValue } from './number-format';
 import { type Face, loadFaces, offeredFamilies } from './font-families';
 import { isEditedAsXlsx, xlsxContentUrl, xlsxLossLines, type XlsxRead } from './xlsx-content';
 import {
@@ -71,6 +71,7 @@ import {
     parseRef,
     parseSheetDocument,
     putCell,
+    sameCell,
     rangeBetween,
     rangeContains,
     rowHeightFromPx,
@@ -108,11 +109,14 @@ import {
     canDeleteSheet,
     sheetNamesOf,
 } from './sheet-document.model';
-import { ConfirmDialogService, NativeDialogService, ToastService, UnsavedChangesService, type VfsNodeDto } from '@coolms/ui-angular';
+import {
+    ConfirmDialogService, NativeDialogService, ToastService, UnsavedChangesService, UserCalendarPreferencesService, type VfsNodeDto,
+} from '@coolms/ui-angular';
 import { NgStyle, NgTemplateOutlet } from '@angular/common';
 import { CmsLoaderComponent } from '@coolms/core-angular';
 import { caretAt, isSecondTap } from './caret-at';
 import { cleanLink, linkProblem, linkTarget, type LinkTarget } from './cell-links';
+import { blockEdge, lastUsed, type MovingGrid, nearestShown, type Place, placeBeside, type Step } from './grid-moves';
 import { type OddTrack, pxBefore, shownAway, trackAt } from './grid-tracks';
 import {
     type Axis, hiddenColumnsOf, hiddenRowsOf, hiddenSheetsOf, LAST, shownSheetsOf, shownWithin, withLinesHidden, withLinesShown,
@@ -146,16 +150,29 @@ import {
  * {@link inputToCell}. The format is not editable here yet; losing it silently
  * would be far worse than not offering it.
  */
+/** Where a clicked cell goes in a formula, and the cell its reference grows from, if it can. */
+interface PointTarget {
+    readonly from: number;
+    readonly to: number;
+    readonly anchor: string | null;
+}
+
 /** The four arrows, as the directions they mean. */
-const ARROWS: Readonly<Record<string, 'up' | 'down' | 'left' | 'right' | undefined>> = {
+const ARROWS: Readonly<Record<string, Step | undefined>> = {
     ArrowUp: 'up',
     ArrowDown: 'down',
     ArrowLeft: 'left',
     ArrowRight: 'right',
 };
 
+/** Keys held down with another: on their own they are no key yet. */
+const HELD_KEYS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Meta', 'Alt', 'AltGraph']);
+
 /** The page-state entry, in the person's remembered UI state, that keeps the spreadsheet editor's choices. */
 export const SHEET_EDITOR_STATE = 'sheetEditor';
+
+/** What a save writes a sheet in that names no font: the writer's own, as Excel's. */
+const SAVED_FONT = { family: 'Calibri', size: 11 } as const;
 
 /** A home folder's path: /home/<the person's id>. */
 const HOME = /^\/home\/[0-9a-f-]{36}(?=\/|$)/i;
@@ -190,7 +207,8 @@ export function locationOf(path: string): string | null {
     },
     template: `
         <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()" [class.sheet-editor--editing]="editingNow()"
-             [class.sheet-editor--hosted]="editorHost !== null">
+             [class.sheet-editor--hosted]="editorHost !== null"
+             [attr.inert]="editorHost !== null && saving() ? '' : null">
             <div class="sheet-editor__header">
                 <span class="sheet-editor__title" [title]="titleTip()">
                     <i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i>
@@ -344,20 +362,18 @@ export function locationOf(path: string): string | null {
                          attached the options and silently falls back to ''. -->
                     <select class="cms-input sheet-editor__font"
                             [disabled]="!activeRef()"
-                            (change)="applyStyle('fontFamily', $any($event.target).value)">
-                        <option value="" [selected]="!activeStyle('fontFamily')">Default</option>
-                        @for (family of fontFamilies(); track family) {
-                            <option [value]="family" [selected]="activeStyle('fontFamily') === family">{{ family }}</option>
+                            (change)="applyFamily($any($event.target).value)">
+                        @for (family of familiesOffered(); track family) {
+                            <option [value]="family" [selected]="activeFamily() === family">{{ family }}</option>
                         }
                     </select>
                 </label>
                 <input class="cms-input sheet-editor__size"
                        type="number" min="1" max="409" step="0.5"
-                       placeholder="pt"
                        aria-label="Font size in points"
                        [disabled]="!activeRef()"
-                       [value]="activeStyle('fontSize')"
-                       (change)="applyStyle('fontSize', $any($event.target).value)" />
+                       [value]="activeSize()"
+                       (change)="applySize($any($event.target))" />
                 <label class="sheet-editor__tool" title="Text colour">
                     <i class="bi bi-fonts"></i>
                     <input class="sheet-editor__swatch"
@@ -988,6 +1004,7 @@ export function locationOf(path: string): string | null {
                                                    [attr.aria-label]="ref"
                                                    [checked]="isChecked(ref)"
                                                    (focus)="focusCell(ref)"
+                                                   (keydown)="onCheckboxKey(ref, $any($event))"
                                                    (change)="toggleCheckbox(ref, $any($event.target).checked)" />
                                             } @else {
                                             <!-- A wrapped cell is a TEXTAREA,
@@ -1005,6 +1022,8 @@ export function locationOf(path: string): string | null {
                                                       [value]="valueAt(ref)"
                                                       (focus)="focusCell(ref, $any($event.target))"
                                                       (input)="onCellInput($any($event.target))"
+                                                      (beforeinput)="onTypeOver(ref, $event)"
+                                                      (compositionstart)="onTypeOver(ref, $event)"
                                                       (keyup)="trackCaret($any($event.target))"
                                                       (click)="onCellClick(ref, $any($event))"
                                                       (keydown)="onCellKey(ref, $any($event))"
@@ -1026,6 +1045,8 @@ export function locationOf(path: string): string | null {
                                                    (dblclick)="editAtPointer(ref, $any($event))"
                                                    (pointerup)="onCellTap(ref, $any($event))"
                                                    (input)="onCellInput($any($event.target))"
+                                                      (beforeinput)="onTypeOver(ref, $event)"
+                                                      (compositionstart)="onTypeOver(ref, $event)"
                                                    (keyup)="trackCaret($any($event.target))"
                                                    (click)="onCellClick(ref, $any($event))"
                                                    (keydown)="onCellKey(ref, $any($event))"
@@ -2150,11 +2171,14 @@ export class SheetEditorDialogComponent {
             .sort((a, b) => a.index - b.index);
     });
 
-    /** The height of a row nothing is said about: the file's own, or the grid's. */
+    /** The height of a row nothing is said about: the file's own, the one of its font, or the grid's. */
     private readonly usualRowPx = computed(() => {
-        const points = this.doc()?.sheets[this.activeSheet()]?.defaultRowHeight;
+        const doc = this.doc();
+        const points = doc?.sheets[this.activeSheet()]?.defaultRowHeight;
+        if (undefined !== points) return rowHeightToPx(points);
 
-        return undefined === points ? SheetEditorDialogComponent.DEFAULT_ROW_PX : rowHeightToPx(points);
+        // A workbook that states no height has the one its font needs, as in Excel. One made here has the grid's.
+        return undefined === doc?.defaultFont ? SheetEditorDialogComponent.DEFAULT_ROW_PX : linePx(this.usualFont().size);
     });
 
     /**
@@ -2794,7 +2818,7 @@ export class SheetEditorDialogComponent {
         }
         const { rows, cols } = this.extent();
 
-        return `${this.activeSheet()} · ${rows} × ${cols}`;
+        return `${this.activeSheet()} · ${rows} × ${cols}${this.endMode() ? ' · End mode' : ''}`;
     });
 
     /**
@@ -2915,7 +2939,7 @@ export class SheetEditorDialogComponent {
         // `#,##0.00` shows as money, exactly as it will in the document.
         return formatCellValue(
             value === undefined ? cellToInput(cell) : displayValue(value),
-            cell.numberFormat,
+            this.shownIn(cell.numberFormat),
             this.widthCharsOf(ref),
         );
     }
@@ -2959,8 +2983,23 @@ export class SheetEditorDialogComponent {
         const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
         const raw = cellToInput(cell);
 
-        return cell?.formula !== undefined ? raw : editForm(raw, cell?.numberFormat);
+        return cell?.formula !== undefined ? raw : editForm(raw, this.shownIn(cell?.numberFormat));
     }
+
+    /** The person's own date format and clock, asked for only by a sheet that has a cell shown in them. */
+    private calendar?: UserCalendarPreferencesService;
+
+    /** The code a cell is shown and typed in: the short date in the person's date format, any other as it is. */
+    private readonly shownIn = (code: string | undefined): string | undefined => {
+        if (!followsThePerson(code)) return code;
+        if (undefined === this.calendar) {
+            const calendar = this.calendar = untracked(() => this.injector.get(UserCalendarPreferencesService));
+            // Not while the grid is being drawn: the answer moves what the drawing reads.
+            queueMicrotask(() => calendar.ensureLoaded().subscribe());
+        }
+
+        return codeFor(code, this.calendar.dateFormat(), this.calendar.timeFormat());
+    };
 
     /**
      * The hover text: the formula behind the result, why a result is missing
@@ -3173,8 +3212,8 @@ export class SheetEditorDialogComponent {
      * The name is what lands in the workbook, and the workbook is opened
      * somewhere else -- so the useful list is the one Excel and LibreOffice both
      * resolve, not whatever happens to be installed on the author's machine.
-     * An empty choice means "inherit", which is not the same as naming the
-     * default: see the model's note on why the default is never stored.
+     * The workbook's own font heads the list, and choosing it takes the cell's
+     * own away: see the model's note on why the default is never stored.
      *
      *  The literal this replaced offered Georgia, Verdana and Tahoma, which
      * the platform vendors nothing for. Installing a family is now a manifest
@@ -3211,6 +3250,38 @@ export class SheetEditorDialogComponent {
     /** The active cell's value for one style field, or '' so an input shows its placeholder. */
     protected activeStyle(key: 'fontFamily' | 'fontSize' | 'color' | 'background' | 'align' | 'valign' | 'link'): string {
         return String(this.activeCell()?.[key] ?? '');
+    }
+
+    /** The font of a cell that names none: the workbook's, or the one a save gives a sheet that names none. */
+    private usualFont(): { readonly family: string; readonly size: number } {
+        return { ...SAVED_FONT, ...this.doc()?.defaultFont };
+    }
+
+    /** What the active cell is written in, whether it says so itself or not. */
+    protected activeFamily(): string {
+        return this.activeCell()?.fontFamily ?? this.usualFont().family;
+    }
+
+    protected activeSize(): string {
+        return String(this.activeCell()?.fontSize ?? this.usualFont().size);
+    }
+
+    /** The families to choose from; the workbook's and the cell's own are among them, whether the platform has them or not. */
+    protected familiesOffered(): readonly string[] {
+        return [...new Set([this.usualFont().family, this.activeFamily(), ...this.fontFamilies()])];
+    }
+
+    /** The workbook's own font is not written on the cell: the cell then follows the workbook, as before. */
+    protected applyFamily(family: string): void {
+        this.applyStyle('fontFamily', family === this.usualFont().family ? '' : family);
+    }
+
+    protected applySize(box: HTMLInputElement): void {
+        const size = Number(box.value);
+        // Emptied, the box gives the workbook's size back; a size Excel does not have changes nothing.
+        if ('' === box.value || size === this.usualFont().size) this.applyStyle('fontSize', '');
+        else if (size >= 1 && size <= 409) this.applyStyle('fontSize', box.value);
+        box.value = this.activeSize();
     }
 
     /**
@@ -3339,8 +3410,38 @@ export class SheetEditorDialogComponent {
         // text already stored and does nothing. It also means blur, which fires
         // for every cell an author merely passes through, cannot mark a
         // document dirty for having been looked at.
-        if (input.value !== this.editTextFor(ref)) this.edit(ref, input.value);
+        //
+        // The selection can move on while the focus stays: a drag, a press on a
+        // header, a pasted block. The cell is then drawn as any other, by its
+        // result and in its format, and that is not something typed either. While
+        // the cell is being edited it is: 12.35 typed over a 12.346 shown as 12.35.
+        const untouched = input.value === this.editTextFor(ref) || (!this.editing && input.value === this.valueAt(ref));
+        if (!untouched) {
+            const { value, selectionStart, selectionEnd } = input;
+            const before = this.doc();
+            this.edit(ref, value);
+            const stored = this.editTextFor(ref);
+            // Nothing new to store means nothing is drawn anew, and the cell would go on showing what was typed.
+            if (stored !== value && before === this.doc()) input.value = stored;
+            if (stored !== value) this.leftAs = { ref, stored, value, from: selectionStart ?? value.length, to: selectionEnd ?? value.length };
+        }
         this.dismissHelper();
+    }
+
+    /**
+     * What was typed in the cell just left, and where the caret was in it, when it is stored in other words: the brackets
+     * of a half-written formula are closed the moment the function list is opened over it. {@link insertFunction} goes on
+     * from here. Of no use once the cell is gone back to.
+     */
+    private leftAs: { ref: string; stored: string; value: string; from: number; to: number } | null = null;
+
+    /** What is typed in the active cell, taken before the selection moves away from it and leaves the focus there. */
+    private takeTyped(): void {
+        const ref = this.activeRef();
+        const input = '' === ref ? null : this.inputFor(ref);
+        if (input && input === input.ownerDocument.activeElement) this.commitCell(ref, input);
+        // The cell keeps the focus and is drawn by its result from here on, so leaving it later must not store that.
+        this.editing = false;
     }
 
     protected edit(ref: string, raw: string): void {
@@ -3348,7 +3449,10 @@ export class SheetEditorDialogComponent {
         const sheet = doc?.sheets[this.activeSheet()];
         if (!doc || !sheet) return;
 
-        putCell(sheet.cells, sheet, ref, inputToCell(raw, cellIn(sheet, ref)));
+        const before = sheet.cells[ref] ?? {};
+        putCell(sheet.cells, sheet, ref, inputToCell(raw, cellIn(sheet, ref), this.shownIn));
+        // Leaving a cell tells of it twice, and what is stored need not read as it was typed.
+        if (sameCell(before, sheet.cells[ref] ?? {})) return;
         unfitRows(sheet, [parseRef(ref)?.row ?? 0]);
 
         // Replace the reference so the computed extent re-runs: a cell typed
@@ -3468,6 +3572,9 @@ export class SheetEditorDialogComponent {
         // A cell arrived at is SELECTED, not yet edited -- so the arrows still
         // belong to the grid until something is typed.
         this.editing = false;
+        this.leftAs = null;
+        this.endMode.set(false);
+        if (ref !== this.cameIn?.ref) this.cameIn = null;
         const extend = ref === this.extendingFor;
         this.extendingFor = null;
 
@@ -3538,7 +3645,8 @@ export class SheetEditorDialogComponent {
         // to follow what is being typed, and the model only learns about it on
         // `change`.
         this.editingText.set(input.value);
-        const next = helperAt(input.value, input.selectionStart ?? input.value.length);
+        // A formula that is only selected offers nothing: Enter leaves it, and would take the offer instead.
+        const next: HelperState = this.editing ? helperAt(input.value, input.selectionStart ?? input.value.length) : { kind: 'none' };
         const previous = this.helper();
         this.helper.set(next);
         // Keep the highlight where it was while the same prefix is being typed;
@@ -3577,18 +3685,23 @@ export class SheetEditorDialogComponent {
      */
     protected onCellKey(ref: string, event: KeyboardEvent): void {
         const input = event.target as HTMLInputElement | HTMLTextAreaElement;
+        const afterEnd = this.takeEndMode(event);
 
         if (this.onFormulaKey(event)) return;
+        if (this.onMoveKey(ref, event, afterEnd)) return;
 
-        //  Escape reaches the CDK dialog otherwise, and the whole editor
-        // closes -- taking every unsaved cell with it. Mid-edit it belongs to
-        // the CELL, and it does what a spreadsheet does: puts back what was
-        // there. With nothing to revert it still closes the editor.
+        // As in Excel: a cell being edited gets back what it held, and one that is only selected takes the key and does
+        // nothing, so a second Escape out of habit never closes the editor over unsaved cells. A file open for reading
+        // has nothing to lose, and there the key closes it, like any viewer.
         if ('Escape' === event.key) {
-            const stored = this.editTextFor(ref);
-            if (input.value === stored) return;
+            // What it shows: its result, where the cursor went on to another cell and the focus stayed here.
+            const stored = this.valueAt(ref);
+            // Cancelled: a click on another cell goes there, and writes nothing into this one.
+            this.editing = false;
+            if (this.readOnly()) return;
             event.preventDefault();
             event.stopPropagation();
+            if (input.value === stored) return;
             input.value = stored;
             this.dismissHelper();
 
@@ -3600,7 +3713,8 @@ export class SheetEditorDialogComponent {
         // Enter, as in Excel, commits and moves down whether or not the cell was being edited.
         if ('F2' === event.key) {
             event.preventDefault();
-            this.editing = true;
+            const to = this.editing ? ref : this.typingRef(ref);
+            if (to === ref) this.editHere(ref, input); else this.editAfterDrawing(to, null);
 
             return;
         }
@@ -3611,6 +3725,25 @@ export class SheetEditorDialogComponent {
         // Alt+Enter is a line break inside a wrapped cell, as it is in Excel.
         if ('Enter' === event.key && event.altKey) return;
 
+        this.onLeaveKey(ref, event);
+    }
+
+    /** A cell drawn as a checkbox holds no text: the keys that leave a cell are all it needs, and Space is the browser's. */
+    protected onCheckboxKey(ref: string, event: KeyboardEvent): void {
+        const afterEnd = this.takeEndMode(event);
+        if (this.onMoveKey(ref, event, afterEnd) || this.onHistoryKey(event)) return;
+        // Nothing to take back here, and as in any cell the key goes no further: it would close the editor.
+        if ('Escape' === event.key && !this.readOnly()) {
+            event.preventDefault();
+            event.stopPropagation();
+
+            return;
+        }
+        this.onLeaveKey(ref, event);
+    }
+
+    /** Enter goes on to the cell below and Tab to the one on the right, with Shift the other way. */
+    private onLeaveKey(ref: string, event: KeyboardEvent): void {
         const step = 'Enter' === event.key
             ? (event.shiftKey ? 'up' : 'down')
             : 'Tab' === event.key ? (event.shiftKey ? 'left' : 'right') : null;
@@ -3631,9 +3764,98 @@ export class SheetEditorDialogComponent {
      * (unusable as an editor).
      */
     private get editing(): boolean { return this.editingNow(); }
-    private set editing(on: boolean) { this.editingNow.set(on); }
+    private set editing(on: boolean) {
+        this.editingNow.set(on);
+        if (on) return;
+        this.changed = false;
+        this.pointed = null;
+    }
+    /** Something was typed, pointed at or chosen since the editing began: until then the cell was only opened to look. */
+    private changed = false;
     /** The focused cell is being edited (shown with a caret), not merely selected. */
     protected readonly editingNow = signal(false);
+
+    /**
+     * Editing starts in the cell that has the focus. After a drag, a shift-click or a press on a header the selection
+     * is elsewhere and this cell is drawn by its result: the selection closes onto it, and it shows what it stores.
+     * A cell that is being edited already keeps what was typed.
+     */
+    private editHere(ref: string, input: HTMLInputElement | HTMLTextAreaElement): void {
+        if (this.editing) return;
+        if (ref !== this.activeRef()) {
+            input.value = this.editTextFor(ref);
+            input.setSelectionRange(input.value.length, input.value.length);
+            this.focusCell(ref, input);
+        }
+        this.editing = true;
+        this.trackCaret(input);
+    }
+
+    /**
+     * Typing on a selected cell takes the place of what is in it, as in Excel; F2, a double click and a second tap edit
+     * what is there. The text is selected just before the browser puts the first character in, so the browser does the
+     * replacing: its own undo, and what an input method composes, stay whole.
+     */
+    protected onTypeOver(ref: string, event: Event): void {
+        if (this.editing || this.readOnly()) return;
+        const typed = 'beforeinput' === event.type ? (event as InputEvent) : null;
+        if (null !== typed && 'insertText' !== typed.inputType) return;
+
+        const to = this.typingRef(ref);
+        if (to !== ref) {
+            event.preventDefault();
+            this.editAfterDrawing(to, typed?.data ?? '');
+
+            return;
+        }
+        const input = event.target as HTMLInputElement | HTMLTextAreaElement;
+        this.editHere(ref, input);
+        input.select();
+    }
+
+    /**
+     * The cell typing goes to: the one with the cursor, or the first cell of whole columns or rows that were selected
+     * by their headers, which leave the cursor in a cell outside of them.
+     */
+    private typingRef(ref: string): string {
+        const first = this.activeRef();
+        const at = parseRef(first);
+
+        return at && (this.isColumnSelected(at.column) || this.isRowSelected(at.row)) ? first : ref;
+    }
+
+    /**
+     * Editing in a cell that has not the cursor, and may be scrolled out of what is drawn: `typed` takes the place of
+     * what is in it, null edits that. What is typed before the cell is drawn is added to the first character.
+     */
+    private editAfterDrawing(ref: string, typed: string | null): void {
+        const begin = (): boolean => {
+            const input = this.inputFor(ref);
+            if (!input) return false;
+            const more = this.editing && input === document.activeElement;
+            if (!more) {
+                input.focus();
+                this.focusCell(ref, input);
+            }
+            this.editing = true;
+            if (null !== typed) {
+                input.value = more ? input.value + typed : typed;
+                this.changed = true;
+            }
+            input.setSelectionRange(input.value.length, input.value.length);
+            this.trackCaret(input);
+
+            return true;
+        };
+        if (begin()) return;
+
+        // The first row and the first column are what a header selects from, so the grid's own start is where it is.
+        const body = this.bodyBox()?.nativeElement;
+        const at = parseRef(ref);
+        if (body && 1 === at?.row) body.scrollTop = 0;
+        if (body && 'A' === at?.column) body.scrollLeft = 0;
+        requestAnimationFrame(() => this.zone.run(begin));
+    }
 
     /** A phone's keyboard comes up for the cell being edited, not for one merely selected (a tap selects). */
     protected keyboardFor(ref: string): string | null {
@@ -3647,7 +3869,7 @@ export class SheetEditorDialogComponent {
     protected editAtPointer(ref: string, event: MouseEvent): void {
         if (this.readOnly()) return;
         const input = event.target as HTMLInputElement | HTMLTextAreaElement;
-        this.editing = true;
+        this.editHere(ref, input);
         const style = getComputedStyle(input);
         const box = input.getBoundingClientRect();
         const x = event.clientX - box.left - (Number.parseFloat(style.paddingLeft) || 0) + input.scrollLeft;
@@ -3656,7 +3878,6 @@ export class SheetEditorDialogComponent {
         const at = caretAt(input.value, x, (run) => context?.measureText(run).width ?? run.length * 7);
         input.setSelectionRange(at, at);
         this.trackCaret(input);
-        void ref;
     }
 
     /** On a phone, a tap selects and a second tap on the same cell edits, as a double click does. */
@@ -3675,6 +3896,9 @@ export class SheetEditorDialogComponent {
     /** Typing is what turns a selected cell into an edited one. */
     protected onCellInput(input: HTMLInputElement | HTMLTextAreaElement): void {
         this.editing = true;
+        this.changed = true;
+        this.pointed = null;
+        this.leftAs = null;
         this.trackCaret(input);
     }
 
@@ -3709,22 +3933,15 @@ export class SheetEditorDialogComponent {
     private onGridKey(ref: string, event: KeyboardEvent, input: HTMLInputElement | HTMLTextAreaElement): boolean {
         if (this.editing || event.ctrlKey || event.metaKey || event.altKey) return false;
 
-        const step = ARROWS[event.key];
-        if (undefined !== step) {
-            event.preventDefault();
-            this.moveTo(ref, step, event.shiftKey);
-
-            return true;
-        }
-
         if ('Delete' === event.key || 'Backspace' === event.key) {
             event.preventDefault();
             const range = this.selectionRange() ?? ref;
             this.mutateCells(sheet => withClearedRange(sheet, range));
             // The DOM still holds what was cleared: the input is not re-bound
             // while it has the focus, so without this the cell reads as full
-            // until the author clicks away and back.
-            input.value = '';
+            // until the author clicks away and back. The cell with the focus
+            // need not be one of those cleared.
+            input.value = this.valueAt(ref);
 
             return true;
         }
@@ -3733,14 +3950,148 @@ export class SheetEditorDialogComponent {
     }
 
     /**
-     * Move the selection, extending it when Shift is held.
+     * End was pressed: the next arrow goes to the edge of the block and Home to the last cell in use, as with Ctrl.
+     * Any other key lets it go.
+     */
+    private readonly endMode = signal(false);
+
+    /** Whether this key comes after End; Escape does no more than let End go. */
+    private takeEndMode(event: KeyboardEvent): boolean {
+        if (!this.endMode() || HELD_KEYS.has(event.key)) return false;
+        this.endMode.set(false);
+        if ('Escape' === event.key) {
+            event.preventDefault();
+            event.stopPropagation();
+        }
+
+        return true;
+    }
+
+    /**
+     * The keys that move the cursor, while the cell is merely selected: in one that is edited they are the text's.
+     * With Shift the selection reaches from where it began to where the cursor goes.
+     */
+    private onMoveKey(ref: string, event: KeyboardEvent, afterEnd: boolean): boolean {
+        if (afterEnd && 'Escape' === event.key) return true;
+        const from = this.placeOf(ref);
+        if (this.editing || event.altKey || null === from) return false;
+
+        const far = afterEnd || event.ctrlKey || event.metaKey;
+        const step = ARROWS[event.key];
+        if (undefined !== step) {
+            const { rows, cols } = this.extent();
+            const to = far
+                ? blockEdge(from, step, this.movingGrid, { row: rows, column: cols })
+                : placeBeside(from, step, this.movingGrid, LAST);
+            if (null !== to) this.moveTo(ref, to, event.shiftKey, far);
+        } else if ('Home' === event.key) {
+            const to = afterEnd ? this.lastCell() : event.ctrlKey || event.metaKey ? this.firstCell() : this.rowStart(from);
+            this.moveTo(ref, to, event.shiftKey, true);
+        } else if ('End' === event.key) {
+            if (event.ctrlKey || event.metaKey) this.moveTo(ref, this.lastCell(), event.shiftKey, true);
+            else this.endMode.set(!afterEnd);
+        } else if (('PageUp' === event.key || 'PageDown' === event.key) && !event.ctrlKey && !event.metaKey) {
+            this.moveTo(ref, this.screenAway(from, 'PageUp' === event.key ? -1 : 1), event.shiftKey, true);
+        } else {
+            return false;
+        }
+        event.preventDefault();
+
+        return true;
+    }
+
+    /** What the moves read of the sheet on screen. */
+    private readonly movingGrid: MovingGrid = {
+        hidden: ((grid: SheetEditorDialogComponent) => ({
+            get row(): ReadonlySet<number> { return grid.hiddenRows(); },
+            get column(): ReadonlySet<number> { return grid.hiddenColumns(); },
+        }))(this),
+        mergeAt: (place) => {
+            const range = this.lookup().mergeCovering(indexToColumn(place.column) + place.row);
+
+            return null === range ? null : parseRange(range);
+        },
+        filledAt: (place) => {
+            const cell = this.doc()?.sheets[this.activeSheet()]?.cells[this.refOf(place)];
+
+            return undefined !== cell && (undefined !== cell.formula || '' !== (cell.value ?? ''));
+        },
+    };
+
+    /** The cell a place belongs to: the first one of the merge that covers it, else its own. */
+    private refOf(place: Place): string {
+        const box = this.movingGrid.mergeAt(place);
+
+        return null === box ? indexToColumn(place.column) + place.row : indexToColumn(box.left) + box.top;
+    }
+
+    /** Where in a merged cell the cursor came in, so that it goes on along the row or the column it was in. */
+    private cameIn: { readonly ref: string; readonly at: Place } | null = null;
+
+    private placeOf(ref: string): Place | null {
+        if (null !== this.cameIn && ref === this.cameIn.ref && ref === this.refOf(this.cameIn.at)) return this.cameIn.at;
+        const cell = parseRef(ref);
+
+        return null === cell ? null : { column: columnToIndex(cell.column), row: cell.row };
+    }
+
+    /** The first column after the held ones, and from there or from a held one the first of all. */
+    private rowStart(from: Place): Place {
+        const { cols } = this.extent();
+        const first = shownAway(this.frozen().columns, 1, cols, this.hiddenColumns());
+
+        return { row: from.row, column: from.column > first ? first : shownAway(0, 1, cols, this.hiddenColumns()) };
+    }
+
+    /** The first cell after the held rows and columns. */
+    private firstCell(): Place {
+        const { rows, cols } = this.extent();
+        const held = this.frozen();
+
+        return { row: shownAway(held.rows, 1, rows, this.hiddenRows()), column: shownAway(held.columns, 1, cols, this.hiddenColumns()) };
+    }
+
+    /** Where the last row and the last column in use cross. */
+    private lastCell(): Place {
+        const { rows, cols } = this.extent();
+        const used = lastUsed(Object.keys(this.doc()?.sheets[this.activeSheet()]?.cells ?? {}));
+
+        return { row: nearestShown(used.row, rows, this.hiddenRows()), column: nearestShown(used.column, cols, this.hiddenColumns()) };
+    }
+
+    /**
+     * The row a screen further down or up, what is held in place not counted. The grid is scrolled by as much, so the
+     * cursor stays where it was on the screen.
+     */
+    private screenAway(from: Place, by: 1 | -1): Place {
+        const body = this.bodyBox()?.nativeElement;
+        if (undefined === body) return from;
+
+        const held = this.frozen().rows;
+        const { rows } = this.extent();
+        const top = this.offsetOf(from.row);
+        const view = Math.max(0, body.clientHeight / this.zoom() - this.frozenTopPx(held + 1));
+        const first = shownAway(from.row > held ? held : 0, 1, rows, this.hiddenRows());
+        const rowAt = (px: number): number => trackAt(px, this.usualRowPx(), this.heightOverrides());
+        const row = 1 === by
+            ? nearestShown(Math.max(rowAt(top + view), shownAway(from.row, 1, rows, this.hiddenRows())), rows, this.hiddenRows())
+            : top <= view ? first : Math.max(first, Math.min(rowAt(top - view - 1) + 1, shownAway(from.row, -1, rows, this.hiddenRows())));
+        body.scrollTop += (this.offsetOf(row) - top) * this.zoom();
+
+        return { column: from.column, row };
+    }
+
+    /**
+     * Move the selection, extending it when Shift is held; `far` when the place may not be drawn yet.
      *
      * Extending moves the ACTIVE end and leaves the anchor, which is the same
      * shape shift-click and dragging already use -- three gestures, one idea.
      */
-    private moveTo(ref: string, step: 'up' | 'down' | 'left' | 'right', extend: boolean): void {
-        const target = this.cellBeside(ref, step);
-        if (null === target) return;
+    private moveTo(ref: string, to: Place, extend: boolean, far: boolean): void {
+        const target = this.refOf(to);
+        this.cameIn = { ref: target, at: to };
+        // No focus follows where the cursor stays, so nothing would take back what is said for it below.
+        if (target === ref && extend) return;
         if (extend) {
             // Named so the focus that follows on the next frame preserves the
             // anchor rather than collapsing what was just extended.
@@ -3750,8 +4101,9 @@ export class SheetEditorDialogComponent {
             this.extendingFor = null;
             this.focusCell(target);
         }
+        if (far) this.scrollToCell(target);
 
-        requestAnimationFrame(() => this.inputFor(target)?.focus());
+        requestAnimationFrame(() => this.controlFor(target)?.focus());
     }
 
     // ---- The clipboard ------------------------------------------------------
@@ -3815,7 +4167,9 @@ export class SheetEditorDialogComponent {
             ? pasteOffset(rangeCorner(this.copied.range), at)
             : null;
 
-        this.mutateCells(sheet => withPastedBlock(sheet, at, block, offset));
+        this.mutateCells(sheet => withPastedBlock(sheet, at, block, offset, this.shownIn));
+        // The block takes the place of what was being typed, and the cell keeps the focus without being edited.
+        this.editing = false;
 
         // Select what arrived, which is both a confirmation and what an author
         // reaches for next -- to format it, or to move it again.
@@ -3832,18 +4186,21 @@ export class SheetEditorDialogComponent {
      * synchronously here, before change detection, so the input still holds
      * what the author typed.
      */
-    private commitAndMove(ref: string, step: 'up' | 'down' | 'left' | 'right'): void {
+    private commitAndMove(ref: string, step: Step): void {
         this.inputFor(ref)?.blur();
 
-        const target = this.cellBeside(ref, step);
-        if (null === target) return;
+        const from = this.placeOf(ref);
+        const to = null === from ? null : placeBeside(from, step, this.movingGrid, LAST);
+        if (null === to) return;
+        const target = this.refOf(to);
+        this.cameIn = { ref: target, at: to };
         this.extendingFor = null;
         this.focusCell(target);
 
         // On the NEXT frame: the target may not be drawn yet -- a row below the
         // window, or one the commit just grew the sheet by. The selection has
         // moved either way, which is what the author sees.
-        requestAnimationFrame(() => this.inputFor(target)?.focus());
+        requestAnimationFrame(() => this.controlFor(target)?.focus());
     }
 
     /** Whether the helper consumed the key. */
@@ -3891,6 +4248,7 @@ export class SheetEditorDialogComponent {
         const result = applyCompletion(input.value, state, fn);
         input.value = result.text;
         input.setSelectionRange(result.caret, result.caret);
+        this.changed = true;
         this.trackCaret(input);
     }
 
@@ -3921,23 +4279,19 @@ export class SheetEditorDialogComponent {
         //  POINT MODE FIRST, and only where a reference could legally go.
         // While a formula is being typed, clicking a cell writes its reference
         // instead of moving the cursor -- what every spreadsheet does. The
-        // condition is what keeps it safe: `pointInsertAt` answers null after a
-        // number or a closing paren, so clicking away from a half-typed formula
-        // still means "go there" rather than silently editing it.
+        // condition is what keeps it safe: `pointTarget` answers null after a
+        // number, a closing paren or a reference the author typed, so clicking
+        // away from a formula still means "go there" rather than silently
+        // editing it.
         //
         // `preventDefault` keeps focus in the formula's own input, which is
         // also why no blur fires and the outlines survive the click.
-        const span = this.pointTarget();
-        if (null !== span && ref !== this.activeRef()) {
+        const target = this.pointTarget();
+        if (null !== target && ref !== this.activeRef()) {
             event.preventDefault();
             // Shift-click grows the reference just written into a range, the
             // same gesture the grid already uses for selecting one.
-            const anchor = event.shiftKey ? this.pointAnchor : null;
-            this.pointAnchor = event.shiftKey ? anchor : ref;
-            this.insertReference(
-                null !== anchor ? (rangeBetween(anchor, ref) ?? ref) : ref,
-                span,
-            );
+            this.insertReference(ref, target, event.shiftKey);
 
             return;
         }
@@ -3956,6 +4310,13 @@ export class SheetEditorDialogComponent {
             // land on C2:D4, replacing the dropdown that was in D. Silent
             // damage to cells nobody selected.
             this.extendingFor = null;
+            // After a drag, a press on a header or Shift and an arrow the cell may have the focus already, and then none
+            // follows.
+            const input = event.target as HTMLInputElement | HTMLTextAreaElement;
+            if (0 === event.button && !this.editing && input === document.activeElement
+                && (ref !== this.activeRef() || null !== this.selectionRange())) {
+                this.focusCell(ref, input);
+            }
 
             return;
         }
@@ -3973,6 +4334,7 @@ export class SheetEditorDialogComponent {
         // range. The `extending` flag stays as a guard for any browser that
         // focuses anyway.
         event.preventDefault();
+        this.takeTyped();
         this.extendingFor = ref;
         this.activeRef.set(ref);
     }
@@ -4065,10 +4427,11 @@ export class SheetEditorDialogComponent {
         // started selecting text.
         //
         // Mid-formula the drag grows the REFERENCE, which is the same gesture
-        // meaning the same thing one layer down.
-        const span = this.pointTarget();
-        if (null !== span && null !== this.pointAnchor) {
-            this.insertReference(rangeBetween(this.pointAnchor, ref) ?? ref, span);
+        // meaning the same thing one layer down. One begun in the formula's own
+        // cell points at nothing.
+        const target = this.dragFrom === this.activeRef() ? null : this.pointTarget();
+        if (null !== target && null !== target.anchor) {
+            this.insertReference(ref, target, true);
 
             return;
         }
@@ -4080,6 +4443,7 @@ export class SheetEditorDialogComponent {
 
         // `anchorRef` is where the mousedown left it, so moving the active end
         // is the whole of extending -- the same shape shift-click already uses.
+        this.takeTyped();
         this.extendingFor = ref;
         this.activeRef.set(ref);
     }
@@ -4187,21 +4551,42 @@ export class SheetEditorDialogComponent {
     private readonly editingText = signal('');
 
     /**
-     * The cell a point-mode click started from, so a shift-click can grow it
-     * into a range. Reset by every plain point click, exactly as the grid's own
-     * selection anchor is.
+     * The reference the last click put into the formula: where it stands, the
+     * text it stands in, and the cell the click was on, from which Shift and a
+     * click or a drag grow it into a range. Gone as soon as something is typed.
      */
-    private pointAnchor: string | null = null;
+    private pointed: (PointTarget & { readonly text: string }) | null = null;
 
     /**
      * Where a click on another cell would write its reference, or null when a
      * click should keep its ordinary meaning.
+     *
+     * A formula that is only selected takes none: the caret is in it all the
+     * same, mostly at the reference it ends with, and going to another cell
+     * would put that cell in its place.
+     *
+     * A reference is swapped only when a click put it there and the caret is
+     * still at it, or when the author has selected just that reference in a
+     * formula being changed. One that was typed stays: after `=A1*B3` a click
+     * on another cell means the formula is done, as in Excel. Asked by a mark
+     * and not by comparing with what is stored: a reference taken out and
+     * pointed at again makes the same text, and can still grow into a range.
      */
-    private pointTarget(): { from: number; to: number } | null {
+    private pointTarget(): PointTarget | null {
         const input = this.editingInput;
-        if (undefined === input) return null;
+        // Left for a box of the toolbar, the cell is stored: only the one that has the focus is written into.
+        if (undefined === input || !this.editing || input !== document.activeElement) return null;
 
-        return pointInsertAt(input.value, input.selectionStart ?? input.value.length);
+        const start = input.selectionStart ?? input.value.length;
+        const end = input.selectionEnd ?? start;
+        const last = this.pointed;
+        if (null !== last && last.text === input.value && start >= last.from && end <= last.to) return last;
+
+        const span = pointInsertAt(input.value, start);
+        if (null === span) return null;
+        const chosen = this.changed && start === span.from && end === span.to;
+
+        return span.from === span.to || chosen ? { ...span, anchor: null } : null;
     }
 
     /**
@@ -4211,16 +4596,26 @@ export class SheetEditorDialogComponent {
      * ordinary `change` fires: this is mid-edit, and pushing every click
      * through the document would make each one an undo step and re-render the
      * grid under the author's cursor.
+     *
+     * Grown, the reference becomes the range from the cell first clicked. After
+     * a colon it is the far end of a range the author began by typing, and only
+     * that end moves: `=SUM(A1:` and a drag from B5 to C7 is `=SUM(A1:C7`.
      */
-    private insertReference(ref: string, span: { from: number; to: number }): void {
+    private insertReference(ref: string, target: PointTarget, grow: boolean): void {
         const input = this.editingInput;
         if (undefined === input) return;
 
-        const text = input.value;
-        input.value = text.slice(0, span.from) + ref + text.slice(span.to);
-        const caret = span.from + ref.length;
+        const before = input.value.slice(0, target.from);
+        const anchor = (grow ? target.anchor : null) ?? ref;
+        const alone = anchor === ref || before.trimEnd().endsWith(':');
+        const written = alone ? ref : (rangeBetween(anchor, ref) ?? ref);
+        input.value = before + written + input.value.slice(target.to);
+        const caret = target.from + written.length;
         input.setSelectionRange(caret, caret);
         input.focus();
+        this.editing = true;
+        this.changed = true;
+        this.pointed = { from: target.from, to: caret, text: input.value, anchor };
 
         this.editingText.set(input.value);
         this.trackCaret(input);
@@ -4651,6 +5046,12 @@ export class SheetEditorDialogComponent {
 
         this.closeFunctionMenu();
 
+        const left = this.leftAs;
+        if (null !== left && left.ref === this.activeRef() && left.stored === input.value) {
+            input.value = left.value;
+            input.setSelectionRange(left.from, left.to);
+        }
+
         // A cell holding a literal is REPLACED rather than appended to: "42"
         // with SUM dropped on the end would be `42SUM(`, which is not a formula
         // and not what anyone meant. A cell mid-formula keeps what it has.
@@ -4662,6 +5063,9 @@ export class SheetEditorDialogComponent {
 
         input.value = before + insert + after;
         input.focus();
+        // After the focus, which begins as a selection: what comes next is the function's first argument.
+        this.editing = true;
+        this.changed = true;
         const at = before.length + fn.name.length + 1;
         input.setSelectionRange(at, at);
 
@@ -4676,9 +5080,16 @@ export class SheetEditorDialogComponent {
         return '' === ref ? null : this.inputFor(ref);
     }
 
-    /** The rendered control for a cell, if the grid has drawn one. */
-    private inputFor(ref: string): HTMLInputElement | HTMLTextAreaElement | null {
+    /** What takes the keys in a cell, a checkbox too, if the grid has drawn it. */
+    private controlFor(ref: string): HTMLElement | null {
         const el = this.host.nativeElement.querySelector(`[aria-label="${ref}"]`);
+
+        return el instanceof HTMLElement ? el : null;
+    }
+
+    /** The rendered text control for a cell, if the grid has drawn one. */
+    private inputFor(ref: string): HTMLInputElement | HTMLTextAreaElement | null {
+        const el = this.controlFor(ref);
 
         // A checkbox cell has a control and no text to put a formula in.
         return el instanceof HTMLTextAreaElement
@@ -5473,19 +5884,15 @@ export class SheetEditorDialogComponent {
         return this.drawnAt(column, row) ?? column + row;
     }
 
-    /** The cell a step away over what is hidden; null at the edge of the sheet. */
-    private cellBeside(ref: string, step: 'up' | 'down' | 'left' | 'right'): string | null {
+    /** The cell a step away over what is hidden, a merge not looked at; null at the edge of the sheet. */
+    private cellBeside(ref: string, step: Step): string | null {
         const cell = parseRef(ref);
         if (null === cell) return null;
+        const to = placeBeside(
+            { column: columnToIndex(cell.column), row: cell.row }, step, { ...this.movingGrid, mergeAt: () => null }, LAST,
+        );
 
-        const axis = 'left' === step || 'right' === step ? 'column' : 'row';
-        const by = 'left' === step || 'up' === step ? -1 : 1;
-        const hidden = 'column' === axis ? this.hiddenColumns() : this.hiddenRows();
-        let line = ('column' === axis ? columnToIndex(cell.column) : cell.row) + by;
-        while (hidden.has(line)) line += by;
-        if (line < 1 || line > LAST[axis]) return null;
-
-        return 'column' === axis ? indexToColumn(line) + cell.row : cell.column + line;
+        return null === to ? null : indexToColumn(to.column) + to.row;
     }
 
     /** The header whose menu is open, if any. */
@@ -5822,6 +6229,7 @@ export class SheetEditorDialogComponent {
         // The right button on a selected column opens the menu of the whole selection.
         if (2 === event.button && this.isColumnSelected(column)) return;
         const from = event.shiftKey ? (parseRef(this.anchorRef())?.column ?? column) : column;
+        this.takeTyped();
         this.anchorRef.set(from + this.extent().rows);
         this.activeRef.set(column + 1);
     }
@@ -5831,6 +6239,7 @@ export class SheetEditorDialogComponent {
         event.preventDefault();
         if (2 === event.button && this.isRowSelected(row)) return;
         const from = event.shiftKey ? (parseRef(this.anchorRef())?.row ?? row) : row;
+        this.takeTyped();
         this.anchorRef.set(indexToColumn(this.extent().cols) + from);
         this.activeRef.set('A' + row);
     }
@@ -5838,6 +6247,7 @@ export class SheetEditorDialogComponent {
     /** The corner selects the whole grid, as it does in every spreadsheet. */
     protected selectAll(event: MouseEvent): void {
         event.preventDefault();
+        this.takeTyped();
         const { rows, cols } = this.extent();
         this.anchorRef.set(indexToColumn(cols) + rows);
         this.activeRef.set('A1');
@@ -6052,7 +6462,7 @@ export class SheetEditorDialogComponent {
         this.http.put<{ contentHash?: string | null }>(url, body, { headers })
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
-                next: (res) => this.savedSheet(res),
+                next: (res) => this.savedSheet(res, doc),
                 error: (err: unknown) => {
                     this.saving.set(false);
                     const status = err instanceof HttpErrorResponse ? err.status : 0;
@@ -6071,14 +6481,18 @@ export class SheetEditorDialogComponent {
             });
     }
 
-    /** A save answered: the version the file is at now, and the edits stored. */
-    private savedSheet(res: { contentHash?: string | null } | null): string | null {
+    /**
+     * A save answered: the version the file is at now, and `sent`, the workbook it took, stored. A workbook changed since
+     * still has something to save. In a page nothing can be typed while a save is on its way, since the page takes the
+     * file as saved whatever is said here.
+     */
+    private savedSheet(res: { contentHash?: string | null } | null, sent: SheetDocumentDto): string | null {
         const next = res?.contentHash ?? null;
         this.target.update((t) => ({ ...t, version: next }));
         if (next === null) {
             this.notice.set('unversioned');
         }
-        this.dirty.set(false);
+        this.dirty.set(this.doc() !== sent);
         this.saving.set(false);
         this.toast.success('Saved', this.fileName());
         return next;
@@ -6099,7 +6513,7 @@ export class SheetEditorDialogComponent {
             const res = await firstValueFrom(this.http.put<{ contentHash?: string | null }>(
                 url, body, { headers: new HttpHeaders({ 'If-Match': `"${version}"` }) },
             ));
-            return this.savedSheet(res) ?? version;
+            return this.savedSheet(res, doc) ?? version;
         } catch (err: unknown) {
             this.saving.set(false);
             const status = err instanceof HttpErrorResponse ? err.status : 0;
@@ -6109,7 +6523,8 @@ export class SheetEditorDialogComponent {
 
     /**
      * Hosted: once the workbook is read the host is told it can save, or why it cannot (unread, or its version unread);
-     * and each time the edits go from saved to changed, the host is told.
+     * and each time the edits go from saved to changed, the host is told; again when it goes back to editing with
+     * something unsaved, since it takes the workbook as saved after every save and hears no change while it is read only.
      */
     private tellHost(): void {
         const host = this.editorHost;
@@ -6138,7 +6553,7 @@ export class SheetEditorDialogComponent {
             });
         });
         effect(() => {
-            if (this.dirty()) untracked(() => host.changed());
+            if (this.dirty() && !host.readOnly()) untracked(() => host.changed());
         });
     }
 
@@ -6204,7 +6619,7 @@ export class SheetEditorDialogComponent {
                 next: (res) => {
                     this.target.set({ path: copyPath, version: res?.contentHash ?? null });
                     this.notice.set(res?.contentHash ? null : 'unversioned');
-                    this.dirty.set(false);
+                    this.dirty.set(this.doc() !== doc);
                     this.toast.success('Saved as a copy', chosen.trim());
                 },
                 error: (err: unknown) => {
@@ -6227,7 +6642,7 @@ export class SheetEditorDialogComponent {
                 next: (res) => {
                     this.target.set({ path: copyPath, version: res?.contentHash ?? null });
                     this.notice.set(res?.contentHash ? null : 'unversioned');
-                    this.dirty.set(false);
+                    this.dirty.set(this.doc() !== doc);
                     this.toast.success('Saved as a copy', named);
                 },
                 error: (err: unknown) => {

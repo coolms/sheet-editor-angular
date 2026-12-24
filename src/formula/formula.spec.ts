@@ -9,6 +9,7 @@
  */
 import type { SheetDocumentDto } from '../sheet-document.model';
 import { evaluateCell, evaluateFormula } from './evaluate';
+import { finishedFormula } from './finish';
 import { allFunctions, functionsByCategory, lookupFunction } from './functions';
 import { parseFormula } from './parse';
 import { significant, tokenise } from './tokenise';
@@ -85,6 +86,55 @@ describe('formula parser', () => {
 
     it('accepts a call with no arguments', () => {
         expect(parseFormula('TRUE()').ok).toBe(true);
+    });
+});
+
+/** Excel calls a workbook damaged when one formula in it cannot be read. */
+describe('a typed formula as a workbook can hold it', () => {
+    it.each([
+        ['SUM(A1:B3', 'SUM(A1:B3)'],
+        ['IF(A1>2,SUM(B1:B3', 'IF(A1>2,SUM(B1:B3))'],
+        ['SUM(A1,', 'SUM(A1,)'],
+        ['SUM(A1  ', 'SUM(A1)'],
+        ['(A1+B1)*(C1+2', '(A1+B1)*(C1+2)'],
+        ['IF(A1="(","a)",2', 'IF(A1="(","a)",2)'],
+        ["SUM('Q1 (old'!A1", "SUM('Q1 (old'!A1)"],
+    ])('closes what was left open: %s', (typed, stored) => {
+        expect(finishedFormula(typed)).toBe(stored);
+        expect(finishedFormula(stored), 'and leaves it alone from then on').toBe(stored);
+    });
+
+    it.each([
+        ['SUM(A1;B3)', 'SUM(A1,B3)'],
+        ['IF(A1="a;b";"c;d";2)', 'IF(A1="a;b","c;d",2)'],
+        ["SUM('a;b'!A1;2", "SUM('a;b'!A1,2)"],
+        ['SUM({1,2;3,4};A1)', 'SUM({1,2;3,4},A1)'],
+        ['SUM(T[a;b];1)', 'SUM(T[a;b],1)'],
+        ['SUM(A1,B1;C1)', 'SUM(A1,B1,C1)'],
+        ['IF((A1,B1)=2;1;A1)', 'IF((A1,B1)=2,1,A1)'],
+        ['SUM(A1,5;2)', 'SUM(A1,5,2)'],
+    ])('writes a comma between arguments, and nowhere else: %s', (typed, stored) => {
+        expect(finishedFormula(typed)).toBe(stored);
+    });
+
+    it.each([
+        '', ' ', 'A1+', 'A1 + ', 'A1*(B1-', 'SUM(A1+)', 'SUM(A1+,2)', 'SUM(A1:', 'A1:', '*A1', 'SUM(*A1)', 'A1+*B1', 'A1)', 'SUM(A1))', ')A1(',
+        '"abc', 'IF(A1="x', "'Q1!A1", '{1,2', 'T[a', 'A1,', '()', 'A1*()', '1,5', '1,5*A1', '2*1;5',
+        'SUM(1,5;2)', 'SUM(2;1,5)', 'IF(A1>1,5;1;2)', 'IF(SUM(1,5;2)>1,1,2)', 'SUM(1,5;2',
+        'IF(A1>0;SUM(1,5);0)', 'IF(MAX(1,5)>2;1;A1)', '(1,5)*2', 'SUM((1,5))', '2*((1,5)+1)', 'SUM(', 'SUM()', 'sum( )', '_xlfn.CONCAT()',
+    ])('makes no formula of %j', typed => {
+        expect(finishedFormula(typed)).toBeNull();
+    });
+
+    /** Read by Excel, and much of it not by the engine here. Refusing one of these would lose it. */
+    it.each([
+        '-A1', '+A1', '--A1', '-(-A1)', 'A1=-1', 'A1<>""', 'A1<=B1', 'A1>=-B1', '2^-1', '50%', '50%%', 'A1%*2', '-2^2', '1.5E+3', '.5+A1',
+        'TRUE()', 'TODAY()', 'PI()*2', 'FOO()', 'my.name()', '\u0421\u0423\u041c\u041c(A1)', '\u0421\u0423\u041c\u041c()', 'A1#', '@A1:A3', 'SUM(A1#)', '#REF!', '#DIV/0!', 'IFERROR(A1,#N/A)',
+        'B:C', '5:6', '$A$1:$B$3', 'SUM(B:B)', 'A1:B3 B2:C4', '(A1,B1)', '(5:6,7:8)', 'LAMBDA(x,y,x+y)(1,5)', 'SUM({1;2},1,5)', 'A1,B1', 'IF(A1,,2)', 'IF(A1,)', 'OFFSET(A1,,1)', 'SUM(A1:INDEX(B:B,3))',
+        'Table1[[#This Row],[a b]]', 'SUM(Table1[Sum (net)])', '[1]Sheet1!A1', "'[a b.xlsx]Q1'!A1", "'it''s'!A1", '"say ""hi"" "', '{1,2;3,4}', '5:6,7:8', '$5:$6,A1', 'A1,B1:B2',
+        '{var:l.price}*2', 'A1*{var:rate}', '{var:a}{var:b}', 'LET(x,1,x+1)', 'LAMBDA(x,x+1)(2)', 'LAMBDA(5)()', 'SUM({"}",1})', 'SUM(1,5,2)', 'ROUND(1,5)', '_xlfn.CONCAT(A1)',
+    ])('leaves %s as it was typed', typed => {
+        expect(finishedFormula(typed)).toBe(typed);
     });
 });
 

@@ -7,7 +7,8 @@
  * to come back as the raw value rather than as an approximation of itself.
  */
 import {
-    dateToSerial, editForm, fifteenDigits, formatCellValue, generalValue, isDateFormat, parseDateInput, serialToDate,
+    codeFor, dateToSerial, editForm, fifteenDigits, followsThePerson, formatCellValue, generalValue, isDateFormat, parseDateInput,
+    serialToDate,
 } from './number-format';
 
 describe('date serials', () => {
@@ -203,9 +204,62 @@ describe('editing a formatted cell', () => {
         expect(parseDateInput('Widget', 'dd/mm/yyyy')).toBeNull();
         expect(parseDateInput('21/08/2026', '#,##0.00'), 'not a date cell').toBeNull();
     });
+
+    it('reads a date in the order its cell shows', () => {
+        const fifthOfMarch = dateToSerial(2026, 3, 5);
+        expect(parseDateInput('03/05/2026', 'mm/dd/yyyy')).toBe(fifthOfMarch);
+        expect(parseDateInput('03/05/2026', 'mmm d, yyyy')).toBe(fifthOfMarch);
+        expect(parseDateInput('05/03/2026', 'd mmm yyyy')).toBe(fifthOfMarch);
+        expect(parseDateInput('2026-03-05', 'mm/dd/yyyy'), 'a year first is never a month').toBe(fifthOfMarch);
+        expect(parseDateInput('21/08/2026', 'mm/dd/yyyy'), 'there is no month 21').toBeNull();
+        expect(parseDateInput('05/03/2026', 'hh:mm dd/mm/yyyy'), 'minutes are no month').toBe(fifthOfMarch);
+    });
+
+    /** What a cell shows while it is edited must come back as the same day when one digit of it is changed. */
+    it.each(['dd mmm yyyy', 'mmm d, yyyy', 'd-mmm-yy', 'mm-dd-yy', 'dd.mm.yyyy', 'yyyy-mm-dd', 'dd/mm/yyyy hh:mm', 'm/d/yy h:mm AM/PM'])(
+        'reads back what a cell in %s shows', code => {
+            const serial = dateToSerial(2026, 8, 3) + (code.includes('h') ? 0.5625 : 0);
+            expect(parseDateInput(editForm(String(serial), code), code)).toBeCloseTo(serial, 6);
+        });
+
+    it('reads two digits of a year as Excel does', () => {
+        expect(serialToDate(parseDateInput('01.02.29', 'dd.mm.yyyy')!)?.year).toBe(2029);
+        expect(serialToDate(parseDateInput('01.02.30', 'dd.mm.yyyy')!)?.year).toBe(1930);
+    });
+
+    it('reads a time, alone only where the cell shows one', () => {
+        expect(parseDateInput('13:30', 'h:mm')).toBeCloseTo(0.5625, 6);
+        expect(parseDateInput('1:30 pm', 'h:mm AM/PM')).toBeCloseTo(0.5625, 6);
+        expect(parseDateInput('12:00 AM', 'h:mm AM/PM')).toBe(0);
+        expect(parseDateInput('13:30', 'dd/mm/yyyy')).toBeNull();
+        expect(parseDateInput('24:00', 'h:mm')).toBeNull();
+        expect(parseDateInput('13:30 PM', 'h:mm AM/PM')).toBeNull();
+        expect(parseDateInput('3 foo 2026', 'dd mmm yyyy'), 'no such month').toBeNull();
+    });
 });
 
-/** audi.xlsx, Закупки: the file stores the nearest binary value, and Excel shows it at 15 significant digits. */
+/** Built-in formats 14 and 22: the code in the file is a place holder, and the date is in the format of who looks. */
+describe('the short date of the person who looks', () => {
+    it('takes the date format and the clock of the profile, for these two alone', () => {
+        const shown = (code: string | undefined, format: string, clock: '12h' | '24h' = '24h'): string =>
+            formatCellValue('45103.5625', codeFor(code, format, clock));
+        expect(shown('mm-dd-yy', 'dd.MM.yyyy')).toBe('26.06.2023');
+        expect(shown('mm-dd-yy', 'yyyy-MM-dd')).toBe('2023-06-26');
+        expect(shown('mm-dd-yy', 'dd MMM yyyy')).toBe('26 Jun 2023');
+        expect(shown('mm-dd-yy', 'MMM d, yyyy')).toBe('Jun 26, 2023');
+        expect(shown('m/d/yy h:mm', 'dd/MM/yyyy')).toBe('26/06/2023 13:30');
+        expect(shown('m/d/yy h:mm', 'dd/MM/yyyy', '12h')).toBe('26/06/2023 1:30 PM');
+        expect(shown('dd/mm/yyyy', 'yyyy-MM-dd'), 'a format somebody chose stays').toBe('26/06/2023');
+        expect(shown('mm\\-dd\\-yy', 'dd.MM.yyyy'), 'so does one typed in the same letters').toBe('06-26-23');
+        expect([undefined, '@', 'mm\\-dd\\-yy', 'mm-dd-yy', 'm/d/yy h:mm'].map(followsThePerson)).toEqual([false, false, false, true, true]);
+    });
+
+    it('keeps the code of the file where the profile gives no date format it can read', () => {
+        for (const format of ['', 'yyyy', 'EEEE d MMMM y', "dd 'of' MMMM yyyy"]) expect(codeFor('mm-dd-yy', format, '24h')).toBe('mm-dd-yy');
+    });
+});
+
+/** A workbook stores the nearest binary value, and Excel shows it at 15 significant digits. */
 describe('numbers as Excel shows them', () => {
     it('leaves text that only a program reads as a number', () => {
         expect(['0x1F', '0b11', '-0o7'].map(text => formatCellValue(text, undefined))).toEqual(['0x1F', '0b11', '-0o7']);
@@ -214,21 +268,21 @@ describe('numbers as Excel shows them', () => {
     });
 
     it('shows the stored binary value at 15 significant digits in General, as Excel does', () => {
-        expect(formatCellValue('40.299999999999997', undefined), 'D8').toBe('40.3');
-        expect(formatCellValue('68.819999999999993', 'General'), 'D12').toBe('68.82');
-        expect(formatCellValue('80.599999999999994', ''), 'F8').toBe('80.6');
+        expect(formatCellValue('87.299999999999997', undefined), 'no format').toBe('87.3');
+        expect(formatCellValue('91.349999999999994', 'General'), 'General by name').toBe('91.35');
+        expect(formatCellValue('52.899999999999999', ''), 'an empty format').toBe('52.9');
         expect(generalValue('0.1'), 'a short value as it is').toBe('0.1');
-        expect(generalValue('78 103 771'), 'text stays text').toBe('78 103 771');
+        expect(generalValue('12 345 678'), 'text stays text').toBe('12 345 678');
     });
 
     it('rounds to 15 digits before a mask, so the mask never sees the binary tail', () => {
         expect(formatCellValue('2.0049999999999999', '0.00'), 'Excel rounds 2.005 up').toBe('2.01');
-        expect(formatCellValue('80.599999999999994', '#,##0.0')).toBe('80.6');
+        expect(formatCellValue('52.899999999999999', '#,##0.0')).toBe('52.9');
     });
 
     it('keeps the number itself for anything but the eye', () => {
-        expect(fifteenDigits(40.299999999999997)).toBe(40.3);
-        expect(editForm('40.299999999999997', undefined), 'the stored text is what is edited and saved').toBe('40.299999999999997');
+        expect(fifteenDigits(87.299999999999997)).toBe(87.3);
+        expect(editForm('87.299999999999997', undefined), 'the stored text is what is edited and saved').toBe('87.299999999999997');
     });
 });
 
@@ -247,7 +301,7 @@ describe('General fitted to the column, as Excel does', () => {
 
     it('never shows more than 11 characters, however wide the column', () => {
         expect(generalValue('3.14159265358979', 40)).toBe('3.141592654');
-        expect(generalValue('40.299999999999997', 40), 'still the 15-digit rule first').toBe('40.3');
+        expect(generalValue('87.299999999999997', 40), 'still the 15-digit rule first').toBe('87.3');
     });
 });
 

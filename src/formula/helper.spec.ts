@@ -201,6 +201,7 @@ describe('point mode: where a clicked cell would land', () => {
     it('does nothing outside a formula', () => {
         expect(pointAt('B3|')).toBeNull();
         expect(pointAt('|')).toBeNull();
+        expect(pointAt('|=A1+B3'), 'in front of it').toBeNull();
     });
 
     it('inserts where a reference could legally go', () => {
