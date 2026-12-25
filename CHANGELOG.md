@@ -17,11 +17,10 @@ predate this file would be a worse record than not having them.
 - **A refused link says why**: the reason stands over the grid as long as its cell is chosen. It was a message of the page
   around the editor, and a page without a place for those said nothing.
 - **What is typed goes to the selected cell though it is scrolled away**: the cell comes into view and takes it, also after
-  a column's or a row's header was pressed. The keys went nowhere.
+  a column's or a row's header was pressed. The keys went nowhere. A cell that was being edited goes on where it was left.
 - **In a dark page**, a black part of a text is drawn as other text without a colour is, and the box of the fill no longer
   shows white for a cell that has none.
 - **The mark of a hidden row or column** stays when the sheet is scrolled.
-- **A copied row that is empty** is pasted too when it is the last one, and empties the cells it lands on.
 - **A hidden row is left alone**: a delete, a cut, a paste and Replace all changed the rows a filter hides, unseen, and a
   copy took them along. They keep what they hold now, a copy and a search hold what is seen, and a paste goes past them.
   It is so for a row hidden by hand too: a file does not say which rows the filter of a table hides. A merge still keeps

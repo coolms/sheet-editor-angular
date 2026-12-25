@@ -4976,6 +4976,17 @@ describe('SheetEditorDialogComponent', () => {
             expect(document.activeElement).toBe(link);
         });
 
+        it('leaves the focus in a box of the toolbar that was clicked right after the scroll', async () => {
+            const fixture = await away();
+            const link: HTMLInputElement = fixture.nativeElement.querySelector('[data-test="cell-link"]');
+            const pane: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
+            expect(document.activeElement, 'the keys are the grid\'s when the scroll is told of').toBe(keys(fixture));
+            pane.dispatchEvent(new Event('scroll'));
+            link.focus();
+            for (let frame = 0; frame < 3; frame++) await new Promise(done => requestAnimationFrame(done));
+            expect(document.activeElement).toBe(link);
+        });
+
         it('leaves a cell being typed in alone while it is still in view', async () => {
             const fixture = makeFixture();
             const root: HTMLElement = fixture.nativeElement;
@@ -4993,6 +5004,121 @@ describe('SheetEditorDialogComponent', () => {
 
             type(fixture, 'way');
             expect(input.value).toBe('halfway');
+        });
+
+        /** A cell being edited, this typed into it, the caret put there, and scrolled so far that its row is not drawn. */
+        async function editedAway(text: string, caret = text.length, ref = 'B2'): Promise<ReturnType<typeof makeFixture>> {
+            const fixture = makeFixture();
+            const root: HTMLElement = fixture.nativeElement;
+            root.style.cssText = 'display: block; height: 600px; width: 1000px;';
+            respondWith({ version: 1, sheets: { S: { cells: CELLS } } });
+            await scrolled(fixture, 0);
+            const input = cellInput(fixture, ref)!;
+            input.focus();
+            fixture.detectChanges();
+            type(fixture, text);
+            input.setSelectionRange(caret, caret);
+            await scrolled(fixture, 9000);
+            expect([cellInput(fixture, ref), document.activeElement]).toEqual([null, keys(fixture)]);
+
+            return fixture;
+        }
+
+        it('goes on with a text half typed before the scroll, at the caret', async () => {
+            const fixture = await editedAway('Hello wor');
+            type(fixture, 'ld');
+            const input = cellInput(fixture, 'B2')!;
+            expect([document.activeElement, input.value]).toEqual([input, 'Hello world']);
+            press(input, 'Enter');
+            fixture.detectChanges();
+            expect(stored(fixture)['B2'].value).toBe('Hello world');
+
+            const middle = await editedAway('Hello wor', 5);
+            type(middle, ',');
+            expect(cellInput(middle, 'B2')!.value).toBe('Hello, wor');
+        });
+
+        it('goes on too where the browser does not tell that the cell lost the focus', async () => {
+            const silent = (event: Event): void => event.stopImmediatePropagation();
+            for (const kind of ['blur', 'change']) document.addEventListener(kind, silent, true);
+            try {
+                const fixture = await editedAway('Hello wor');
+                expect(stored(fixture)['B2'].value).toBe('Hello wor');
+                type(fixture, 'ld');
+                expect(cellInput(fixture, 'B2')!.value).toBe('Hello world');
+            } finally {
+                for (const kind of ['blur', 'change']) document.removeEventListener(kind, silent, true);
+            }
+        });
+
+        it('goes on with a formula that is still open', async () => {
+            const fixture = await editedAway('=SUM(');
+            type(fixture, 'B3)');
+            expect(cellInput(fixture, 'B2')!.value).toBe('=SUM(B3)');
+
+            // One that could end there is stored with its bracket closed. It comes back as it was typed, still open.
+            const closed = await editedAway('=SUM(B3');
+            expect((stored(closed)['B2'] as { formula?: string }).formula, 'the subject').toBe('SUM(B3)');
+            type(closed, '+1)');
+            expect(cellInput(closed, 'B2')!.value).toBe('=SUM(B3+1)');
+        });
+
+        it('gives a key to the cell that is being edited, as it was left', async () => {
+            const fixture = await editedAway('Hello wor', 5);
+            press(keys(fixture), 'Shift');
+            expect(document.activeElement, 'a key held for the next one').toBe(keys(fixture));
+
+            // The browser takes the character away in the cell, which has the focus by then: nothing is emptied.
+            const key = press(keys(fixture), 'Backspace');
+            fixture.detectChanges();
+            const input = cellInput(fixture, 'B2')!;
+            expect([key.defaultPrevented, document.activeElement, input.value, input.selectionStart]).toEqual([false, input, 'Hello wor', 5]);
+
+            const left = await editedAway('=SUM(B3)');
+            press(keys(left), 'Enter');
+            left.detectChanges();
+            expect([(stored(left)['B2'] as { formula?: string }).formula, activeRef(left)]).toEqual(['SUM(B3)', 'B3']);
+        });
+
+        it('is being edited again when it is scrolled back', async () => {
+            const fixture = await editedAway('=SUM(');
+            await scrolled(fixture, 0);
+            const input = cellInput(fixture, 'B2')!;
+            expect([document.activeElement, input.value, input.selectionStart]).toEqual([input, '=SUM(', 5]);
+            type(fixture, 'B3)');
+            expect(input.value).toBe('=SUM(B3)');
+        });
+
+        it('is no longer being edited once Undo took back what was typed', async () => {
+            const fixture = await editedAway('Hello wor');
+            fixture.nativeElement.querySelector('.bi-arrow-counterclockwise').closest('button').click();
+            fixture.detectChanges();
+            const before = stored(fixture)['B2'].value;
+            expect(before, 'the subject: the typing is taken back').not.toBe('Hello wor');
+            await scrolled(fixture, 0);
+            const input = cellInput(fixture, 'B2')!;
+            expect([document.activeElement, input.value]).toEqual([input, String(before)]);
+            input.blur();
+            fixture.detectChanges();
+            expect(stored(fixture)['B2'].value).toBe(before);
+        });
+
+        it('goes on being edited when only its look was changed', async () => {
+            const fixture = await editedAway('Hello wor');
+            fixture.nativeElement.querySelector('.bi-type-bold').closest('button').click();
+            fixture.detectChanges();
+            expect((stored(fixture)['B2'] as { bold?: boolean }).bold, 'the subject').toBe(true);
+            type(fixture, 'ld');
+            expect(cellInput(fixture, 'B2')!.value).toBe('Hello world');
+        });
+
+        it('is no longer being edited once a header was pressed', async () => {
+            const fixture = await editedAway('half', 4, 'B1');
+            const head = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__col-head')).find(one => 'B' === one.textContent!.trim())!;
+            head.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            type(fixture, 'new');
+            expect([activeRef(fixture), cellInput(fixture, 'B1')!.value]).toEqual(['B1', 'new']);
         });
 
         it('asks for no keys on a scroll while nothing has the focus', async () => {

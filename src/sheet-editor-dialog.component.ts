@@ -196,6 +196,19 @@ export function locationOf(path: string): string | null {
     return folder;
 }
 
+/** A cell left while it was being edited: its text as it was typed, and the caret in it. */
+interface EditedCell {
+    readonly ref: string;
+    readonly sheet: string;
+    /** Something was typed in it since the editing began. */
+    readonly changed: boolean;
+    readonly value: string;
+    readonly from: number;
+    readonly to: number;
+    /** What the cell held once that was stored. */
+    readonly held: string;
+}
+
 /** One step of the history: the workbook, and where its rows, columns and sheets stood when it was opened. */
 interface SheetStep {
     readonly doc: SheetDocumentDto;
@@ -3516,8 +3529,25 @@ export class SheetEditorDialogComponent {
      * the cell still shows is what stood there before. The browser may tell of a change as well as of the focus.
      */
     protected leaveCell(ref: string, input: HTMLInputElement | HTMLTextAreaElement): void {
-        if (this.editing) this.commitCell(ref, input); else this.dismissHelper();
+        if (!this.editing) {
+            this.dismissHelper();
+
+            return;
+        }
+        const { value, selectionStart, selectionEnd } = input;
+        const changed = this.changed;
+        this.commitCell(ref, input);
+        const stored = this.editTextFor(ref);
+        // Told twice, the second time may find the cell showing what was stored.
+        const typed = ref === this.leftAs?.ref && stored === this.leftAs.stored
+            ? this.leftAs : { value, from: selectionStart ?? value.length, to: selectionEnd ?? value.length };
+        this.leftEdited = { ref, sheet: this.activeSheet(), changed, value: typed.value, from: typed.from, to: typed.to, held: this.heldIn(ref) };
     }
+
+    /** The cell last left while it was being edited, as it was then: its text and the caret in it. */
+    private leftEdited: EditedCell | null = null;
+    /** The same, while that cell is scrolled out of what is drawn and nothing else was done: it is still being edited. */
+    private editedAway: EditedCell | null = null;
 
     /**
      * What was typed in the cell just left, and where the caret was in it, when it is stored in other words: the brackets
@@ -3669,6 +3699,8 @@ export class SheetEditorDialogComponent {
         // belong to the grid until something is typed.
         this.editing = false;
         this.leftAs = null;
+        this.leftEdited = null;
+        this.editedAway = null;
         this.endMode.set(false);
         if (ref !== this.cameIn?.ref) this.cameIn = null;
         const extend = ref === this.extendingFor;
@@ -3779,8 +3811,7 @@ export class SheetEditorDialogComponent {
      * watched nothing happen, and had no way to tell whether the edit had
      * landed. Measured in the browser before it was believed.
      */
-    protected onCellKey(ref: string, event: KeyboardEvent): void {
-        const input = event.target as HTMLInputElement | HTMLTextAreaElement;
+    protected onCellKey(ref: string, event: KeyboardEvent, input = event.target as HTMLInputElement | HTMLTextAreaElement): void {
         const afterEnd = this.takeEndMode(event);
 
         if (this.onFormulaKey(event)) return;
@@ -3961,12 +3992,20 @@ export class SheetEditorDialogComponent {
         if (undefined === keys) return;
         if (focused !== keys) {
             if (null !== focused && focused !== document.body) return;
+            // Not every browser tells of the focus when it takes a cell off the page; the cell holds its text all the same.
+            if (this.editing && null === this.leftEdited && undefined !== this.editingInput) this.leaveCell(this.activeRef(), this.editingInput);
+            this.editedAway = this.editing ? this.leftEdited : null;
             this.editing = false;
             keys.focus({ preventScroll: true });
 
             return;
         }
         const ref = this.activeRef();
+        if (null !== this.inputFor(ref) && this.isEditedAway()) {
+            this.goOnEditing();
+
+            return;
+        }
         const back = '' === ref ? null : this.controlFor(ref);
         if (null === back) return;
         // The selection stays as it is: this is no arrival at the cell.
@@ -3974,10 +4013,57 @@ export class SheetEditorDialogComponent {
         back.focus({ preventScroll: true });
     }
 
+    /**
+     * Whether the cell with the cursor was being edited when it was scrolled away. Not where it holds something else by
+     * now, as when Undo took the text back. A change of its look alone does not end the editing.
+     */
+    private isEditedAway(): boolean {
+        const left = this.editedAway;
+
+        return null !== left && left.ref === this.activeRef() && left.sheet === this.activeSheet() && left.held === this.heldIn(left.ref);
+    }
+
+    /** What the cell holds, whatever format it is shown in. */
+    private heldIn(ref: string): string {
+        return cellToInput(this.doc()?.sheets[this.activeSheet()]?.cells[ref]);
+    }
+
+    /**
+     * Brings the cell back that was being edited when it was scrolled away: with its text as it was typed and the caret
+     * where it was. Null where it cannot be drawn; it is still being edited then, and keeps its text.
+     */
+    private goOnEditing(): HTMLInputElement | HTMLTextAreaElement | null {
+        const left = this.editedAway;
+        if (null === left) return null;
+        if (null === this.inputFor(left.ref)) {
+            this.scrollToCell(left.ref);
+            this.changes.detectChanges();
+        }
+        const input = this.inputFor(left.ref);
+        if (null === input) return null;
+        input.focus({ preventScroll: true });
+        this.focusCell(left.ref, input);
+        input.value = left.value;
+        input.setSelectionRange(left.from, left.to);
+        this.editing = true;
+        this.changed = left.changed;
+        this.trackCaret(input);
+
+        return input;
+    }
+
     /** A key while the cell with the cursor is off the page: what the same key does in the cell, which comes into view. */
     protected onAwayKey(event: KeyboardEvent): void {
         const ref = this.activeRef();
         if ('' === ref) return;
+        if (this.isEditedAway()) {
+            if (HELD_KEYS.has(event.key)) return;
+            // The cell has the focus from here on, so what the browser does with the key it does there.
+            const input = this.goOnEditing();
+            if (null !== input) this.onCellKey(ref, event, input);
+
+            return;
+        }
         const afterEnd = this.takeEndMode(event);
         if (!this.onMoveKey(ref, event, afterEnd)) {
             if ('Escape' === event.key) {
@@ -4011,12 +4097,21 @@ export class SheetEditorDialogComponent {
         // The box itself never holds a text.
         event.preventDefault();
         const typed = 'beforeinput' === event.type ? (event as InputEvent) : null;
+        if (this.isEditedAway()) {
+            const input = this.goOnEditing();
+            if (null === input || 'insertText' !== typed?.inputType) return;
+            input.setRangeText(typed.data ?? '', input.selectionStart ?? 0, input.selectionEnd ?? 0, 'end');
+            this.onCellInput(input);
+
+            return;
+        }
         if (null !== typed && 'insertText' !== typed.inputType) return;
         this.editAfterDrawing(this.typingRef(ref), typed?.data ?? '');
     }
 
     /** A header was pressed while nothing on the page had the keys: what is typed next is for the grid. */
     private takeKeys(): void {
+        this.editedAway = null;
         const focused = document.activeElement;
         if (null === focused || focused === document.body) this.keysBox()?.nativeElement.focus({ preventScroll: true });
     }
