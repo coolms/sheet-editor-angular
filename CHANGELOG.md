@@ -13,6 +13,7 @@ predate this file would be a worse record than not having them.
 
 - **The conditions of a filter stay when two or more of its headers are typed anew, or one is emptied**: a save says that
   no column of the sheet moved. The server went by the headers and left out the conditions of those columns, unsaid.
+- **A save says how many conditions or sort orders of filters it left out**, above the grid.
 - **A double click in a cell puts the caret where the pointer was**, also in a text at the right or in the middle, on a
   sheet that is enlarged or made smaller, and on every line of a cell. It stood at the end, before or behind the place, or
   on the first line. Since a cell is drawn with the characters it has, it stood too far to the right in any longer text.

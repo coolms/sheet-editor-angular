@@ -4,7 +4,7 @@ describe('what a save left out of the file', () => {
     it('is nothing where the server says nothing of it', () => {
         expect(savedLines(null, 'file')).toEqual([]);
         expect(savedLines({ contentHash: 'v2' }, 'file')).toEqual([]);
-        expect(savedLines({ droppedDrawings: 0, droppedLinks: 0, unlinkedFormulas: 0, droppedRules: 0 }, 'copy')).toEqual([]);
+        expect(savedLines({ droppedDrawings: 0, droppedLinks: 0, unlinkedFormulas: 0, droppedRules: 0, droppedFilters: 0 }, 'copy')).toEqual([]);
     });
 
     it('is one rule, or several, of the file or of the copy', () => {
@@ -25,15 +25,24 @@ describe('what a save left out of the file', () => {
         ]);
     });
 
+    it('is one condition of a filter, or several, of the file or of the copy', () => {
+        expect(savedLines({ droppedFilters: 1 }, 'file')).toEqual([
+            'One condition or sort order of a filter is not in the file: it could not be told which column it belongs to.',
+        ]);
+        expect(savedLines({ droppedFilters: 2 }, 'copy')).toEqual([
+            '2 conditions or sort orders of filters are not in the copy: it could not be told which columns they belong to.',
+        ]);
+    });
+
     it('may be the filters too, where the version opened could not be read', () => {
         for (const where of ['file', 'copy'] as const) {
-            expect(savedLines({ droppedDrawings: null }, where), where).toEqual([expect.stringMatching(/^The pictures, charts, shapes and filters of /)]);
+            expect(savedLines({ droppedDrawings: null, droppedFilters: null }, where), where).toEqual([expect.stringMatching(/^The pictures, charts, shapes and filters of /)]);
         }
     });
 
-    it('has a line for each thing, the rules last', () => {
-        const lines = savedLines({ droppedDrawings: 1, droppedLinks: 2, unlinkedFormulas: 1, droppedRules: 3 }, 'file');
+    it('has a line for each thing, the filters last', () => {
+        const lines = savedLines({ droppedDrawings: 1, droppedLinks: 2, unlinkedFormulas: 1, droppedRules: 3, droppedFilters: 2 }, 'file');
 
-        expect(lines.map(line => line.split(' ').slice(0, 3).join(' '))).toEqual(['One picture, chart', '2 links are', 'One formula or', '3 conditional formats']);
+        expect(lines.map(line => line.split(' ').slice(0, 3).join(' '))).toEqual(['One picture, chart', '2 links are', 'One formula or', '3 conditional formats', '2 conditions or']);
     });
 });
