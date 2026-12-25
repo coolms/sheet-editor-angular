@@ -479,6 +479,10 @@ function fontCss(font: FontKeys): Record<string, string> {
     };
 }
 
+/** The colour of text that states none: black over a fill, which is drawn for black text, and else the page's own. */
+const usualInk = (cell: SheetCellDto): string =>
+    undefined === cell.background && undefined === cell.fillPattern ? 'var(--cms-text)' : '#000000';
+
 /** One piece of a text in parts. A piece that states nothing takes the cell's look; one that states something has only that. */
 function piece(run: SheetTextRunDto, cell: SheetCellDto): DrawnPiece {
     const { text, ...own } = run;
@@ -490,6 +494,7 @@ function piece(run: SheetTextRunDto, cell: SheetCellDto): DrawnPiece {
         text,
         style: {
             ...fontCss(own),
+            ...('#000000' === own.color ? { color: usualInk(cell) } : {}),
             ...(undefined === own.fontFamily ? {} : { 'font-family': fontStack(own.fontFamily) }),
             ...(undefined === own.fontSize
                 ? (1 === small ? {} : { 'font-size': `${small}em` })

@@ -254,6 +254,18 @@ describe('the short date of the person who looks', () => {
         expect([undefined, '@', 'mm\\-dd\\-yy', 'mm-dd-yy', 'm/d/yy h:mm'].map(followsThePerson)).toEqual([false, false, false, true, true]);
     });
 
+    it('shows a date with a format of its own as the file says, whatever the profile, and reads each back as typed', () => {
+        const profiles = { 'dd.MM.yyyy': '26.06.2023', 'dd/MM/yyyy': '26/06/2023', 'MM/dd/yyyy': '06/26/2023', 'yyyy-MM-dd': '2023-06-26' };
+        const own = { 'dd/mm/yyyy': '26/06/2023', 'dd.mm.yyyy': '26.06.2023', 'mm/dd/yyyy': '06/26/2023', 'yyyy\\-mm\\-dd': '2023-06-26' };
+        for (const [profile, shown] of Object.entries(profiles)) {
+            for (const [code, wanted] of [['mm-dd-yy', shown], ...Object.entries(own)]) {
+                const inForce = codeFor(code, profile, '24h');
+                expect(formatCellValue('45103', inForce), code + ' under ' + profile).toBe(wanted);
+                expect(parseDateInput(wanted, inForce), 'typed as shown: ' + code + ' under ' + profile).toBe(45103);
+            }
+        }
+    });
+
     it('keeps the code of the file where the profile gives no date format it can read', () => {
         for (const format of ['', 'yyyy', 'EEEE d MMMM y', "dd 'of' MMMM yyyy"]) expect(codeFor('mm-dd-yy', format, '24h')).toBe('mm-dd-yy');
     });

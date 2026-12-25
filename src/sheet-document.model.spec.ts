@@ -1964,6 +1964,23 @@ describe('text drawn over the control', () => {
     });
 });
 
+describe('a part of a text that states black', () => {
+    const inks = (cell: SheetCellDto): (string | undefined)[] =>
+        (paint({ ...cell, value: 'black, own', runs: [{ text: 'black', bold: true, color: '#000000' }, { text: ', own' }] }).drawn?.pieces ?? [])
+            .map(piece => piece.style['color']);
+
+    it('is drawn as text without a colour is, whatever the cell states, and the part keeps what it states', () => {
+        expect(inks({ color: '#70AD47' })).toEqual(['var(--cms-text)', '#70AD47']);
+        expect(inks({})).toEqual(['var(--cms-text)', undefined]);
+        expect(inks({ background: '#FFF2CC' })).toEqual(['#000000', undefined]);
+        expect(inks({ fillPattern: 'gray125' })).toEqual(['#000000', undefined]);
+
+        const runs = [{ text: 'a', color: '#000000' }, { text: 'b', color: '#111111' }];
+        expect(paint({ value: 'ab', runs }).drawn?.pieces.map(piece => piece.style['color'])).toEqual(['var(--cms-text)', '#111111']);
+        expect(runs[0].color).toBe('#000000');
+    });
+});
+
 describe('text wider than its cell', () => {
     /** Columns 50 wide; the named ones are taken; four columns are held, and there are twelve. */
     const row = (taken: number[] = [], widths: Record<number, number> = {}): Row => ({
