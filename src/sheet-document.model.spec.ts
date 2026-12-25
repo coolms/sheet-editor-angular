@@ -2461,6 +2461,21 @@ describe('where the rows, columns and sheets of a workbook stood in the version 
         expect(withLineMoved(stored, 'none', 'row', 1, 1)).toBe(stored);
     });
 
+    it('says of a sheet with a filter that no column moved, and of a moved one where they were', () => {
+        const stored = originsOf(book('S', 'T'));
+        const filtered = (now: typeof stored): (LineRun[] | undefined)[] => {
+            const doc = book('S', 'T');
+            const sheets = withMoved({ ...doc, sheets: { ...doc.sheets, S: { cells: {}, autoFilter: 'A1:C9' } } }, now, stored).sheets as Record<string, SheetMovedDto>;
+
+            return [sheets['S'].columnsWere, sheets['T'].columnsWere];
+        };
+        expect(filtered(stored)).toEqual([[[1, 1, null]], undefined]);
+        expect(filtered(withLineMoved(stored, 'S', 'row', 5, 1)), 'a row did').toEqual([[[1, 1, null]], undefined]);
+        expect(filtered(withLineMoved(stored, 'S', 'column', 2, 1)), 'a column did').toEqual([[[1, 1, 1], [3, 2, null]], undefined]);
+        expect(asNewSheets({ ...book('S'), sheets: { S: { cells: {}, autoFilter: 'A1:C9' } } }).sheets['S'], 'a new sheet was nowhere')
+            .toEqual({ cells: {}, autoFilter: 'A1:C9', was: null });
+    });
+
     it('knows a sheet by what it was, not by its name', () => {
         const stored = originsOf(book('S', 'T'));
         const renamed = originsOf(book('U', 'T'), withSheetNamed(stored, 'S', 'U'));
