@@ -305,7 +305,7 @@ describe('SheetEditorDialogComponent', () => {
                 ['on a sheet at 200', { value: '12345678', align: 'left' }, 200],
                 ['on a sheet at 50', { value: '12345678', align: 'left' }, 50],
                 ['at the right on a sheet at 200', { value: '12345678', align: 'right' }, 200],
-            ])('puts the caret where the pointer was: %s', (_name, cell, percent) => {
+            ])('puts the caret where the pointer was: %s', (name, cell, percent) => {
                 const fixture = open({ cells: { A1: cell }, columnWidths: { A: 30 } });
                 (fixture.componentInstance as unknown as { applyZoom(to: number, x: number, y: number): void }).applyZoom(percent / 100, 0, 0);
                 fixture.detectChanges();
@@ -313,6 +313,8 @@ describe('SheetEditorDialogComponent', () => {
                 const style = getComputedStyle(input);
                 const box = input.getBoundingClientRect();
                 const scale = percent / 100;
+                expect(['right', 'center'].find(side => side === style.textAlign) ?? 'left', 'the side its text stands at')
+                    .toBe(name.startsWith('at the right') ? 'right' : 'in the middle' === name ? 'center' : 'left');
                 const ruler = document.createElement('span');
                 ruler.style.cssText = 'position: absolute; white-space: pre;';
                 Object.assign(ruler.style, { fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight, fontStyle: style.fontStyle });
@@ -329,7 +331,7 @@ describe('SheetEditorDialogComponent', () => {
                 ruler.remove();
                 expect(free, 'the cell has room beside its text').toBeGreaterThan(20);
                 input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX, clientY: box.top + box.height / 2 }));
-                expect([style.textAlign, input.selectionStart, input.selectionEnd]).toEqual([style.textAlign, 3, 3]);
+                expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
             });
 
             it('puts the caret where the pointer was: on the second line of a cell', () => {
@@ -2514,6 +2516,9 @@ describe('SheetEditorDialogComponent', () => {
         const marked = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__head--after-hidden'))
             .map(element => element.getAttribute('aria-label')!.split(' ').pop());
         expect(marked.sort()).toEqual(['4', 'C']);
+        // A border of a header held in place is not drawn once the sheet is scrolled.
+        const marks = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__head--after-hidden'));
+        expect(marks.map(head => getComputedStyle(head).boxShadow.split('inset').length)).toEqual([4, 4]);
         expect(cellInput(fixture, 'C4')!.value).toBe('a2a3');
 
         typeFormula(fixture, 'D1', 'more').blur();
@@ -2986,7 +2991,6 @@ describe('SheetEditorDialogComponent', () => {
     });
 
     it('takes no link a save would drop: the cell keeps its own, and the text stays to be put right', () => {
-        const error = vi.spyOn(TestBed.inject(ToastService), 'error');
         const fixture = opened(LINKED);
         const type = (text: string): void => {
             linkBox(fixture).value = text;
@@ -2996,19 +3000,24 @@ describe('SheetEditorDialogComponent', () => {
         cellInput(fixture, 'A1')!.focus();
         fixture.detectChanges();
 
+        const why = (): string | undefined => fixture.nativeElement.querySelector('[data-test="link-refused"]')?.textContent?.trim();
+        expect(why()).toBeUndefined();
         type('example.test');
-        expect(error).toHaveBeenCalledTimes(1);
+        expect(why()).toBe('This link was not set. Start the address with https://, or with # for a cell or a name in this workbook.');
         expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')]).toEqual(['example.test', 'true']);
         const now = (fixture.componentInstance as unknown as { doc(): typeof LINKED }).doc();
         expect(now.sheets.S.cells.A1.link, 'its own link').toBe('https://example.test/a');
         cellInput(fixture, 'B1')!.focus();
         fixture.detectChanges();
         expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')], 'the next cell has none').toEqual(['', null]);
+        expect(why()).toBeUndefined();
         cellInput(fixture, 'A1')!.focus();
         fixture.detectChanges();
         expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')], 'back at the cell').toEqual(['example.test', 'true']);
         type('javascript:alert(1)');
+        expect(why()).toBe('This link was not set. Scheme "javascript:" is not allowed.');
         type(' https://example.test/new ');
+        expect(why()).toBeUndefined();
         expect([linkBox(fixture).value, linkBox(fixture).getAttribute('aria-invalid')]).toEqual(['https://example.test/new', null]);
         cellInput(fixture, 'A5')!.focus();
         fixture.detectChanges();
@@ -4853,6 +4862,158 @@ describe('SheetEditorDialogComponent', () => {
             expect(activeRef(fixture)).toBe(first);
             fixture.destroy();
         }
+    });
+
+    describe('while the cell with the cursor is scrolled away', () => {
+        const CELLS = { A1: { value: 'first' }, B2: { value: 'kept' }, C1: { value: 'old' }, B3: { value: 'below' } };
+
+        /** Opened on B2 and scrolled so far that its row is not drawn. */
+        async function away(cells: Record<string, unknown> = CELLS): Promise<ReturnType<typeof makeFixture>> {
+            const fixture = makeFixture();
+            const root: HTMLElement = fixture.nativeElement;
+            root.style.cssText = 'display: block; height: 600px; width: 1000px;';
+            respondWith({ version: 1, sheets: { S: { cells } } });
+            fixture.detectChanges();
+            cellInput(fixture, 'B2')!.focus();
+            fixture.detectChanges();
+            await scrolled(fixture, 9000);
+            expect(cellInput(fixture, 'B2')).toBeNull();
+
+            return fixture;
+        }
+
+        async function scrolled(fixture: ReturnType<typeof makeFixture>, to: number): Promise<void> {
+            const pane: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
+            pane.scrollTop = to;
+            pane.dispatchEvent(new Event('scroll'));
+            fixture.detectChanges();
+            for (let frame = 0; frame < 3; frame++) await new Promise(done => requestAnimationFrame(done));
+            fixture.detectChanges();
+        }
+
+        const keys = (fixture: ReturnType<typeof makeFixture>): HTMLInputElement =>
+            fixture.nativeElement.querySelector('.sheet-editor__keys');
+        const stored = (fixture: ReturnType<typeof makeFixture>): Record<string, { value?: string }> =>
+            (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: Record<string, { value?: string }> } } } }).doc().sheets.S.cells;
+
+        /** As a person types: each character goes to whatever has the focus by then. */
+        function type(fixture: ReturnType<typeof makeFixture>, text: string): void {
+            for (const one of text) {
+                typeInto(document.activeElement as HTMLInputElement, one);
+                fixture.detectChanges();
+            }
+        }
+
+        it('types into that cell, all of it, and brings it into view', async () => {
+            const fixture = await away();
+            expect(document.activeElement).toBe(keys(fixture));
+
+            type(fixture, 'new');
+            expect(document.activeElement).toBe(cellInput(fixture, 'B2'));
+            expect(cellInput(fixture, 'B2')!.value).toBe('new');
+            expect(keys(fixture).value).toBe('');
+            press(cellInput(fixture, 'B2')!, 'Enter');
+            fixture.detectChanges();
+            expect(stored(fixture)['B2'].value).toBe('new');
+        });
+
+        it('types into the first cell of a column whose header is pressed there', async () => {
+            const fixture = await away();
+            const head = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__col-head')).find(one => 'C' === one.textContent!.trim())!;
+            head.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+
+            type(fixture, '1234');
+            expect([activeRef(fixture), cellInput(fixture, 'C1')!.value]).toEqual(['C1', '1234']);
+            press(cellInput(fixture, 'C1')!, 'Enter');
+            fixture.detectChanges();
+            expect([stored(fixture)['C1'].value, stored(fixture)['B2'].value]).toEqual(['1234', 'kept']);
+        });
+
+        it('goes on from that cell with an arrow, empties it with Delete, edits it with F2 and stays open on Escape', async () => {
+            const fixture = await away();
+            const escape = press(keys(fixture), 'Escape');
+            expect(escape.defaultPrevented).toBe(true);
+            press(keys(fixture), 'Delete');
+            fixture.detectChanges();
+            expect(stored(fixture)['B2']?.value ?? '').toBe('');
+            press(keys(fixture), 'ArrowDown');
+            fixture.detectChanges();
+            for (let frame = 0; frame < 3; frame++) await new Promise(done => requestAnimationFrame(done));
+            fixture.detectChanges();
+            expect([activeRef(fixture), document.activeElement]).toEqual(['B3', cellInput(fixture, 'B3')]);
+
+            await scrolled(fixture, 9000);
+            press(keys(fixture), 'F2');
+            fixture.detectChanges();
+            expect(cellInput(fixture, 'B3')!.value).toBe('below');
+            type(fixture, '!');
+            expect(cellInput(fixture, 'B3')!.value).toBe('below!');
+        });
+
+        it('gives the keys back when the cell is drawn again, and the selection stays', async () => {
+            const fixture = await away();
+            await scrolled(fixture, 0);
+            expect(document.activeElement).toBe(cellInput(fixture, 'B2'));
+
+            press(cellInput(fixture, 'B2')!, 'ArrowDown', { shiftKey: true });
+            fixture.detectChanges();
+            // The focus follows a frame later; a scroll before it would keep the selection by itself.
+            await scrolled(fixture, 0);
+            expect(document.activeElement).toBe(cellInput(fixture, 'B3'));
+            await scrolled(fixture, 9000);
+            expect(document.activeElement).toBe(keys(fixture));
+            await scrolled(fixture, 0);
+            expect(document.activeElement).toBe(cellInput(fixture, 'B3'));
+            expect(['B2', 'B3'].map(ref => inSelection(fixture, ref))).toEqual([true, true]);
+        });
+
+        it('leaves the focus where it is in a box of the toolbar', async () => {
+            const fixture = await away();
+            const link: HTMLInputElement = fixture.nativeElement.querySelector('[data-test="cell-link"]');
+            link.focus();
+            await scrolled(fixture, 12_000);
+            expect(document.activeElement).toBe(link);
+        });
+
+        it('leaves a cell being typed in alone while it is still in view', async () => {
+            const fixture = makeFixture();
+            const root: HTMLElement = fixture.nativeElement;
+            root.style.cssText = 'display: block; height: 600px; width: 1000px;';
+            respondWith({ version: 1, sheets: { S: { cells: CELLS } } });
+            // Past the frame in which a sheet that opens gives its first cell the focus.
+            await scrolled(fixture, 0);
+            const input = cellInput(fixture, 'B2')!;
+            input.focus();
+            fixture.detectChanges();
+            type(fixture, 'half');
+            await scrolled(fixture, 10);
+            expect(cellInput(fixture, 'B2'), 'the cell is still drawn').toBe(input);
+            expect(document.activeElement).toBe(input);
+
+            type(fixture, 'way');
+            expect(input.value).toBe('halfway');
+        });
+
+        it('asks for no keys on a scroll while nothing has the focus', async () => {
+            const fixture = await away();
+            keys(fixture).blur();
+            await scrolled(fixture, 12_000);
+            expect(document.activeElement).toBe(document.body);
+        });
+    });
+
+    it('shows no colour in the box of the fill for a cell without one', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: { A1: { value: 'a' }, B1: { value: 'b', background: '#FFFFFF' } } } } });
+        fixture.detectChanges();
+        const none = (ref: string): boolean => {
+            cellInput(fixture, ref)!.focus();
+            fixture.detectChanges();
+
+            return fixture.nativeElement.querySelector('[aria-label="Fill colour"]').classList.contains('sheet-editor__swatch--none');
+        };
+        expect([none('A1'), none('B1')]).toEqual([true, false]);
     });
 
     it('edits the first cell of a column on F2 after its header was pressed, by what that cell stores', () => {

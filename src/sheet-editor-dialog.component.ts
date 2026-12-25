@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, NgZone, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, ElementRef, Injector, NgZone, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { CdkConnectedOverlay, type ConnectedPosition } from '@angular/cdk/overlay';
 import { CdkScrollable } from '@angular/cdk/scrolling';
@@ -398,6 +398,7 @@ interface SheetStep {
                     <input class="sheet-editor__swatch"
                            type="color"
                            aria-label="Fill colour"
+                           [class.sheet-editor__swatch--none]="activeStyle('background') === ''"
                            [disabled]="!activeRef()"
                            [value]="activeStyle('background') || '#ffffff'"
                            (change)="applyStyle('background', $any($event.target).value)" />
@@ -855,6 +856,13 @@ interface SheetStep {
                 </div>
             }
 
+            @if (linkRefused(); as refused) {
+                <div class="sheet-editor__notice" role="alert" data-test="link-refused">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <span>This link was not set. {{ refused.why }}.</span>
+                </div>
+            }
+
             @if (notice(); as n) {
                 <div class="sheet-editor__notice" role="alert">
                     <i class="bi bi-exclamation-triangle"></i>
@@ -922,6 +930,14 @@ interface SheetStep {
                  (copy)="onCopy($any($event), false)"
                  (cut)="onCopy($any($event), true)"
                  (paste)="onPaste($any($event))">
+                <!-- Takes the keys while the cell with the cursor is scrolled out of what is drawn. -->
+                <input #keysBox class="sheet-editor__keys" type="text" tabindex="-1" inputmode="none"
+                       autocorrect="off" autocapitalize="off" spellcheck="false"
+                       [attr.aria-label]="'Selected cell ' + activeRef()"
+                       [readOnly]="readOnly()"
+                       (keydown)="onAwayKey($any($event))"
+                       (beforeinput)="onAwayTyping($event)"
+                       (compositionstart)="onAwayTyping($event)" />
                 @if (loading()) {
                     <cms-loader label="Opening the document" />
                 } @else {
@@ -1630,8 +1646,12 @@ interface SheetStep {
             color: var(--cms-selected-fg);
         }
         /* A double line where rows or columns are hidden before this one. */
-        .sheet-editor__col-head.sheet-editor__head--after-hidden { border-left: 3px double var(--cms-text-muted); }
-        .sheet-editor__row-head.sheet-editor__head--after-hidden { border-top: 3px double var(--cms-text-muted); }
+        .sheet-editor__col-head.sheet-editor__head--after-hidden {
+            box-shadow: inset 1px 0 var(--cms-text-muted), inset 2px 0 var(--cms-surface-muted, #f3f4f6), inset 3px 0 var(--cms-text-muted);
+        }
+        .sheet-editor__row-head.sheet-editor__head--after-hidden {
+            box-shadow: inset 0 1px var(--cms-text-muted), inset 0 2px var(--cms-surface-muted, #f3f4f6), inset 0 3px var(--cms-text-muted);
+        }
         /* The resize target, sitting on the column's right edge and overhanging
            it by half its width so the grab area straddles the border the author
            is actually aiming at. position:sticky on the header is what makes
@@ -1657,6 +1677,9 @@ interface SheetStep {
         }
         .sheet-editor__swatch::-webkit-color-swatch-wrapper { padding: 2px; }
         .sheet-editor__swatch::-webkit-color-swatch { border: 0; border-radius: 2px; }
+        /* A colour box cannot say "none" and would show white. */
+        .sheet-editor__swatch--none::-webkit-color-swatch { opacity: 0; }
+        .sheet-editor__swatch--none::-moz-color-swatch { opacity: 0; }
         /* Stands in for the rows outside the window. No borders and no
            background: it is scroll height, not a cell, and painting it would
            draw one enormous box across the sheet. */
@@ -1694,6 +1717,10 @@ interface SheetStep {
             border: 0; border-radius: 0; margin: 0; background: transparent; color: inherit;
             padding: max(0px, calc(var(--row) + -2px + -1.22em)) 2px 1px; font: inherit; line-height: 1.22;
             font-family: var(--sheet-font, inherit); font-size: var(--sheet-size, inherit);
+        }
+        .sheet-editor__keys {
+            position: fixed; width: 1px; height: 1px; padding: 0; border: 0; margin: 0;
+            opacity: 0; pointer-events: none;
         }
         .sheet-editor__drawn {
             position: absolute; inset: 0; display: flex; overflow: hidden; pointer-events: none;
@@ -1982,6 +2009,7 @@ export class SheetEditorDialogComponent {
     private readonly data       = inject(DIALOG_DATA) as { node: VfsNodeDto };
     private readonly http       = inject(HttpClient);
     private readonly zone       = inject(NgZone);
+    private readonly changes    = inject(ChangeDetectorRef);
     private readonly store      = inject(Store);
     private readonly toast      = inject(ToastService);
     private readonly dialogs    = inject(NativeDialogService);
@@ -2662,6 +2690,7 @@ export class SheetEditorDialogComponent {
      */
     protected onGridScroll(event: Event): void {
         const el = event.target as HTMLElement;
+        if (el.contains(document.activeElement)) requestAnimationFrame(() => this.zone.run(() => this.keepKeys()));
         this.scrollTopPx.set(el.scrollTop);
         this.viewportHeightPx.set(el.clientHeight);
         this.scrollLeftPx.set(el.scrollLeft);
@@ -2768,6 +2797,7 @@ export class SheetEditorDialogComponent {
     };
 
     private readonly bodyBox = viewChild<ElementRef<HTMLElement>>('bodyBox');
+    private readonly keysBox = viewChild<ElementRef<HTMLInputElement>>('keysBox');
 
     /**
      * Two fingers scale the grid, as Ctrl with the wheel does, and nothing around it: drawn scaled while they move, and
@@ -3095,11 +3125,7 @@ export class SheetEditorDialogComponent {
         const typed = cleanLink(box.value);
         const why = linkProblem(this.doc(), this.activeSheet(), typed);
         this.refused.set(null === why ? null : { sheet: this.activeSheet(), ref: this.activeRef(), typed, why });
-        if (null !== why) {
-            this.toast.error(why, 'This link cannot be used');
-
-            return;
-        }
+        if (null !== why) return;
         // What is kept, not what was typed around it.
         box.value = typed;
         if (typed !== this.activeStyle('link')) this.applyStyle('link', typed);
@@ -3919,12 +3945,80 @@ export class SheetEditorDialogComponent {
         };
         if (begin()) return;
 
-        // The first row and the first column are what a header selects from, so the grid's own start is where it is.
-        const body = this.bodyBox()?.nativeElement;
-        const at = parseRef(ref);
-        if (body && 1 === at?.row) body.scrollTop = 0;
-        if (body && 'A' === at?.column) body.scrollLeft = 0;
-        requestAnimationFrame(() => this.zone.run(begin));
+        // Drawn at once: the next character may come before the next frame, and an input method needs the cell now.
+        this.scrollToCell(ref);
+        this.changes.detectChanges();
+        if (!begin()) requestAnimationFrame(() => this.zone.run(begin));
+    }
+
+    /**
+     * A cell scrolled out of what is drawn is taken off the page, and the focus with it. The grid's own box takes the
+     * keys until the cell is back, so that what is typed goes to the selected cell, as in Excel.
+     */
+    private keepKeys(): void {
+        const keys = this.keysBox()?.nativeElement;
+        const focused = document.activeElement;
+        if (undefined === keys) return;
+        if (focused !== keys) {
+            if (null !== focused && focused !== document.body) return;
+            this.editing = false;
+            keys.focus({ preventScroll: true });
+
+            return;
+        }
+        const ref = this.activeRef();
+        const back = '' === ref ? null : this.controlFor(ref);
+        if (null === back) return;
+        // The selection stays as it is: this is no arrival at the cell.
+        this.extendingFor = ref;
+        back.focus({ preventScroll: true });
+    }
+
+    /** A key while the cell with the cursor is off the page: what the same key does in the cell, which comes into view. */
+    protected onAwayKey(event: KeyboardEvent): void {
+        const ref = this.activeRef();
+        if ('' === ref) return;
+        const afterEnd = this.takeEndMode(event);
+        if (!this.onMoveKey(ref, event, afterEnd)) {
+            if ('Escape' === event.key) {
+                if (this.readOnly()) return;
+                event.preventDefault();
+                event.stopPropagation();
+
+                return;
+            }
+            if ('F2' === event.key) {
+                event.preventDefault();
+                if (!this.readOnly()) this.editAfterDrawing(this.typingRef(ref), null);
+
+                return;
+            }
+            const keys = event.target as HTMLInputElement;
+            if (this.onHistoryKey(event)) return;
+            if (this.onGridKey(ref, event, keys)) {
+                keys.value = '';
+
+                return;
+            }
+            this.onLeaveKey(ref, event);
+        }
+        if (ref !== this.activeRef()) this.scrollToCell(this.activeRef());
+    }
+
+    protected onAwayTyping(event: Event): void {
+        const ref = this.activeRef();
+        if ('' === ref || this.readOnly()) return;
+        // The box itself never holds a text.
+        event.preventDefault();
+        const typed = 'beforeinput' === event.type ? (event as InputEvent) : null;
+        if (null !== typed && 'insertText' !== typed.inputType) return;
+        this.editAfterDrawing(this.typingRef(ref), typed?.data ?? '');
+    }
+
+    /** A header was pressed while nothing on the page had the keys: what is typed next is for the grid. */
+    private takeKeys(): void {
+        const focused = document.activeElement;
+        if (null === focused || focused === document.body) this.keysBox()?.nativeElement.focus({ preventScroll: true });
     }
 
     /** A phone's keyboard comes up for the cell being edited, not for one merely selected (a tap selects). */
@@ -6327,6 +6421,7 @@ export class SheetEditorDialogComponent {
         this.takeTyped();
         this.anchorRef.set(from + this.extent().rows);
         this.activeRef.set(column + 1);
+        this.takeKeys();
     }
 
     /** The row equivalent, spanning every column the grid shows. */
@@ -6337,6 +6432,7 @@ export class SheetEditorDialogComponent {
         this.takeTyped();
         this.anchorRef.set(indexToColumn(this.extent().cols) + from);
         this.activeRef.set('A' + row);
+        this.takeKeys();
     }
 
     /** The corner selects the whole grid, as it does in every spreadsheet. */
@@ -6346,6 +6442,7 @@ export class SheetEditorDialogComponent {
         const { rows, cols } = this.extent();
         this.anchorRef.set(indexToColumn(cols) + rows);
         this.activeRef.set('A1');
+        this.takeKeys();
     }
 
     /**
