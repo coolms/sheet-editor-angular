@@ -6,7 +6,7 @@
  * right is the difference between a grid you can move data into and one you
  * have to retype into.
  */
-import { pasteOffset, pastedRange, pastedRows, parseClipboardText, rangeCorner, rowsShown, toClipboardText } from './clipboard';
+import { pasteLayout, pasteOffset, parseClipboardText, rangeCorner, rowsShown, toClipboardText } from './clipboard';
 import { offsetFormula, withClearedRange, withPastedBlock, type SheetDto } from './sheet-document.model';
 
 const SHEET: SheetDto = {
@@ -105,15 +105,38 @@ describe('hidden rows', () => {
 });
 
 describe('where a paste lands', () => {
-    it('reports the range a block fills', () => {
-        expect(pastedRange('C3', [['a', 'b'], ['c', 'd']])).toBe('C3:D4');
+    const BLOCK = [['a', 'b'], ['c', 'd']];
+
+    it('goes line under line from the corner', () => {
+        expect(pasteLayout('C3', BLOCK)).toEqual({ rows: [3, 4], columns: 2 });
+        expect(pasteLayout('C3', [['a'], ['b', 'c', 'd']]), 'as wide as its longest line').toEqual({ rows: [3, 4], columns: 3 });
     });
 
-    it('goes past the hidden rows', () => {
-        expect(pastedRows('A2', 2)).toEqual([2, 3]);
-        expect(pastedRows('A2', 2, new Set([3, 4]))).toEqual([2, 5]);
-        expect(pastedRange('A2', [['a', 'b'], ['c', 'd']], new Set([3, 4]))).toBe('A2:B5');
-        expect(pastedRange('A2', [['a']], new Set([2])), 'the first row hidden itself').toBe('A3:A3');
+    it('goes past the hidden rows, and on below the selection', () => {
+        expect(pasteLayout('A2', BLOCK, new Set([3, 4]))).toEqual({ rows: [2, 5], columns: 2 });
+        expect(pasteLayout('A2:B4', BLOCK, new Set([3]))).toEqual({ rows: [2, 4], columns: 2 });
+        expect(pasteLayout('A2', [['a']], new Set([2])), 'the first row hidden itself').toEqual({ rows: [3], columns: 1 });
+    });
+
+    it('fills a selection that holds the block a whole number of times', () => {
+        expect(pasteLayout('B2:C4', [['x']])).toEqual({ rows: [2, 3, 4], columns: 2 });
+        expect(pasteLayout('B2:C4', [['x']], new Set([3]))).toEqual({ rows: [2, 4], columns: 2 });
+        expect(pasteLayout('A1:D4', BLOCK)).toEqual({ rows: [1, 2, 3, 4], columns: 4 });
+        expect(pasteLayout('A1:A4', BLOCK), 'one column wide, it is the corner of the columns').toEqual({ rows: [1, 2, 3, 4], columns: 2 });
+        expect(pasteLayout('A1:C4', BLOCK), 'three columns do not hold two').toEqual({ rows: [1, 2], columns: 2 });
+        expect(pasteLayout('A1:D3', BLOCK)).toEqual({ rows: [1, 2], columns: 2 });
+    });
+
+    it('moves each formula by the way of its own cell, over a filled selection too', () => {
+        const sheet: SheetDto = { cells: { A1: { formula: 'B1' }, A2: { formula: 'B2' }, A3: { formula: 'B3' } } };
+        const hidden = new Set([2]);
+        const block = parseClipboardText(toClipboardText(sheet, 'A1:A3', hidden));
+        const pasted = withPastedBlock(sheet, 'D5', block, { rows: 4, columns: 3 }, undefined, { rows: [5, 6], columns: 1 }, rowsShown(1, 3, hidden));
+        expect([pasted.cells['D5'], pasted.cells['D6']]).toEqual([{ formula: 'E5' }, { formula: 'E6' }]);
+
+        const filled = withPastedBlock(sheet, 'D5', [['=B1']], { rows: 4, columns: 3 }, undefined, pasteLayout('D5:E7', [['=B1']], new Set([6])), [1]);
+        expect([filled.cells['D5'], filled.cells['E5'], filled.cells['D6'], filled.cells['D7'], filled.cells['E7']])
+            .toEqual([{ formula: 'E5' }, { formula: 'F5' }, undefined, { formula: 'E7' }, { formula: 'F7' }]);
     });
 
     it('moves each formula by the way of its own cell, past the hidden rows', () => {
@@ -121,9 +144,9 @@ describe('where a paste lands', () => {
         const block = parseClipboardText(toClipboardText(sheet, 'A1:A3', new Set([2])));
         expect(block).toEqual([['=B1'], ['=B3']]);
 
-        const together = withPastedBlock(sheet, 'D5', block, { rows: 4, columns: 3 }, undefined, [5, 6], [1, 3]);
+        const together = withPastedBlock(sheet, 'D5', block, { rows: 4, columns: 3 }, undefined, { rows: [5, 6], columns: 1 }, [1, 3]);
         expect([together.cells['D5'], together.cells['D6']]).toEqual([{ formula: 'E5' }, { formula: 'E6' }]);
-        const beside = withPastedBlock(sheet, 'D1', block, { rows: 0, columns: 3 }, undefined, [1, 3], [1, 3]);
+        const beside = withPastedBlock(sheet, 'D1', block, { rows: 0, columns: 3 }, undefined, { rows: [1, 3], columns: 1 }, [1, 3]);
         expect([beside.cells['D1'], beside.cells['D2'], beside.cells['D3']]).toEqual([{ formula: 'E1' }, undefined, { formula: 'E3' }]);
     });
 

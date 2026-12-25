@@ -51,6 +51,8 @@ export interface FunctionContext {
     listed(node: FormulaNode, skipHidden: boolean): readonly CellValue[] | null;
     /** The cells an argument names, whole columns to the last row; null when it is no reference. */
     box(node: FormulaNode): CellBox | null;
+    /** The cells from the first one of `node` on, as many and in the same shape as those of `like`; `node` itself where either is no reference. */
+    sized(node: FormulaNode, like: FormulaNode): FormulaNode;
     /** The cell the formula stands in, or null when it is worked out on its own. */
     readonly here: { readonly row: number; readonly column: number } | null;
     /** The time as a serial number, or null where it is not known yet: in a template it is that of the document made from it. */
@@ -494,9 +496,8 @@ function keyOf(criterion: CellValue): string | null {
 /**
  * The cells of `target` where every range meets its criterion: `pairs` are range, criterion, range, criterion.
  *
- *  The ranges must hold the same NUMBER of cells. Excel resizes the short
- * `sum_range` of a `SUMIF` from its top-left corner to match; this engine says
- * `#VALUE!` rather than quietly summing a column that stops early.
+ *  The ranges must hold the same NUMBER of cells, as Excel has it for `SUMIFS`.
+ * What `SUMIF` adds takes the size of what it tests: {@link FunctionContext.sized}.
  */
 export function pickedWhere(
     pairs: readonly FormulaNode[],

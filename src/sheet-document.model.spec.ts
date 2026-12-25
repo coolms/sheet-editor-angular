@@ -29,6 +29,7 @@ import {
     filterColumns,
     isFilterHeader,
     shiftFormula,
+    optionsProblem,
     validationAt,
     validationOptions,
     validationRangeAt,
@@ -44,7 +45,10 @@ import {
     offsetFormula,
     sheetLabel,
     sheetNamesOf,
+    rowsFilterHides,
+    serialiseSheetDocument as stored,
     withAutoFilter,
+    withFiltersKnown,
     withoutAutoFilter,
     withValidation,
     withoutValidation,
@@ -73,6 +77,7 @@ import {
     serialiseSheetDocument,
     SheetDocumentDto,
     SheetDto,
+    SheetValidationDto,
     withMerge,
     withNewSheet,
     withoutMerge,
@@ -81,10 +86,15 @@ import {
     withBold,
     withItalic,
     withColumnWidth,
+    withLineSizes,
     withNumberFormat,
     rowsChanged,
     unfitRows,
+    withSheetMoved,
 } from './sheet-document.model';
+import { choiceKey, countsWithoutFiltered, rowsChosenAway, withoutChoices, withRowsFiltered } from './filter-choices';
+import { evaluateSheet } from './formula/evaluate';
+import { type LookChange, withLookChanged } from './selection-look';
 
 /**
  * The `.dsheet` model the grid editor reads and writes.
@@ -906,6 +916,35 @@ describe('sheet document model', () => {
             expect(withAutoFilter(sheet, 'not a range')).toBe(sheet);
         });
 
+        it('hides the rows under its header, unless it is known to ask for nothing', () => {
+            const sheet: SheetDto = { cells: {}, hiddenRows: [1, 2, 5, 9, 12], autoFilter: 'A1:C9' };
+            const doc = { version: 1, sheets: { Lines: sheet, Notes: { ...sheet }, Plain: { cells: {}, hiddenRows: [2] } } };
+            const hides = (of: SheetDocumentDto): number[][] => Object.values(of.sheets).map(one => [...rowsFilterHides(one)]);
+
+            expect(hides(doc), 'nobody said').toEqual([[2, 5, 9], [2, 5, 9], []]);
+            expect(withFiltersKnown(doc, undefined)).toBe(doc);
+            const known = withFiltersKnown(doc, ['Lines']);
+            expect(hides(known)).toEqual([[2, 5, 9], [], []]);
+            expect([known.sheets['Plain'], stored(known)], 'and it is not written').toEqual([doc.sheets.Plain, stored(doc)]);
+            expect([...rowsFilterHides(withAutoFilter({ cells: {}, hiddenRows: [3] }, 'A1:C9'))], 'a filter just set').toEqual([]);
+        });
+
+        it('shows the rows it hid when it is removed, and none that somebody hid', () => {
+            const sheet: SheetDto = { cells: {}, hiddenRows: [1, 2, 5, 12], autoFilter: 'A1:C9' };
+
+            expect(withoutAutoFilter({ ...sheet, filterHides: true })).toEqual({ cells: {}, hiddenRows: [1, 12] });
+            expect(withoutAutoFilter({ ...sheet, hiddenRows: [2], filterHides: true })).toEqual({ cells: {} });
+            expect(withoutAutoFilter({ ...sheet, filterHides: false })).toEqual({ cells: {}, hiddenRows: [1, 2, 5, 12] });
+            expect(withoutAutoFilter(sheet), 'nobody said').toEqual({ cells: {}, hiddenRows: [1, 2, 5, 12] });
+        });
+
+        it('goes with what is known of it when its rows are deleted', () => {
+            const sheet: SheetDto = { cells: {}, autoFilter: 'A2:C3', filterHides: true };
+            const without = withDeletedRow(withDeletedRow(sheet, 2), 2);
+
+            expect(['autoFilter' in without, 'filterHides' in without]).toEqual([false, false]);
+        });
+
         it('removes the filter by dropping the key, not blanking it', () => {
             const sheet = withAutoFilter({ cells: {} }, 'A1:C9');
 
@@ -1054,6 +1093,67 @@ describe('sheet document model', () => {
             expect(withDeletedRow(TABLE, -1)).toBe(TABLE);
         });
 
+        /** Whatever hangs on a line: the same as one line after the other, which the specs around this one say. */
+        it('takes several lines at once as it takes them one by one', () => {
+            const lines = (n: number): string[] => Array.from({ length: n }, (_, i) => String(i + 1));
+            const cells: Record<string, SheetCellDto> = {};
+            for (const row of lines(9)) {
+                for (const column of ['A', 'B', 'C', 'D', 'E', 'F']) cells[column + row] = { value: column + row, bold: Number(row) % 2 === 0, italic: column > 'C' };
+                cells[`G${row}`] = { formula: `SUM(A${row}:F${row})+SUM($A$3:$C$6)+SUM(B:D)+SUM(4:6)+Data!C5+E9` };
+            }
+            const each = <T>(names: string[], value: (name: string) => T): Record<string, T> => Object.fromEntries(names.map(name => [name, value(name)]));
+            const book: SheetDocumentDto = {
+                version: 1,
+                definedNames: { all: 'Data!$A$4:$D$6', one: 'Data!$C$5' },
+                sheets: {
+                    Sum: { cells: { A1: { formula: 'SUM(Data!A4:C6)+Data!D5+Data!A9' } } },
+                    Data: {
+                        cells, rowHeights: each(lines(9), Number), rowStyles: { 3: { bold: true }, 5: { italic: true } }, hiddenRows: [4, 8],
+                        columnWidths: each(['A', 'C', 'D', 'E'], name => name.charCodeAt(0)), columnStyles: { B: { bold: true }, D: { italic: true } },
+                        hiddenColumns: ['C', 'F'], hiddenColumnsFrom: 'J', columnStylesFrom: { column: 'E', style: { bold: true } },
+                        merges: ['A3:B5', 'C4:C5', 'D2:E8', 'A9:B9'], autoFilter: 'A2:F8',
+                        validations: { 'A4:A6': { type: 'whole', operator: 'between', min: 'C5', max: '9' } as SheetValidationDto, 'D7:D8': { type: 'checkbox' } },
+                        conditionals: { 'A3:C4': [], 'A6:C9': [] }, print: { area: 'A3:D7', titleRows: '3:4', titleColumns: 'C:D', rowBreaks: [3, 6], columnBreaks: [2, 5] },
+                    },
+                },
+            };
+            const again = (n: number, step: (doc: SheetDocumentDto) => SheetDocumentDto): SheetDocumentDto =>
+                Array.from({ length: n }).reduce<SheetDocumentDto>(doc => step(doc), book);
+            for (const axis of ['row', 'column'] as const) {
+                for (let at = 1; at <= 7; at++) {
+                    for (const count of [1, 2, 3, 5]) {
+                        const said = `${count} ${axis}s at ${at}`;
+                        expect(withLineDeleted(book, 'Data', axis, at, count), `${said}, deleted`)
+                            .toEqual(again(count, doc => withLineDeleted(doc, 'Data', axis, at)));
+                        expect(withLineInserted(book, 'Data', axis, at, count), `${said}, inserted`)
+                            .toEqual(again(count, doc => withLineInserted(doc, 'Data', axis, at)));
+                    }
+                }
+            }
+        });
+
+        it('gives new lines the look of the one before them, and none of its words', () => {
+            const sheet: SheetDto = {
+                cells: { A1: { value: 'Item', bold: true }, B1: { formula: 'A1', background: '#ffeeaa', link: 'https://example.test/' }, C1: { value: 'plain' }, A2: { value: '5' } },
+                rowHeights: { 1: 30 }, rowStyles: { 1: { italic: true } }, columnWidths: { A: 20 }, columnStyles: { A: { bold: true } },
+            };
+            const book: SheetDocumentDto = { version: 1, sheets: { S: sheet } };
+            const rows = withLineInserted(book, 'S', 'row', 2, 2).sheets['S'];
+            expect(rows.cells).toEqual({
+                ...sheet.cells, A2: { bold: true }, A3: { bold: true }, B2: { background: '#ffeeaa' }, B3: { background: '#ffeeaa' }, A4: { value: '5' },
+            });
+            expect([rows.rowHeights, rows.rowStyles]).toEqual([{ 1: 30, 2: 30, 3: 30 }, { 1: { italic: true }, 2: { italic: true }, 3: { italic: true } }]);
+            const columns = withLineInserted(book, 'S', 'column', 2).sheets['S'];
+            expect([columns.cells['B1'], columns.cells['B2'], columns.cells['C1'].background]).toEqual([{ bold: true }, undefined, '#ffeeaa']);
+            expect([columns.columnWidths, columns.columnStyles]).toEqual([{ A: 20, B: 20 }, { A: { bold: true }, B: { bold: true } }]);
+            expect(withLineInserted(book, 'S', 'row', 1).sheets['S'].cells['A1'], 'nothing stands before the first').toBeUndefined();
+        });
+
+        it('empties a range but not the rows spared', () => {
+            const cells = { A1: { value: '1' }, A2: { value: '2' }, A3: { value: '3', bold: true } };
+            expect(withClearedRange({ cells }, 'A1:A3', new Set([2])).cells).toEqual({ A2: { value: '2' }, A3: { bold: true } });
+        });
+
         /** Everything a workbook keeps by its row or column goes with that row or column. */
         const LAID_OUT: SheetDto = {
             cells: { B5: { value: '1' }, C2: { formula: 'B5:B9*2', arrayRange: 'C2:C6', arrayResult: '2' } },
@@ -1115,6 +1215,59 @@ describe('sheet document model', () => {
 
             expect(withDeletedRow({ cells: {}, conditionals: { 'A1:A2': [red], 'A1:A3': [blue] } }, 3).conditionals)
                 .toEqual({ 'A1:A2': [red, blue] });
+        });
+
+        describe('a rule that compares with a formula', () => {
+            const book = (value: string, value2?: string): SheetDocumentDto => ({
+                version: 1,
+                sheets: { S: { cells: {}, conditionals: { 'B5:C9': [{ when: 'between', value, value2: value2 ?? '7', bold: true }] } }, Other: { cells: {} } },
+            });
+            const said = (doc: SheetDocumentDto): unknown => Object.entries(doc.sheets['S'].conditionals ?? {}).map(([range, [rule]]) => [range, rule.value, rule.value2]);
+
+            it('moves with the rows and columns', () => {
+                expect(said(withLineInserted(book('=D5*2', '=$F$20'), 'S', 'row', 2, 3))).toEqual([['B8:C12', '=D8*2', '=$F$23']]);
+                expect(said(withLineInserted(book('=D5*2', '=S!$F$20'), 'S', 'column', 5))).toEqual([['B5:C9', '=D5*2', '=S!$G$20']]);
+                expect(said(withLineDeleted(book('=D5*2', '=$F$20'), 'S', 'column', 4))).toEqual([['B5:C9', '=#REF!*2', '=$E$20']]);
+            });
+
+            it('is said of the next cell where the first one goes', () => {
+                expect(said(withLineDeleted(book('=D5', '=$D$5'), 'S', 'row', 5)), 'row 6 compared with D6, and is row 5 now').toEqual([['B5:C8', '=D5', '=#REF!']]);
+                expect(said(withLineDeleted(book('=D5', '=$D$9'), 'S', 'row', 3, 4)), 'row 7 compared with D7, and is row 3 now').toEqual([['B3:C5', '=D3', '=$D$5']]);
+                expect(said(withLineDeleted(book('=D5', '=$H5'), 'S', 'column', 1, 2)), 'column C compared with E, and is A now').toEqual([['A5:A9', '=C5', '=$F5']]);
+                expect(said(withLineDeleted(book('=D5'), 'S', 'row', 6))).toEqual([['B5:C8', '=D5', '7']]);
+            });
+
+            it('keeps to the row above where the range starts at the top', () => {
+                const doc: SheetDocumentDto = { version: 1, sheets: { S: { cells: {}, conditionals: { 'A1:A9': [{ when: 'equal', value: '=A1048576', bold: true }] } } } };
+                const above = (next: SheetDocumentDto): unknown => Object.entries(next.sheets['S'].conditionals!).map(([range, [rule]]) => [range, rule.value]);
+                expect(above(withLineInserted(doc, 'S', 'row', 1))).toEqual([['A2:A10', '=A1']]);
+                expect(above(withLineDeleted(doc, 'S', 'row', 5))).toEqual([['A1:A8', '=A1048576']]);
+                expect(above(withLineInserted(doc, 'S', 'row', 5))).toEqual([['A1:A10', '=A1048576']]);
+                expect(above(withLineDeleted(doc, 'S', 'row', 1)), 'row 2 looked at row 1, which is gone').toEqual([['A1:A8', '=#REF!']]);
+            });
+
+            it('goes with the sheet it points into, on a sheet that does not change itself', () => {
+                const doc = book('=Other!$A$9', '=D5');
+                expect(said(withLineInserted(doc, 'Other', 'row', 1))).toEqual([['B5:C9', '=Other!$A$10', '=D5']]);
+                expect(said(withRenamedSheet(doc, 'Other', 'New one'))).toEqual([['B5:C9', "='New one'!$A$9", '=D5']]);
+                expect(said(withoutSheet(doc, 'Other'))).toEqual([['B5:C9', '=#REF!', '=D5']]);
+            });
+
+            it('leaves a number, a text and a text to look for as they are', () => {
+                const doc: SheetDocumentDto = { version: 1, sheets: { S: { cells: {}, conditionals: { 'B5:B9': [
+                    { when: 'equal', value: 'D5', bold: true }, { when: 'contains', value: '=D5', bold: true },
+                ] } } } };
+                expect(withLineInserted(doc, 'S', 'row', 1).sheets['S'].conditionals!['B6:B10'].map(rule => rule.value)).toEqual(['D5', '=D5']);
+            });
+
+            it('moves the limits of what may be typed the same way', () => {
+                const doc: SheetDocumentDto = { version: 1, sheets: {
+                    S: { cells: {}, validations: { 'B5:B9': { type: 'whole', operator: 'between', min: 'D5', max: 'Other!$A$9' } } }, Other: { cells: {} },
+                } };
+                const limits = (next: SheetDocumentDto): unknown => Object.entries(next.sheets['S'].validations!).map(([range, rule]) => [range, rule.min, rule.max]);
+                expect(limits(withLineDeleted(doc, 'S', 'row', 5))).toEqual([['B5:B8', 'D5', 'Other!$A$9']]);
+                expect(limits(withLineInserted(doc, 'Other', 'row', 1))).toEqual([['B5:B9', 'D5', 'Other!$A$10']]);
+            });
         });
 
         it('moves the formulas of the other sheets, and the names, that point into the sheet', () => {
@@ -1621,6 +1774,18 @@ describe('the look of a cell with no entry of its own', () => {
         expect(paintCell(sheet, 'C3', shownAs('')).bold).toBe(true);
     });
 
+    it('stays under a cell that is held for its link alone', () => {
+        const link = 'https://example.test/';
+        const linked: SheetDto = { ...sheet, cells: { A2: { link }, C1: { link }, A3: { link, plain: true }, B2: { link, italic: true } } };
+
+        expect(cellIn(linked, 'A2')).toEqual({ link, bold: true });
+        expect(paintCell(linked, 'A2', shownAs('')).bold).toBe(true);
+        expect(cellIn(linked, 'C1'), 'no look there to have').toEqual({ link });
+        expect(cellIn(linked, 'A3'), 'its look is the usual one').toEqual({ link, plain: true });
+        expect(cellIn(linked, 'B2'), 'it has a look of its own').toEqual({ link, italic: true });
+        expect(withPastedBlock(linked, 'A2', [['typed']]).cells['A2']).toMatchObject({ value: 'typed', bold: true });
+    });
+
     it('goes with what is typed there', () => {
         const next = withPastedBlock(sheet, 'B2', [['typed']]);
         expect(next.cells['B2']).toEqual({ value: 'typed', bold: true });
@@ -1983,8 +2148,9 @@ describe('a part of a text that states black', () => {
 
 describe('text wider than its cell', () => {
     /** Columns 50 wide; the named ones are taken; four columns are held, and there are twelve. */
-    const row = (taken: number[] = [], widths: Record<number, number> = {}): Row => ({
+    const row = (taken: number[] = [], widths: Record<number, number> = {}, filled: number[] = []): Row => ({
         taken: column => taken.includes(column),
+        filled: column => filled.includes(column),
         width: column => widths[column] ?? 50,
         bounds: column => column <= 4 ? [1, 4] : [5, 12],
     });
@@ -2016,6 +2182,30 @@ describe('text wider than its cell', () => {
 
     it('passes a hidden column', () => {
         expect(run(6, 70, 'left', row([], { 7: 0 }))).toEqual([0, 70, [6, 7, 8]]);
+    });
+
+    it('knows what it stands on, from its left end to its right one, where that is not all the same', () => {
+        const grounds = (column: number, over: number, side: 'left' | 'center' | 'right', of: Row): [number, boolean][] | undefined =>
+            runsOver([{ column, over, side }], of).over.get(column)!.grounds?.map(({ px, filled }) => [px, filled]);
+        expect(grounds(6, 70, 'left', row([], {}, [7]))).toEqual([[50, false], [50, true], [20, false]]);
+        expect(grounds(8, 70, 'right', row([], {}, [8]))).toEqual([[20, false], [50, false], [50, true]]);
+        expect(grounds(8, 70, 'center', row([], { 7: 0 }, [7, 9]))).toEqual([[35, false], [50, false], [35, true]]);
+        expect(grounds(6, 70, 'left', row())).toBeUndefined();
+        expect(grounds(6, 70, 'left', row([], {}, [6, 7, 8]))).toBeUndefined();
+        expect(grounds(6, 70, 'left', row([7], {}, [7])), 'a filled cell it does not reach').toBeUndefined();
+    });
+
+    it('is black over a filled cell and the page\'s colour elsewhere, except where it has a colour of its own', () => {
+        const mixed = { runsOver: () => ({ left: 0, right: 60, grounds: [{ px: 50, filled: false }, { px: 60, filled: true }] }) };
+        const plain = paint({ value: 'one two', runs: [{ text: 'one ' }, { text: 'two', color: '#FF0000' }] }, 'one two', mixed).drawn!;
+        expect(plain.place).toMatchObject({
+            'background-image': 'linear-gradient(to right, var(--cms-text) 0px 50px, #000000 50px 110px)',
+            'background-clip': 'text', '-webkit-text-fill-color': 'transparent',
+        });
+        expect(plain.pieces.map(piece => piece.style['-webkit-text-fill-color'])).toEqual([undefined, '#FF0000']);
+        const own = paint({ value: 'long', color: '#0000FF' }, 'long', mixed).drawn!;
+        expect(own.place).not.toHaveProperty('background-image');
+        expect(own.pieces[0].style).toMatchObject({ color: '#0000FF' });
     });
 
     it('starts from its own side, and never where the cell breaks, shrinks, repeats, turns or spreads it', () => {
@@ -2234,6 +2424,20 @@ describe('where the rows, columns and sheets of a workbook stood in the version 
         return Object.fromEntries(Object.entries(sheets).map(([name, { cells, ...moved }]) => [name, moved]));
     };
 
+    it('says of every sheet that it is new, for a copy nothing of the original is laid over', () => {
+        const { sheets } = asNewSheets(book('S', 'T'));
+        expect(sheets).toEqual({ S: { cells: {}, was: null }, T: { cells: {}, was: null } });
+    });
+
+    it('keeps where the repeated rows of a template come from, whatever is done to its sheets', () => {
+        const doc = { ...book('S', 'T'), bindings: { items: { source: 'dynamic-entity', entity: 'orders' } } };
+        const changed = [
+            withRenamedSheet(doc, 'S', 'U'), withNewSheet(doc, 'U').doc, withoutSheet(doc, 'T'), withSheetMoved(doc, 'T', -1),
+            withLineInserted(doc, 'S', 'row', 1), withLineDeleted(doc, 'S', 'row', 1), asNewSheets(doc),
+        ];
+        expect(changed.map(({ bindings }) => bindings)).toEqual(changed.map(() => doc.bindings));
+    });
+
     it('says nothing when nothing moved, or when it moved and came back', () => {
         const stored = originsOf(book('S'));
         expect(told(['S'], stored, stored)).toEqual({ S: {} });
@@ -2324,5 +2528,262 @@ describe('where the rows, columns and sheets of a workbook stood in the version 
             }
         }
         expect(moves, 'the control: most steps have something to say').toBeGreaterThan(1000);
+    });
+
+    it('moves a sheet past the one shown beside it, whatever is hidden between', () => {
+        const doc = { version: 1, sheets: { A: { cells: {} }, H: { cells: {} }, B: { cells: {} }, C: { cells: {} } }, sheetOrder: ['A', 'H', 'B', 'C'], sheetStates: { H: 'hidden' } } as unknown as SheetDocumentDto;
+        expect(sheetNamesOf(withSheetMoved(doc, 'A', 1))).toEqual(['H', 'B', 'A', 'C']);
+        expect(sheetNamesOf(withSheetMoved(doc, 'B', -1))).toEqual(['B', 'A', 'H', 'C']);
+        expect(withSheetMoved(doc, 'A', -1)).toBe(doc);
+        expect(withSheetMoved(doc, 'C', 1)).toBe(doc);
+        expect(withSheetMoved(doc, 'H', 1), 'one that is not shown').toBe(doc);
+    });
+});
+
+describe('what is chosen in a filter', () => {
+    const LIST: SheetDto = {
+        autoFilter: 'A1:B4',
+        cells: {
+            A1: { value: 'Item' }, B1: { value: 'Price' }, A2: { value: 'pen' }, B2: { value: '10' }, A3: { value: 'ink' }, B3: { value: '20' },
+            A4: { value: 'pen' }, B4: { value: '40' }, B6: { formula: 'SUBTOTAL(9,B2:B4)' }, C6: { formula: 'SUM(B2:B4)' },
+        },
+    };
+    const book = (more: Record<string, SheetDto> = {}, list: SheetDto = LIST): SheetDocumentDto => ({ version: 1, sheets: { List: list, ...more } });
+    const plain = (sheet: SheetDto) => (ref: string): string => sheet.cells[ref]?.value ?? '';
+    const rows = (away: ReadonlyMap<string, ReadonlySet<number>>): unknown => [...away].map(([name, one]) => [name, [...one]]);
+
+    describe('the choices of a filter', () => {
+        it('hide the rows of their own sheet alone', () => {
+            const doc = book({ Other: { ...LIST }, None: { cells: LIST.cells } });
+            const origins = originsOf(doc);
+            const choices = new Map([[choiceKey(origins, 'List', 'A'), new Set(['pen'])]]);
+
+            expect(rows(rowsChosenAway(doc, choices, origins, plain))).toEqual([['List', [2, 4]]]);
+            expect(rows(rowsChosenAway(doc, new Map([[choiceKey(origins, 'None', 'A'), new Set(['pen'])]]), origins, plain)), 'no filter there').toEqual([]);
+            expect(rows(rowsChosenAway(doc, new Map([[choiceKey(origins, 'List', 'A'), new Set(['Item', 'cup'])]]), origins, plain)), 'the header stays').toEqual([]);
+        });
+
+        it('hide a row that any of its columns takes out', () => {
+            const doc = book();
+            const origins = originsOf(doc);
+            const choices = new Map([[choiceKey(origins, 'List', 'A'), new Set(['ink'])], [choiceKey(origins, 'List', 'B'), new Set(['40'])]]);
+
+            expect(rows(rowsChosenAway(doc, choices, origins, plain))).toEqual([['List', [3, 4]]]);
+        });
+
+        it('stay with their column when it moves, and with their sheet when it is renamed', () => {
+            const origins = originsOf(book());
+            const [a, b] = [choiceKey(origins, 'List', 'A'), choiceKey(origins, 'List', 'B')];
+            const moved = withLineMoved(origins, 'List', 'column', 2, 2);
+
+            expect(new Set([a, b]).size).toBe(2);
+            expect([choiceKey(moved, 'List', 'A'), choiceKey(moved, 'List', 'D')]).toEqual([a, b]);
+            expect([a, b]).not.toContain(choiceKey(moved, 'List', 'B'));
+            expect(choiceKey(moved, 'List', 'B')).not.toBe(choiceKey(moved, 'List', 'C'));
+            expect(choiceKey(withLineMoved(origins, 'List', 'column', 1, -1), 'List', 'A')).toBe(b);
+            expect(choiceKey(withSheetNamed(origins, 'List', 'Stock'), 'Stock', 'B')).toBe(b);
+        });
+
+        it('go with their filter, and leave those of another sheet', () => {
+            const origins = originsOf(book({ Other: LIST }));
+            const [here, there] = [choiceKey(origins, 'List', 'B'), choiceKey(origins, 'Other', 'B')];
+            const choices = new Map([[here, new Set(['10'])], [there, new Set(['20'])]]);
+
+            expect([...withoutChoices(choices, origins, 'List', 'A1:B4').keys()]).toEqual([there]);
+        });
+    });
+
+    describe('a total under a filter', () => {
+        const total = (doc: SheetDocumentDto, ref: string, sheet = 'List'): unknown => {
+            const value = evaluateSheet(withRowsFiltered(doc, new Map([['List', new Set([4, 2])]])), sheet).get(ref);
+
+            return value?.kind === 'number' ? value.value : value;
+        };
+
+        it('leaves out the rows chosen away, a plain sum does not', () => {
+            expect([total(book(), 'B6'), total(book(), 'C6')]).toEqual([20, 70]);
+            expect(evaluateSheet(book(), 'List').get('B6')).toMatchObject({ value: 70 });
+        });
+
+        it('does so from another sheet too', () => {
+            expect(total(book({ Sums: { cells: { A1: { formula: 'SUBTOTAL(9,List!B2:B4)' } } } }), 'A1', 'Sums')).toBe(20);
+        });
+
+        it('leaves out what the file hides beside them, and changes the workbook in nothing', () => {
+            const doc = book({}, { ...LIST, hiddenRows: [3], filterHides: false });
+            const before = structuredClone(doc);
+
+            expect(total(doc, 'B6')).toBe(0);
+            expect(doc).toEqual(before);
+        });
+
+        it('is looked for in the formulas of every sheet', () => {
+            const cells = { A1: { value: 'SUBTOTAL(9,B2:B4)' }, A2: { formula: 'SUM(B1:B2)' }, A3: { formula: 'MYSUBTOTAL(1)' } };
+
+            expect(countsWithoutFiltered({ version: 1, sheets: { S: { cells } } })).toBe(false);
+            expect(countsWithoutFiltered({ version: 1, sheets: { S: { cells }, T: { cells: { A1: { formula: '1+subtotal (9,B1:B2)' } } } } })).toBe(true);
+        });
+    });
+});
+
+describe('a look given to a selection', () => {
+    const GRID = { rows: 9, cols: 6, spared: new Set<number>() };
+    const ALL = 'A1:F9';
+    const bold: LookChange = cell => withBold(cell, true);
+    const light: LookChange = cell => withBold(cell, false);
+    const red: LookChange = cell => withStyle(cell, 'color', '#FF0000');
+    /** What a cell looks like, however the sheet says it. */
+    const look = (sheet: SheetDto, ref: string): unknown => {
+        const { plain: _plain, ...rest } = cellIn(sheet, ref) ?? {};
+
+        return rest;
+    };
+    const DRESSED: SheetDto = {
+        cells: { B2: { value: 'x' }, C3: { value: 'y', italic: true }, D3: { italic: true }, E5: { plain: true }, B7: { value: 'z', bold: true } },
+        rowStyles: { 3: { bold: true }, 5: { background: '#FFFF00' } },
+        columnStyles: { B: { bold: true }, D: { color: '#0000FF' } },
+        columnStylesFrom: { column: 'E', style: { italic: true, bold: true } },
+    };
+    const SHEETS: Record<string, SheetDto> = {
+        bare: { cells: { B2: { value: 'x' }, C3: { formula: 'B2' } } },
+        dressed: DRESSED,
+        'dressed to the end from the start': { cells: { A1: { value: '1' } }, columnStylesFrom: { column: 'A', style: { bold: true } } },
+    };
+
+    it('reaches every cell selected and no other, whole lines or not', () => {
+        const refs = refsInRange('A1:F9');
+        for (const [name, sheet] of Object.entries(SHEETS)) {
+            for (const range of ['B2', 'B2:D4', 'B1:B9', 'A1:C9', 'D1:F9', 'E1:E9', 'A3:F3', 'A2:F5', ALL]) {
+                for (const [what, change] of Object.entries({ bold, light, red })) {
+                    const before = JSON.stringify(sheet);
+                    const after = withLookChanged(sheet, range, change, GRID);
+                    const box = range.includes(':') ? range : `${range}:${range}`;
+                    for (const ref of refs) {
+                        const { plain: _plain, ...wanted } = (rangeContains(box, ref) ? change(cellIn(sheet, ref)) : cellIn(sheet, ref)) ?? {};
+                        expect(look(after, ref), `${name}: ${what} on ${range}, ${ref}`).toEqual(wanted);
+                    }
+                    expect(JSON.stringify(sheet), 'the sheet before is left as it was').toBe(before);
+                }
+            }
+        }
+    });
+
+    it('says a whole column or row once, and makes no cells of it', () => {
+        const bare: SheetDto = { cells: { B2: { value: 'x' } } };
+        expect(withLookChanged(bare, 'B1:C9', bold, GRID)).toEqual({
+            cells: { B2: { value: 'x', bold: true } }, columnStyles: { B: { bold: true }, C: { bold: true } },
+        });
+        expect(withLookChanged(bare, 'A4:F4', bold, GRID)).toEqual({ cells: bare.cells, rowStyles: { 4: { bold: true } } });
+        expect(withLookChanged(bare, ALL, bold, GRID)).toEqual({
+            cells: { B2: { value: 'x', bold: true } }, columnStylesFrom: { column: 'A', style: { bold: true } },
+        });
+        for (const range of ['B1:C9', 'A4:F4', ALL]) {
+            expect(withLookChanged(withLookChanged(bare, range, bold, GRID), range, light, GRID), `${range}, and taken back`).toEqual(bare);
+        }
+    });
+
+    it('goes on past the grid for the whole sheet, and the columns never say one twice', () => {
+        for (const [name, sheet] of Object.entries(SHEETS)) {
+            const after = withLookChanged(sheet, ALL, red, GRID);
+            for (const ref of ['Z40', 'B40', 'XFD1048576']) expect(look(after, ref), `${name}, ${ref}`).toMatchObject({ color: '#FF0000' });
+            for (const range of [ALL, 'E1:E9', 'F1:F9', 'B1:B9']) {
+                const { columnStyles, columnStylesFrom } = withLookChanged(sheet, range, red, GRID);
+                const from = columnStylesFrom ? columnToIndex(columnStylesFrom.column) : Infinity;
+                for (const column of Object.keys(columnStyles ?? {})) expect(columnToIndex(column), `${name}: ${range}`).toBeLessThan(from);
+            }
+        }
+        const last = { rows: 9, cols: 16_384, spared: new Set<number>() };
+        expect(withLookChanged({ cells: {}, columnStylesFrom: { column: 'XFD', style: { bold: true } } }, 'XFD1:XFD9', red, last))
+            .toEqual({ cells: {}, columnStyles: { XFD: { bold: true, color: '#FF0000' } } });
+    });
+
+    describe('under a filter', () => {
+        const spared = new Set([3, 4]);
+        const UNDER = { ...GRID, spared };
+        /** As far as DRESSED has entries: B2 to E7. */
+        const filled = (ref: string): boolean => rangeContains('A1:E7', ref);
+
+        it('leaves the rows it hides as they were, and changes the others', () => {
+            for (const range of ['A2:C5', 'B1:B9', 'A1:F9', 'A2:F5', 'F1:F9', 'D1:F9']) {
+                for (const [what, change] of Object.entries({ bold, light, red })) {
+                    const after = withLookChanged(DRESSED, range, change, UNDER);
+                    const lines = range.endsWith('9');
+                    for (const ref of refsInRange('A1:F9')) {
+                        const said = `${what} on ${range}, ${ref}`;
+                        const hidden = spared.has(parseRef(ref)!.row);
+                        // An empty column takes the look whole; one with something in it down to the last entry.
+                        const reached = rangeContains(range, ref) && !hidden && (!lines || filled(ref) || ref.startsWith('F'));
+                        if (hidden && lines && ref.startsWith('F')) {
+                            expect(after.cells[ref], said).toBeUndefined();
+                            continue;
+                        }
+                        const { plain: _plain, ...wanted } = (reached ? change(cellIn(DRESSED, ref)) : cellIn(DRESSED, ref)) ?? {};
+                        expect(look(after, ref), said).toEqual(wanted);
+                    }
+                }
+            }
+        });
+
+        it('writes no cells below or beside what is there', () => {
+            const cells: Record<string, SheetCellDto> = {};
+            for (let row = 1; row <= 100; row++) for (const column of ['A', 'B', 'C']) if ('B' !== column || 1 === row) cells[column + row] = { value: 'x' };
+            const sheet: SheetDto = { autoFilter: 'A1:C110', cells };
+            const grid = { rows: 1000, cols: 26, spared: new Set([5, 6]) };
+            const added = (range: string): number => Object.keys(withLookChanged(sheet, range, bold, grid).cells).length - Object.keys(cells).length;
+
+            expect(added('A1:Z1000'), 'the empty ones of B, and the filter to its end').toBe(97 + 10 * 3);
+            expect(added('B1:B1000')).toBe(97 + 10);
+            expect([added('D1:F1000'), added('A4:Z7'), added('A500:Z900')]).toEqual([0, 0, 0]);
+
+            const all = withLookChanged(sheet, 'A1:Z1000', bold, grid);
+            expect([all.columnStyles, all.columnStylesFrom]).toEqual([undefined, { column: 'D', style: { bold: true } }]);
+            const rows = withLookChanged(sheet, 'A4:Z7', bold, grid);
+            expect([rows.rowStyles, rows.cells['A4'], rows.cells['A5']]).toEqual([{ 4: { bold: true }, 7: { bold: true } }, { value: 'x', bold: true }, { value: 'x' }]);
+        });
+    });
+});
+
+describe('the size of several lines', () => {
+    const SHEET: SheetDto = { cells: {}, columnWidths: { A: 10, C: 12 }, rowHeights: { 2: 30 } };
+
+    it('is one for all of them', () => {
+        expect(withLineSizes(SHEET, 'column', [2, 3, 27], 20).columnWidths).toEqual({ A: 10, B: 20, C: 20, AA: 20 });
+        expect(withLineSizes(SHEET, 'row', [1, 2], 40)).toEqual({ ...SHEET, rowHeights: { 1: 40, 2: 40 } });
+        expect(SHEET.columnWidths, 'the sheet before stays').toEqual({ A: 10, C: 12 });
+    });
+
+    it('is taken back for all of them, and the last leaves nothing behind', () => {
+        expect(withLineSizes(SHEET, 'column', [1, 2], undefined).columnWidths).toEqual({ C: 12 });
+        expect('columnWidths' in withLineSizes(SHEET, 'column', [1, 3], undefined)).toBe(false);
+        expect('rowHeights' in withLineSizes(SHEET, 'row', [2], undefined)).toBe(false);
+    });
+
+    it('is the same sheet when nothing changes or the size is none', () => {
+        for (const same of [
+            withLineSizes(SHEET, 'column', [1], 10), withLineSizes(SHEET, 'column', [2], undefined), withLineSizes(SHEET, 'row', [], 10),
+            withLineSizes(SHEET, 'row', [1, 2], 0), withLineSizes(SHEET, 'column', [1], NaN), withLineSizes(SHEET, 'column', [1], -3),
+        ]) expect(same).toBe(SHEET);
+    });
+});
+
+describe('the options of a dropdown', () => {
+    const said = (length: number): string =>
+        `Excel takes 255 characters of options and these are ${length}. Commas count, and a quote counts twice.`;
+
+    it('takes as many characters as Excel, the commas between them too', () => {
+        expect(optionsProblem(['New', 'Open'])).toBeNull();
+        expect(optionsProblem(['a'.repeat(200), 'b'.repeat(54)])).toBeNull();
+        expect(optionsProblem(['a'.repeat(200), 'b'.repeat(55)])).toBe(said(256));
+    });
+
+    it('counts a quote twice, as the file holds it', () => {
+        expect(optionsProblem(['5" pipe', '6" pipe'])).toBeNull();
+        expect(optionsProblem(['"'.repeat(127)])).toBeNull();
+        expect(optionsProblem(['"'.repeat(128)])).toBe(said(256));
+    });
+
+    it('asks for one, and for none with a comma', () => {
+        expect(optionsProblem([])).toBe('Give at least one option.');
+        expect(optionsProblem(['one', 'two, three'])).toBe('An option cannot contain a comma.');
     });
 });

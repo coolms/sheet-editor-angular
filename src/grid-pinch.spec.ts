@@ -7,10 +7,11 @@ import { NgxsModule, Store } from '@ngxs/store';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
 import { EDITOR_HOST } from '@coolms/ui-angular';
 import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
+import { XLSX_MIME } from './xlsx-content';
 
 /** Two fingers on a spreadsheet scale its grid alone: the cell between them stays there, and the bars keep their size. */
 describe('SheetEditorDialogComponent -- two fingers on the grid', () => {
-    const URL = 'https://api.test/vfs/content?path=%2Fdocs%2Fa.dsheet';
+    const URL = '/api/v1/document/xlsx/content?path=%2Fdocs%2Fa.xlsx';
     let frame: HTMLElement;
 
     beforeEach(() => {
@@ -20,7 +21,7 @@ describe('SheetEditorDialogComponent -- two fingers on the grid', () => {
         TestBed.configureTestingModule({
             imports: [HttpClientTestingModule, SheetEditorDialogComponent, NgxsModule.forRoot([AppConfigState])],
             providers: [
-                { provide: DIALOG_DATA, useValue: { node: { path: '/docs/a.dsheet', name: 'a.dsheet', mimeType: 'application/x-coolms-sheet+json' } } },
+                { provide: DIALOG_DATA, useValue: { node: { path: '/docs/a.xlsx', name: 'a.xlsx', mimeType: XLSX_MIME } } },
                 { provide: EDITOR_HOST, useValue: { readOnly: signal(false), changed: vi.fn(), refused: vi.fn(), register: vi.fn() } },
                 { provide: UserPreferencesService, useValue: { getPageState: () => null, setPageState: (): void => {} } },
             ],
@@ -35,7 +36,7 @@ describe('SheetEditorDialogComponent -- two fingers on the grid', () => {
         root.style.cssText = 'display:block;height:100%';
         frame.appendChild(root);
         fixture.detectChanges();
-        TestBed.inject(HttpTestingController).expectOne(URL).flush({ content: JSON.stringify({ version: 1, sheets: { Sheet1: { cells: { A1: { v: 'x' } } } } }), contentHash: 'v1' });
+        TestBed.inject(HttpTestingController).expectOne(URL).flush({ sheet: { version: 1, sheets: { Sheet1: { cells: { A1: { value: 'x' } } } } }, contentHash: 'v1' });
         fixture.detectChanges();
         const body = root.querySelector<HTMLElement>('.sheet-editor__body')!;
         const bars = (): number[] => ['.sheet-editor__toolbar', '.sheet-editor__footer'].map(s => root.querySelector<HTMLElement>(s)!.offsetHeight);
@@ -56,7 +57,7 @@ describe('SheetEditorDialogComponent -- two fingers on the grid', () => {
 
         expect(root.querySelector<HTMLElement>('.sheet-editor__grid')!.style.transform).toBe('');
         expect(cell().width / before.cell.width, 'laid out after').toBeCloseTo(1.5, 1);
-        expect(root.querySelector('.sheet-editor__zoom-value')!.textContent).toContain('150%');
+        expect(root.querySelector<HTMLSelectElement>('[data-test="cms-editor-statusbar-zoom"]')!.selectedOptions[0]!.textContent).toContain('150%');
         // The point held, 10 and 5 into the cell, is now 15 and 7.5 into it, and still between the fingers.
         expect(Math.abs(cell().left + 15 - at.x)).toBeLessThan(3);
         expect(Math.abs(cell().top + 7.5 - at.y)).toBeLessThan(3);

@@ -7,6 +7,7 @@
  * question about tokens, not about a finished parse tree. A formula being typed
  * is usually not parseable yet; it is always tokenisable.
  */
+import { isOnASheet } from '../sheet-document.model';
 import { FORMULA_ERRORS, type FormulaError } from './values';
 
 export type TokenKind =
@@ -41,6 +42,12 @@ const OPERATORS = ['<>', '<=', '>=', '+', '-', '*', '/', '^', '&', '=', '<', '>'
  * `referencesIn()`, which highlights whatever this calls a reference.
  */
 const REF = /^\$?([A-Za-z]{1,3})\$?([1-9]\d*)(?![\w.(])/;
+/** The reference at the start of this; null for one past the last column or row, `YTD2024`, which is a name. */
+const refAt = (text: string): RegExpExecArray | null => {
+    const ref = REF.exec(text);
+
+    return null === ref || isOnASheet(ref[0]) ? ref : null;
+};
 /** Whole columns or rows: `A:C`, `$A:$A`, `5:6`. */
 const LINES = /^(?:\$?([A-Za-z]{1,3}):\$?([A-Za-z]{1,3})|\$?([1-9]\d*):\$?([1-9]\d*))(?![\p{L}\p{N}_.($!:])/u;
 /** A bare name, in any alphabet: a function, `TRUE`/`FALSE`, or one the workbook defines. */
@@ -122,7 +129,7 @@ export function tokenise(input: string): Token[] {
         const prefix = SHEET_PREFIX.exec(rest);
         if (prefix) {
             const after = rest.slice(prefix[0].length);
-            const ref = REF.exec(after);
+            const ref = refAt(after);
             const lines = LINES.exec(after);
             if (lines) {
                 const sheet = (prefix[1] ?? prefix[2] ?? '').replace(/''/gu, "'");
@@ -143,7 +150,7 @@ export function tokenise(input: string): Token[] {
             }
         }
 
-        const ref = REF.exec(rest);
+        const ref = refAt(rest);
         if (ref) {
             out.push({ kind: 'ref', text: (ref[1] + ref[2]).toUpperCase(), start: i });
             i += ref[0].length;

@@ -1,16 +1,20 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, ElementRef, Injector, NgZone, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { CdkConnectedOverlay, type ConnectedPosition } from '@angular/cdk/overlay';
+import { SheetTabsComponent, type SheetCommand } from './sheet-tabs.component';
+import { SheetToolMenuComponent } from './sheet-tool-menu.component';
 import { CdkScrollable } from '@angular/cdk/scrolling';
 import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
-import { EDITOR_HOST, HostedSaveRefused } from '@coolms/ui-angular';
+import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, HostedSaveRefused } from '@coolms/ui-angular';
 import { drawPinchOf } from './grid-pinch';
 import { followPagePinch, type PinchCame } from '@coolms/ui-client';
 import { Store } from '@ngxs/store';
-import { AppConfigState, FloatingMenus, refusalWords, UserPreferencesService } from '@coolms/core-angular';
-import { evaluateSheet } from './formula/evaluate';
+import { AppConfigState, FloatingMenus, refusalWords } from '@coolms/core-angular';
+import { choiceKey, countsWithoutFiltered, rowsChosenAway, withoutChoices, withRowsFiltered, type FilterChoices } from './filter-choices';
+import { countsTheSame, sameRowsAway } from './formula/counted';
+import { evaluateSheet, sheetValues, withoutOldResults, withResultsKnown } from './formula/evaluate';
 import { displayValue, type CellValue } from './formula/values';
 import { functionsByCategory, type FormulaFunction } from './formula/functions';
 import {
@@ -27,17 +31,17 @@ import {
     findMatches, nextMatch, withReplacedAll, withReplacedIn, type FindOptions,
 } from './find-replace';
 import {
-    CONDITIONAL_WHENS, conditionalsAt, lookFor, needsSecondValue, needsValue,
+    comparedProblem, CONDITIONAL_WHENS, type ConditionalDto, conditionalsAt, needsSecondValue, needsValue, ruleLooks,
     withConditional, withoutConditional, type ConditionalWhen,
 } from './conditional';
 import {
-    breaksLines, type CellPaint, fontStack, LINE, linePx, paintCell, piecesOf, roomBeside, runningSide, scriptScale, type ShownKind,
+    breaksLines, type CellPaint, fontStack, isFilled, LINE, linePx, paintCell, piecesOf, roomBeside, runningSide, scriptScale, type ShownKind,
     standingPx, UNPAINTED,
 } from './cell-look';
+import { otherInWords } from './conditional-kinds';
 import { runsOver, type RunsOver, type WideCell } from './running-text';
-import {
-    pasteOffset, pastedRange, pastedRows, parseClipboardText, rangeCorner, rowsShown, copiedCells, clipboardTextOf, isSameClipboardText,
-} from './clipboard';
+import { parseClipboardText, pasteLayout, pasteOffset, rangeCorner, rowsShown, copiedCells, clipboardTextOf, isSameClipboardText } from './clipboard';
+import { type LookChange, withLookChanged } from './selection-look';
 import {
     applyCompletion, argumentLabel, helperAt, pointInsertAt, referencesIn, signatureParts, type HelperState,
 } from './formula/helper';
@@ -61,6 +65,7 @@ import {
     filterColumns,
     frozenAt,
     withFreeze,
+    withSheetMoved,
     gridExtent,
     indexToColumn,
     inputToCell,
@@ -71,6 +76,7 @@ import {
     type MergeBox,
     mergeCovering,
     NUMBER_FORMATS,
+    optionsProblem,
     parseRange,
     parseRef,
     parseSheetDocument,
@@ -89,13 +95,13 @@ import {
     validationOptions,
     validationRangeAt,
     withBold,
-    withColumnWidth,
+    withLineSizes,
     withItalic,
     sheetLookup,
     withMerge,
-    withRowHeight,
     withBorderPreset,
     withAutoFilter,
+    withFiltersKnown,
     withClearedRange,
     withStyle,
     withValidation,
@@ -107,6 +113,7 @@ import {
     withNewSheet,
     withNumberFormat,
     withoutAutoFilter,
+    withoutFiltersKnown,
     withoutMerge,
     withoutSheet,
     withRenamedSheet,
@@ -172,9 +179,6 @@ const ARROWS: Readonly<Record<string, Step | undefined>> = {
 /** Keys held down with another: on their own they are no key yet. */
 const HELD_KEYS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Meta', 'Alt', 'AltGraph']);
 
-/** The page-state entry, in the person's remembered UI state, that keeps the spreadsheet editor's choices. */
-export const SHEET_EDITOR_STATE = 'sheetEditor';
-
 /** What a save writes a sheet in that names no font: the writer's own, as Excel's. */
 const SAVED_FONT = { family: 'Calibri', size: 11 } as const;
 
@@ -215,10 +219,26 @@ interface SheetStep {
     readonly origins: SheetOrigins;
 }
 
+/** How far the pointer goes on the screen before a press on an edge is a drag. */
+const DRAG_BEGINS_PX = 2;
+/** The widest a column can be in Excel, in characters. */
+const WIDEST_COLUMN = 255;
+/** The most a number with no format of its own shows, as in Excel: a column is never fitted to more. */
+const GENERAL_CHARACTERS = 11;
+
+/** What a filter's list calls a cell: its text, or what its formula gives. */
+function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<string, CellValue>): string {
+    const cell = sheet?.cells[ref];
+    const value = undefined === cell?.formula ? undefined : values.get(ref);
+
+    return undefined === value || 'unresolved' === value.kind ? cellToInput(cell) : displayValue(value);
+}
+
 @Component({
     selector: 'app-sheet-editor',
     standalone: true,
-    imports: [CmsLoaderComponent, NgStyle, NgTemplateOutlet, CdkConnectedOverlay, CdkScrollable],
+    imports: [CmsLoaderComponent, NgStyle, NgTemplateOutlet, CdkConnectedOverlay, CdkScrollable, CmsToolbarRowComponent, CmsToolbarEntryDirective,
+        CmsEditorStatusbarComponent, SheetToolMenuComponent, SheetTabsComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     // On the HOST, not the document: the shortcut belongs to this dialog while
     // it holds focus, and a document listener would keep firing after it
@@ -232,6 +252,7 @@ interface SheetStep {
         <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()" [class.sheet-editor--editing]="editingNow()"
              [class.sheet-editor--hosted]="editorHost !== null"
              [attr.inert]="editorHost !== null && saving() ? '' : null">
+            @if (editorHost === null) {
             <div class="sheet-editor__header">
                 <span class="sheet-editor__title" [title]="titleTip()">
                     <i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i>
@@ -239,85 +260,14 @@ interface SheetStep {
                     @if (location(); as where) {
                         <span class="sheet-editor__where">{{ where }}</span>
                     }
-                    <!-- Always rendered, not only when a second sheet exists: it
-                         is now the surface that CREATES the second one, so
-                         hiding it at one sheet hid the way out of one sheet. -->
-                    <select class="cms-input sheet-editor__sheet-pick"
-                            aria-label="Active sheet"
-                            [value]="activeSheet()"
-                            (change)="selectSheet($any($event.target).value)">
-                        @for (name of shownSheets(); track name) {
-                            <option [value]="name" [selected]="name === activeSheet()">{{ name }}</option>
-                        }
-                    </select>
-                    <button class="cms-btn cms-btn-sm" title="Add sheet" (click)="addSheet()">
-                        <i class="bi bi-plus-lg"></i>
-                    </button>
-                    <button class="cms-btn cms-btn-sm" title="Rename sheet" (click)="renameSheet()">
-                        <i class="bi bi-pencil"></i>
-                    </button>
-                    <button class="cms-btn cms-btn-sm"
-                            title="Delete sheet"
-                            [disabled]="!canDeleteSheet()"
-                            (click)="deleteSheet()">
-                        <i class="bi bi-trash"></i>
-                    </button>
-                    <button class="cms-btn cms-btn-sm"
-                            title="Hide sheet"
-                            aria-label="Hide sheet"
-                            [disabled]="!canDeleteSheet() || readOnly()"
-                            (click)="hideSheet()">
-                        <i class="bi bi-eye-slash"></i>
-                    </button>
-                    <button class="cms-btn cms-btn-sm" #unhideButton
-                            title="Unhide sheet"
-                            aria-label="Unhide sheet"
-                            aria-haspopup="menu"
-                            [attr.aria-expanded]="unhideOpen()"
-                            [disabled]="0 === hiddenSheets().length || readOnly()"
-                            (click)="unhideOpen.set(!unhideOpen())">
-                        <i class="bi bi-eye"></i>
-                    </button>
-                    @if (unhideOpen()) {
-                        <ng-template cdkConnectedOverlay
-                                     [cdkConnectedOverlayOrigin]="unhideButton"
-                                     [cdkConnectedOverlayOpen]="true"
-                                     [cdkConnectedOverlayPositions]="cellMenuPositions"
-                                     [cdkConnectedOverlayPush]="true"
-                                     (overlayOutsideClick)="closeUnhide($event, unhideButton)"
-                                     (detach)="unhideOpen.set(false)">
-                            <div class="sheet-editor__context sheet-editor__context--sheets" role="menu" aria-label="Unhide sheet">
-                                @for (name of hiddenSheets(); track name) {
-                                    <button type="button" role="menuitem" class="sheet-editor__option"
-                                            (click)="unhideSheet(name)">{{ name }}</button>
-                                }
-                            </div>
-                        </ng-template>
-                    }
                 </span>
                 <div class="sheet-editor__actions">
-                    @if (dirty()) {
-                        <span class="sheet-editor__dirty">unsaved changes</span>
-                    }
-                    <button class="cms-btn cms-btn-sm"
-                            type="button"
-                            title="Undo (Ctrl+Z)"
-                            aria-label="Undo"
-                            [disabled]="undoDepth() === 0"
-                            (click)="undo()">
-                        <i class="bi bi-arrow-counterclockwise"></i>
+                    <button class="cms-btn cms-btn-primary cms-btn-sm" type="button"
+                            [disabled]="saving() || !dirty()"
+                            (click)="save()">
+                        {{ saving() ? 'Saving…' : 'Save' }}
                     </button>
-                    <button class="cms-btn cms-btn-sm"
-                            type="button"
-                            title="Redo (Ctrl+Y)"
-                            aria-label="Redo"
-                            [disabled]="redoDepth() === 0"
-                            (click)="redo()">
-                        <i class="bi bi-arrow-clockwise"></i>
-                    </button>
-                    <!-- Hosted, the page is the editor's whole space and its bar closes it. -->
-                    @if (editorHost === null) {
-                    <button class="cms-btn cms-btn-sm"
+                    <button class="cms-btn cms-btn-sm" type="button"
                             [title]="fullScreen() ? 'Exit full screen (F11)' : 'Full screen (F11)'"
                             [attr.aria-pressed]="fullScreen()"
                             aria-label="Full screen"
@@ -326,376 +276,384 @@ interface SheetStep {
                            [class.bi-arrows-fullscreen]="!fullScreen()"
                            [class.bi-fullscreen-exit]="fullScreen()"></i>
                     </button>
-                    <button class="cms-btn cms-btn-sm" (click)="close()">
-                        <i class="bi bi-x-lg"></i>
+                    <button class="cms-btn cms-btn-sm" type="button" title="Close" aria-label="Close" (click)="close()">
+                        <i class="bi bi-x-lg" aria-hidden="true"></i>
                     </button>
-                    }
                 </div>
             </div>
+            }
 
-            <!-- One row: the controls that do not fit wait behind "...", which shows them below until closed. -->
-            <div #toolbar class="sheet-editor__toolbar" [class.sheet-editor__toolbar--open]="toolsOpen()"
-                 [hidden]="readOnly()">
-                <span class="sheet-editor__active">{{ activeRef() || '—' }}</span>
-                <label class="sheet-editor__tool">
-                    Format
-                    <!-- Selection is expressed per-OPTION, not as [value] on the
-                         select. A [value] binding is applied before the @if
-                         below has attached the custom option, so the browser
-                         finds no match and resets to '' — which showed a
-                         hand-written currency code as "General" and would have
-                         overwritten it on the next toolbar use. -->
-                    <select class="cms-input sheet-editor__format"
-                            title="Text (&#64;) keeps a value from becoming a number."
-                            [disabled]="!activeRef()"
-                            (change)="applyFormat($any($event.target).value)">
-                        @for (option of formats; track option.label) {
-                            <option [value]="option.code ?? ''"
-                                    [selected]="(activeFormat() ?? '') === (option.code ?? '')">
-                                {{ option.label }}
-                            </option>
-                        }
-                        @if (hasCustomFormat()) {
-                            <!-- A code the menu does not list, shown verbatim so an
-                                 author who hand-wrote it in the JSON can SEE it
-                                 rather than have it read as General and lost on the
-                                 next unrelated change. -->
-                            <option [value]="activeFormat()" [selected]="true">Custom: {{ activeFormat() }}</option>
-                        }
-                    </select>
-                </label>
-                <button class="cms-btn cms-btn-sm"
-                        title="Bold"
-                        [class.cms-btn-primary]="activeBold()"
-                        [disabled]="!activeRef()"
-                        (click)="toggleBold()">
-                    <i class="bi bi-type-bold"></i>
-                </button>
-                <button class="cms-btn cms-btn-sm"
-                        title="Italic"
-                        [class.cms-btn-primary]="activeItalic()"
-                        [disabled]="!activeRef()"
-                        (click)="toggleItalic()">
-                    <i class="bi bi-type-italic"></i>
-                </button>
-                <label class="sheet-editor__tool">
-                    Font
-                    <!-- Per-OPTION selection, like Format above and for the same
-                         reason: a [value] binding resolves before @for has
-                         attached the options and silently falls back to ''. -->
-                    <select class="cms-input sheet-editor__font"
-                            [disabled]="!activeRef()"
-                            (change)="applyFamily($any($event.target).value)">
-                        @for (family of familiesOffered(); track family) {
-                            <option [value]="family" [selected]="activeFamily() === family">{{ family }}</option>
-                        }
-                    </select>
-                </label>
-                <input class="cms-input sheet-editor__size"
-                       type="number" min="1" max="409" step="0.5"
-                       aria-label="Font size in points"
-                       [disabled]="!activeRef()"
-                       [value]="activeSize()"
-                       (change)="applySize($any($event.target))" />
-                <label class="sheet-editor__tool" title="Text colour">
-                    <i class="bi bi-fonts"></i>
-                    <input class="sheet-editor__swatch"
-                           type="color"
-                           aria-label="Text colour"
-                           [disabled]="!activeRef()"
-                           [value]="activeStyle('color') || '#000000'"
-                           (change)="applyStyle('color', $any($event.target).value)" />
-                </label>
-                <label class="sheet-editor__tool" title="Fill colour">
-                    <i class="bi bi-paint-bucket"></i>
-                    <input class="sheet-editor__swatch"
-                           type="color"
-                           aria-label="Fill colour"
-                           [class.sheet-editor__swatch--none]="activeStyle('background') === ''"
-                           [disabled]="!activeRef()"
-                           [value]="activeStyle('background') || '#ffffff'"
-                           (change)="applyStyle('background', $any($event.target).value)" />
-                </label>
-                <!-- Clears BOTH colours. A colour input cannot express "none" —
-                     it always reports a colour — so without this an author who
-                     shaded a cell could never unshade it. -->
-                <button class="cms-btn cms-btn-sm"
-                        title="Clear colours"
-                        [disabled]="!activeRef()"
-                        (click)="clearColours()">
-                    <i class="bi bi-eraser"></i>
-                </button>
-                @for (option of alignments; track option.value) {
-                    <button class="cms-btn cms-btn-sm"
-                            [title]="option.label"
-                            [class.cms-btn-primary]="activeStyle('align') === option.value"
-                            [disabled]="!activeRef()"
-                            (click)="applyStyle('align', option.value)">
-                        <i class="bi" [class]="option.icon"></i>
-                    </button>
-                }
-                <!-- Wrap sits BEFORE the vertical buttons on purpose: it is what
-                     makes a row taller than its text, and a vertical alignment
-                     has nothing to do until something has. -->
-                <button class="cms-btn cms-btn-sm"
-                        title="Wrap text"
-                        [class.cms-btn-primary]="activeWrap()"
-                        [disabled]="!activeRef()"
-                        (click)="toggleWrap()">
-                    <i class="bi bi-text-wrap"></i>
-                </button>
-                <!-- A text field, not a toggle: it carries an address, a place in
-                     the workbook, or a token that becomes one. Clearing the box
-                     removes the link. One a cell cannot have is refused here and
-                     stays in the box to be put right: a save would drop it
-                     without a word. -->
-                <input class="cms-input cms-input-sm sheet-editor__link"
-                       autocorrect="off" autocapitalize="off" spellcheck="false"
-                       type="text"
-                       [title]="linkRefused()?.why ?? linkHint"
-                       placeholder="Link"
-                       aria-label="Link"
-                       data-test="cell-link"
-                       [disabled]="!activeRef()"
-                       [attr.aria-invalid]="linkRefused() === null ? null : true"
-                       [value]="linkRefused()?.typed ?? activeStyle('link')"
-                       (change)="applyLink($any($event.target))" />
-                @for (option of verticalAlignments; track option.value) {
-                    <button class="cms-btn cms-btn-sm"
-                            [title]="option.label"
-                            [class.cms-btn-primary]="activeStyle('valign') === option.value"
-                            [disabled]="!activeRef()"
-                            (click)="applyStyle('valign', option.value)">
-                        <i class="bi" [class]="option.icon"></i>
-                    </button>
-                }
-                <label class="sheet-editor__tool">
-                    Width
-                    <!-- Bound with [value] rather than per-option like the format
-                         select above: this is a plain number input with no
-                         dynamically-added children, so nothing can attach after
-                         the binding is applied. -->
-                    <input class="cms-input sheet-editor__width"
-                           type="number" min="1" step="0.5"
-                           placeholder="auto"
-                           [attr.aria-label]="'Width of column ' + (activeColumn() || '—')"
-                           [disabled]="!activeRef()"
-                           [value]="activeWidth()"
-                           (change)="applyWidth($any($event.target).value)" />
-                </label>
-                <button class="cms-btn cms-btn-sm"
-                        [class.cms-btn-primary]="mergeAtActive()"
-                        [disabled]="!canMerge() && !mergeAtActive()"
-                        [title]="mergeAtActive() ? 'Unmerge ' + mergeAtActive() : 'Merge ' + (selectionRange() ?? '')"
-                        (click)="toggleMerge()">
-                    <i class="bi" [class.bi-union]="!mergeAtActive()" [class.bi-subtract]="mergeAtActive()"></i>
-                    {{ mergeAtActive() ? 'Unmerge' : 'Merge' }}
-                </button>
-                <button class="cms-btn cms-btn-sm"
-                        [class.cms-btn-primary]="activeFilter()"
-                        [disabled]="!canFilter()"
-                        [title]="activeFilter()
-                            ? 'Remove the filter on ' + activeFilter()
-                            : 'Filter ' + (selectionRange() ?? '') + ' — its top row becomes the header'"
-                        (click)="toggleFilter()">
-                    <i class="bi" [class.bi-funnel]="!activeFilter()" [class.bi-funnel-fill]="activeFilter()"></i>
-                    {{ activeFilter() ? 'Remove filter' : 'Filter' }}
-                </button>
-                <button class="cms-btn cms-btn-sm"
-                        [class.cms-btn-primary]="namesOpen()"
-                        [title]="'Name ' + (selectionRange() ?? activeRef())
-                            + ' so a total can refer to it by name and follow it when rows are generated'"
-                        (click)="toggleNames()">
-                    <i class="bi bi-bookmark"></i>
-                    Names
-                </button>
-                <button class="cms-btn cms-btn-sm"
-                        type="button"
-                        title="Colour cells by what is in them"
-                        aria-label="Conditional formatting"
-                        [class.cms-btn-primary]="rulesOpen()"
-                        [disabled]="!activeRef()"
-                        (click)="toggleRules()">
-                    <i class="bi bi-palette"></i>
-                </button>
-                <button class="cms-btn cms-btn-sm"
-                        type="button"
-                        title="Find and replace (Ctrl+F)"
-                        aria-label="Find and replace"
-                        [class.cms-btn-primary]="findOpen()"
-                        (click)="toggleFind()">
-                    <i class="bi bi-search"></i>
-                </button>
-                <button class="cms-btn cms-btn-sm"
-                        type="button"
-                        [class.cms-btn-primary]="isFrozen()"
-                        [disabled]="!activeRef() && !isFrozen()"
-                        [title]="isFrozen()
-                            ? 'Unfreeze the panes'
-                            : 'Freeze the rows above and the columns left of ' + (activeRef() || 'the selected cell')"
-                        (click)="toggleFreeze()">
-                    <i class="bi" [class.bi-pin-angle]="!isFrozen()" [class.bi-pin-angle-fill]="isFrozen()"></i>
-                    {{ isFrozen() ? 'Unfreeze' : 'Freeze' }}
-                </button>
-                <!-- A button and a palette rather than a <select>, for two
-                     reasons reported within a minute of each other: a list of
-                     words cannot DRAW a border, and a control that resets to
-                     its placeholder cannot say which one the cells already
-                     carry. Its own mousedown is swallowed so opening the
-                     palette does not read as a click outside it. -->
-                <div class="sheet-editor__tool sheet-editor__borders"
-                     (mousedown)="$any($event).stopPropagation()">
-                    <button class="cms-btn cms-btn-sm"
-                            type="button"
-                            title="Rule the edges of the selected cells"
-                            aria-label="Borders"
-                            [attr.aria-expanded]="borderMenuOpen()"
-                            [class.cms-btn-primary]="borderMenuOpen()"
-                            [disabled]="!activeRef()"
-                            (click)="toggleBorderMenu()">
-                        <i class="bi bi-border-all"></i>
-                        Borders
-                        <i class="bi bi-caret-down-fill"></i>
-                    </button>
-                    @if (borderMenuOpen()) {
-                        <div class="sheet-editor__border-menu"
-                             role="group"
-                             aria-label="Borders"
-                             (keydown)="onBorderMenuKey($event)">
-                            <!-- Pressed marks what the SELECTION already has,
-                                 which is the half a select could not show. -->
-                            <div class="sheet-editor__border-row">
-                                @for (shape of borderShapes; track shape.value) {
-                                    <button class="cms-btn cms-btn-sm"
-                                            type="button"
-                                            [title]="shape.label"
-                                            [attr.aria-label]="shape.label"
-                                            [attr.aria-pressed]="borderState().preset === shape.value"
-                                            [class.cms-btn-primary]="borderState().preset === shape.value"
-                                            (click)="applyBorders(shape.value)">
-                                        <i [class]="'bi ' + shape.icon"></i>
-                                    </button>
-                                }
-                            </div>
-                            <div class="sheet-editor__border-row">
-                                @for (side of borderSides; track side.value) {
-                                    <button class="cms-btn cms-btn-sm"
-                                            type="button"
-                                            [title]="side.label"
-                                            [attr.aria-label]="side.label"
-                                            [attr.aria-pressed]="borderState().preset === side.value"
-                                            [class.cms-btn-primary]="borderState().preset === side.value"
-                                            (click)="applyBorders(side.value)">
-                                        <i [class]="'bi ' + side.icon"></i>
-                                    </button>
-                                }
-                            </div>
+            <!-- One row: what does not fit waits behind "...", which opens it over the sheet. -->
+            <div class="sheet-editor__toolbar" [hidden]="readOnly()">
+                <span class="sheet-editor__active">{{ activeRef() || '-' }}</span>
+                <cms-toolbar-row class="sheet-editor__row" label="Format">
+                    <ng-template cmsToolbarEntry="history">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <button class="cms-btn cms-btn-sm"
+                                    type="button"
+                                    title="Undo (Ctrl+Z)"
+                                    aria-label="Undo"
+                                    [disabled]="undoDepth() === 0 && !editingNow()"
+                                    (click)="undo()">
+                                <i class="bi bi-arrow-counterclockwise"></i>
+                            </button>
+                            <button class="cms-btn cms-btn-sm"
+                                    type="button"
+                                    title="Redo (Ctrl+Y)"
+                                    aria-label="Redo"
+                                    [disabled]="redoDepth() === 0"
+                                    (click)="redo()">
+                                <i class="bi bi-arrow-clockwise"></i>
+                            </button>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="font">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
                             <label class="sheet-editor__tool">
-                                Line
-                                <!-- Per-OPTION selection, not [value] on the
-                                     select: the same lesson the Format control
-                                     records one screen up. -->
-                                <select class="cms-input sheet-editor__insert"
-                                        aria-label="Border line"
-                                        (change)="borderStyle.set($any($event.target).value)">
-                                    @for (line of borderLines; track line.value) {
-                                        <option [value]="line.value"
-                                                [selected]="line.value === borderStyle()">{{ line.label }}</option>
+                                <!-- Per-OPTION selection, like the number format and for the same
+                                     reason: a [value] binding resolves before @for has
+                                     attached the options and silently falls back to ''. -->
+                                <select class="cms-input sheet-editor__font" title="Font" aria-label="Font"
+                                        [disabled]="!activeRef()"
+                                        (change)="applyFamily($any($event.target).value)">
+                                    @for (family of familiesOffered(); track family) {
+                                        <option [value]="family" [selected]="activeFamily() === family">{{ family }}</option>
                                     }
                                 </select>
                             </label>
-                            <label class="sheet-editor__tool">
-                                Colour
+                            <input class="cms-input sheet-editor__size"
+                                   type="number" min="1" max="409" step="0.5"
+                                   aria-label="Font size in points"
+                                   [disabled]="!activeRef()"
+                                   [value]="activeSize()"
+                                   (change)="applySize($any($event.target))" />
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="text">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <button class="cms-btn cms-btn-sm"
+                                    title="Bold"
+                                    [class.cms-btn-primary]="activeBold()"
+                                    [disabled]="!activeRef()"
+                                    (click)="toggleBold()">
+                                <i class="bi bi-type-bold"></i>
+                            </button>
+                            <button class="cms-btn cms-btn-sm"
+                                    title="Italic"
+                                    [class.cms-btn-primary]="activeItalic()"
+                                    [disabled]="!activeRef()"
+                                    (click)="toggleItalic()">
+                                <i class="bi bi-type-italic"></i>
+                            </button>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="colour">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <label class="sheet-editor__tool" title="Text colour">
+                                <i class="bi bi-fonts"></i>
                                 <input class="sheet-editor__swatch"
                                        type="color"
-                                       aria-label="Border colour"
-                                       [value]="borderColour()"
-                                       (change)="borderColour.set($any($event.target).value)" />
+                                       aria-label="Text colour"
+                                       [disabled]="!activeRef()"
+                                       [value]="activeStyle('color') || '#000000'"
+                                       (change)="applyStyle('color', $any($event.target).value)" />
                             </label>
-                        </div>
-                    }
-                </div>
-                <label class="sheet-editor__tool" title="Insert a form element into the selected cells">
-                    Form
-                    <!-- Resets to '' after every choice, so it reads "Form
-                         element" rather than showing a stale pick as if it
-                         were the cell's current state. -->
-                    <select class="cms-input sheet-editor__insert"
-                            aria-label="Insert form element"
-                            [disabled]="!activeRef()"
-                            (change)="insertControl($any($event.target).value); $any($event.target).value = ''">
-                        <option value="" selected>Form element…</option>
-                        <option value="list">Dropdown…</option>
-                        <option value="checkbox">Checkbox</option>
-                        @if (validationAtActive()) {
-                            <option value="remove">Remove</option>
-                        }
-                    </select>
-                </label>
-                <!-- The catalogue, browsable. Type-ahead only helps an
-                     author who already knows the name; SUMIF cannot be
-                     discovered by typing SUMIF. Same data as the helper popup
-                     -- functionsByCategory() derives from the one list -- so
-                     the two can never offer different functions. -->
-                <div class="sheet-editor__tool sheet-editor__functions"
-                     (mousedown)="$any($event).stopPropagation()">
-                    <button class="cms-btn cms-btn-sm"
-                            type="button"
-                            title="Insert a function"
-                            aria-label="Functions"
-                            [attr.aria-expanded]="functionMenuOpen()"
-                            [class.cms-btn-primary]="functionMenuOpen()"
-                            [disabled]="!activeRef()"
-                            (click)="toggleFunctionMenu()">
-                        <span class="sheet-editor__sigma">&#931;</span>
-                        <i class="bi bi-caret-down-fill"></i>
-                    </button>
-                    @if (functionMenuOpen()) {
-                        <div class="sheet-editor__function-menu"
-                             role="group"
-                             aria-label="Functions"
-                             (keydown)="onFunctionMenuKey($event)">
-                            <input class="cms-input sheet-editor__function-search"
-                                   type="search"
-                                   autocomplete="off"
-                                   placeholder="Search functions"
-                                   aria-label="Search functions"
-                                   [value]="functionQuery()"
-                                   (input)="functionQuery.set($any($event.target).value)" />
-                            <div class="sheet-editor__function-list">
-                                @for (shelf of functionShelves(); track shelf.category) {
-                                    <div class="sheet-editor__function-shelf">{{ shelf.category }}</div>
-                                    @for (fn of shelf.functions; track fn.name) {
-                                        <button class="sheet-editor__option sheet-editor__function"
-                                                type="button"
-                                                [title]="fn.signature"
-                                                (click)="insertFunction(fn)">
-                                            <span class="sheet-editor__function-name">{{ fn.name }}</span>
-                                            <span class="sheet-editor__function-summary">{{ fn.summary }}</span>
-                                        </button>
+                            <label class="sheet-editor__tool" title="Fill colour">
+                                <i class="bi bi-paint-bucket"></i>
+                                <input class="sheet-editor__swatch"
+                                       type="color"
+                                       aria-label="Fill colour"
+                                       [class.sheet-editor__swatch--none]="activeStyle('background') === ''"
+                                       [disabled]="!activeRef()"
+                                       [value]="activeStyle('background') || '#ffffff'"
+                                       (change)="applyStyle('background', $any($event.target).value)" />
+                            </label>
+                            <button class="cms-btn cms-btn-sm"
+                                    title="Clear colours"
+                                    [disabled]="!activeRef()"
+                                    (click)="clearColours()">
+                                <i class="bi bi-eraser"></i>
+                            </button>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="align">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            @for (option of alignments; track option.value) {
+                                <button class="cms-btn cms-btn-sm"
+                                        [title]="option.label"
+                                        [class.cms-btn-primary]="activeStyle('align') === option.value"
+                                        [disabled]="!activeRef()"
+                                        (click)="applyStyle('align', option.value)">
+                                    <i class="bi" [class]="option.icon"></i>
+                                </button>
+                            }
+                            <button class="cms-btn cms-btn-sm"
+                                    title="Wrap text"
+                                    [class.cms-btn-primary]="activeWrap()"
+                                    [disabled]="!activeRef()"
+                                    (click)="toggleWrap()">
+                                <i class="bi bi-text-wrap"></i>
+                            </button>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="number">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <label class="sheet-editor__tool">
+                                <!-- Selection is expressed per-OPTION, not as [value] on the
+                                     select. A [value] binding is applied before the @if
+                                     below has attached the custom option, so the browser
+                                     finds no match and resets to '' — which showed a
+                                     hand-written currency code as "General" and would have
+                                     overwritten it on the next toolbar use. -->
+                                <select class="cms-input sheet-editor__format"
+                                        aria-label="Number format"
+                                        title="Text (&#64;) keeps a value from becoming a number."
+                                        [disabled]="!activeRef()"
+                                        (change)="applyFormat($any($event.target).value)">
+                                    @for (option of formats; track option.label) {
+                                        <option [value]="option.code ?? ''"
+                                                [selected]="(activeFormat() ?? '') === (option.code ?? '')">
+                                            {{ option.label }}
+                                        </option>
                                     }
-                                }
-                                @if (functionShelves().length === 0) {
-                                    <div class="sheet-editor__function-empty">No function matches “{{ functionQuery() }}”.</div>
-                                }
-                            </div>
-                        </div>
-                    }
-                </div>
-                @if (hiddenRowCount() > 0) {
-                    <span class="sheet-editor__tool-note">{{ hiddenRowCount() }} row(s) hidden while editing, not saved</span>
-                }
-                @if (toolsHidden() > 0) {
-                    <!-- One toggle: pressed, the tools that do not fit show on the rows below; kept for the next time. -->
-                    <button type="button" class="cms-btn cms-btn-sm sheet-editor__more" data-more
-                            [class.cms-btn-active]="toolsOpen()"
-                            [attr.aria-pressed]="toolsOpen()"
-                            aria-label="All tools"
-                            title="All tools"
-                            (click)="setToolsOpen(!toolsOpen())">
-                        <i class="bi bi-chevron-down" aria-hidden="true"></i>
-                    </button>
-                }
+                                    @if (hasCustomFormat()) {
+                                        <!-- A code the menu does not list, shown verbatim so an
+                                             author who hand-wrote it in the JSON can SEE it
+                                             rather than have it read as General and lost on the
+                                             next unrelated change. -->
+                                        <option [value]="activeFormat()" [selected]="true">Custom: {{ activeFormat() }}</option>
+                                    }
+                                </select>
+                            </label>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="cells">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <app-sheet-tool-menu label="Borders" tip="Rule the edges of the selected cells" [off]="!activeRef()" (opened)="readBorders()">
+                                <i class="bi bi-border-all" aria-hidden="true"></i>
+                                <ng-template>
+                                        <!-- Pressed marks what the SELECTION already has,
+                                             which is the half a select could not show. -->
+                                        <div class="sheet-editor__border-row">
+                                            @for (shape of borderShapes; track shape.value) {
+                                                <button class="cms-btn cms-btn-sm"
+                                                        type="button"
+                                                        [title]="shape.label"
+                                                        [attr.aria-label]="shape.label"
+                                                        [attr.aria-pressed]="borderState().preset === shape.value"
+                                                        [class.cms-btn-primary]="borderState().preset === shape.value"
+                                                        (click)="applyBorders(shape.value)">
+                                                    <i [class]="'bi ' + shape.icon"></i>
+                                                </button>
+                                            }
+                                        </div>
+                                        <div class="sheet-editor__border-row">
+                                            @for (side of borderSides; track side.value) {
+                                                <button class="cms-btn cms-btn-sm"
+                                                        type="button"
+                                                        [title]="side.label"
+                                                        [attr.aria-label]="side.label"
+                                                        [attr.aria-pressed]="borderState().preset === side.value"
+                                                        [class.cms-btn-primary]="borderState().preset === side.value"
+                                                        (click)="applyBorders(side.value)">
+                                                    <i [class]="'bi ' + side.icon"></i>
+                                                </button>
+                                            }
+                                        </div>
+                                        <label class="sheet-editor__tool">
+                                            Line
+                                            <!-- Per-OPTION selection, not [value] on the
+                                                 select: the same lesson the Format control
+                                                 records one screen up. -->
+                                            <select class="cms-input sheet-editor__insert"
+                                                    aria-label="Border line"
+                                                    (change)="borderStyle.set($any($event.target).value)">
+                                                @for (line of borderLines; track line.value) {
+                                                    <option [value]="line.value"
+                                                            [selected]="line.value === borderStyle()">{{ line.label }}</option>
+                                                }
+                                            </select>
+                                        </label>
+                                        <label class="sheet-editor__tool">
+                                            Colour
+                                            <input class="sheet-editor__swatch"
+                                                   type="color"
+                                                   aria-label="Border colour"
+                                                   [value]="borderColour()"
+                                                   (change)="borderColour.set($any($event.target).value)" />
+                                        </label>
+                                </ng-template>
+                            </app-sheet-tool-menu>
+                            <button class="cms-btn cms-btn-sm"
+                                    [class.cms-btn-primary]="mergeAtActive()"
+                                    [disabled]="!canMerge() && !mergeAtActive()"
+                                    [title]="mergeAtActive() ? 'Unmerge ' + mergeAtActive() : 'Merge ' + (selectionRange() ?? '')"
+                                    (click)="toggleMerge()">
+                                <i class="bi" [class.bi-union]="!mergeAtActive()" [class.bi-subtract]="mergeAtActive()"></i>
+                                {{ mergeAtActive() ? 'Unmerge' : 'Merge' }}
+                            </button>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="functions">
+                        <span class="sheet-editor__tools">
+                            <app-sheet-tool-menu label="Functions" tip="Insert a function" [off]="!activeRef()" (closed)="functionQuery.set('')">
+                                <span class="sheet-editor__sigma" aria-hidden="true">&#931;</span>
+                                <ng-template let-close>
+                                    <div class="sheet-editor__function-menu">
+                                        <input class="cms-input sheet-editor__function-search"
+                                               type="search"
+                                               autocomplete="off"
+                                               placeholder="Search functions"
+                                               aria-label="Search functions"
+                                               [value]="functionQuery()"
+                                               (input)="functionQuery.set($any($event.target).value)" />
+                                        <div class="sheet-editor__function-list">
+                                            @for (shelf of functionShelves(); track shelf.category) {
+                                                <div class="sheet-editor__function-shelf">{{ shelf.category }}</div>
+                                                @for (fn of shelf.functions; track fn.name) {
+                                                    <button class="sheet-editor__option sheet-editor__function"
+                                                            type="button"
+                                                            [title]="fn.signature"
+                                                            (click)="close(); insertFunction(fn)">
+                                                        <span class="sheet-editor__function-name">{{ fn.name }}</span>
+                                                        <span class="sheet-editor__function-summary">{{ fn.summary }}</span>
+                                                    </button>
+                                                }
+                                            }
+                                            @if (functionShelves().length === 0) {
+                                                <div class="sheet-editor__function-empty">No function matches “{{ functionQuery() }}”.</div>
+                                            }
+                                        </div>
+                                    </div>
+                                </ng-template>
+                            </app-sheet-tool-menu>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="middle">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            @for (option of verticalAlignments; track option.value) {
+                                <button class="cms-btn cms-btn-sm"
+                                        [title]="option.label"
+                                        [class.cms-btn-primary]="activeStyle('valign') === option.value"
+                                        [disabled]="!activeRef()"
+                                        (click)="applyStyle('valign', option.value)">
+                                    <i class="bi" [class]="option.icon"></i>
+                                </button>
+                            }
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="data">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <button class="cms-btn cms-btn-sm"
+                                    [class.cms-btn-primary]="activeFilter()"
+                                    [disabled]="!canFilter()"
+                                    [title]="activeFilter()
+                                        ? 'Remove the filter on ' + activeFilter()
+                                        : 'Filter ' + (selectionRange() ?? '') + ' — its top row becomes the header'"
+                                    (click)="toggleFilter()">
+                                <i class="bi" [class.bi-funnel]="!activeFilter()" [class.bi-funnel-fill]="activeFilter()"></i>
+                                {{ activeFilter() ? 'Remove filter' : 'Filter' }}
+                            </button>
+                            <button class="cms-btn cms-btn-sm"
+                                    type="button"
+                                    [class.cms-btn-primary]="isFrozen()"
+                                    [disabled]="!activeRef() && !isFrozen()"
+                                    [title]="isFrozen()
+                                        ? 'Unfreeze the panes'
+                                        : 'Freeze the rows above and the columns left of ' + (activeRef() || 'the selected cell')"
+                                    (click)="toggleFreeze()">
+                                <i class="bi" [class.bi-pin-angle]="!isFrozen()" [class.bi-pin-angle-fill]="isFrozen()"></i>
+                                {{ isFrozen() ? 'Unfreeze' : 'Freeze' }}
+                            </button>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="find">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <button class="cms-btn cms-btn-sm"
+                                    type="button"
+                                    title="Find and replace (Ctrl+F)"
+                                    aria-label="Find and replace"
+                                    [class.cms-btn-primary]="findOpen()"
+                                    (click)="toggleFind()">
+                                <i class="bi bi-search"></i>
+                            </button>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="link">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <input class="cms-input cms-input-sm sheet-editor__link"
+                                   autocorrect="off" autocapitalize="off" spellcheck="false"
+                                   type="text"
+                                   [title]="linkRefused()?.why ?? linkHint"
+                                   placeholder="Link"
+                                   aria-label="Link"
+                                   data-test="cell-link"
+                                   [disabled]="!activeRef()"
+                                   [attr.aria-invalid]="linkRefused() === null ? null : true"
+                                   [value]="linkRefused()?.typed ?? activeStyle('link')"
+                                   (change)="applyLink($any($event.target))" />
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="form">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <label class="sheet-editor__tool" title="Insert a form element into the selected cells">
+                                <!-- Resets to '' after every choice, so it reads "Form
+                                     element" rather than showing a stale pick as if it
+                                     were the cell's current state. -->
+                                <select class="cms-input sheet-editor__insert"
+                                        aria-label="Insert form element"
+                                        [disabled]="!activeRef()"
+                                        (change)="insertControl($any($event.target).value); $any($event.target).value = ''">
+                                    <option value="" selected>Form element…</option>
+                                    <option value="list">Dropdown…</option>
+                                    <option value="checkbox">Checkbox</option>
+                                    @if (validationAtActive()) {
+                                        <option value="remove">Remove</option>
+                                    }
+                                </select>
+                            </label>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="rules">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <button class="cms-btn cms-btn-sm"
+                                    type="button"
+                                    title="Colour cells by what is in them"
+                                    aria-label="Conditional formatting"
+                                    [class.cms-btn-primary]="rulesOpen()"
+                                    [disabled]="!activeRef()"
+                                    (click)="toggleRules()">
+                                <i class="bi bi-palette"></i>
+                            </button>
+                            <button class="cms-btn cms-btn-sm"
+                                    [class.cms-btn-primary]="namesOpen()"
+                                    [title]="'Name ' + (selectionRange() ?? activeRef())
+                                        + ' so a total can refer to it by name and follow it when rows are generated'"
+                                    (click)="toggleNames()">
+                                <i class="bi bi-bookmark"></i>
+                                Names
+                            </button>
+                        </span>
+                    </ng-template>
+                    <ng-template cmsToolbarEntry="width">
+                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                            <label class="sheet-editor__tool">
+                                Width
+                                <!-- Bound with [value] rather than per-option like the format
+                                     select above: this is a plain number input with no
+                                     dynamically-added children, so nothing can attach after
+                                     the binding is applied. -->
+                                <input class="cms-input sheet-editor__width"
+                                       type="number" min="1" step="0.5"
+                                       placeholder="auto"
+                                       [attr.aria-label]="'Width of column ' + (activeColumn() || '—')"
+                                       [disabled]="!activeRef()"
+                                       [value]="activeWidth()"
+                                       (change)="applyWidth($any($event.target).value)" />
+                            </label>
+                        </span>
+                    </ng-template>
+                </cms-toolbar-row>
             </div>
 
             @if (rulesOpen()) {
@@ -709,7 +667,7 @@ interface SheetStep {
                     </div>
                     <div class="sheet-editor__rules-row">
                         <select class="cms-input" aria-label="Condition"
-                                (change)="ruleWhen.set($any($event.target).value)">
+                                (change)="ruleWhen.set($any($event.target).value); ruleFault.set(null)">
                             @for (option of conditionalWhens; track option.value) {
                                 <option [value]="option.value"
                                         [selected]="option.value === ruleWhen()">{{ option.label }}</option>
@@ -717,15 +675,15 @@ interface SheetStep {
                         </select>
                         @if (ruleNeedsValue()) {
                             <input class="cms-input sheet-editor__rules-value" type="text" autocorrect="off" autocapitalize="off" spellcheck="false"
-                                   aria-label="Condition value" placeholder="Value"
+                                   aria-label="Condition value" [placeholder]="'other' === ruleWhen() ? '=B2>10' : 'Value'"
                                    [value]="ruleValue()"
-                                   (input)="ruleValue.set($any($event.target).value)" />
+                                   (input)="ruleValue.set($any($event.target).value); ruleFault.set(null)" />
                         }
                         @if (ruleNeedsSecondValue()) {
                             <input class="cms-input sheet-editor__rules-value" type="text" autocorrect="off" autocapitalize="off" spellcheck="false"
                                    aria-label="Condition second value" placeholder="and"
                                    [value]="ruleValue2()"
-                                   (input)="ruleValue2.set($any($event.target).value)" />
+                                   (input)="ruleValue2.set($any($event.target).value); ruleFault.set(null)" />
                         }
                         <label class="sheet-editor__find-option">
                             Fill
@@ -755,6 +713,9 @@ interface SheetStep {
                                 aria-label="Close conditional formatting"
                                 (click)="closeRules()"><i class="bi bi-x-lg"></i></button>
                     </div>
+                    @if (ruleFault(); as why) {
+                        <p class="sheet-editor__names-error" role="alert">{{ why }}</p>
+                    }
                     <!-- What is already on this cell, because a rule nobody can
                          see is a rule nobody can remove. -->
                     @for (existing of rulesHere(); track existing.range + existing.index) {
@@ -762,7 +723,7 @@ interface SheetStep {
                             <span class="sheet-editor__rules-swatch"
                                   [style.background]="existing.rule.background ?? 'transparent'"
                                   [style.color]="existing.rule.color ?? 'inherit'">Aa</span>
-                            <span>{{ existing.range }} — {{ describeRule(existing.rule) }}</span>
+                            <span>{{ existing.range }}: {{ describeRule(existing.rule) }}</span>
                             <button class="cms-btn cms-btn-sm" type="button"
                                     [attr.aria-label]="'Remove rule on ' + existing.range"
                                     (click)="removeRule(existing.range, existing.index)">
@@ -939,7 +900,7 @@ interface SheetStep {
                  cdkScrollable
                  [style.scroll-padding]="heldPx()"
                  (scroll)="onGridScroll($event)"
-                 (mousedown)="closeFilterMenu(); closeOptions(); closeContextMenu(); closeBorderMenu(); closeFunctionMenu()"
+                 (mousedown)="closeFilterMenu(); closeOptions(); closeContextMenu()"
                  (copy)="onCopy($any($event), false)"
                  (cut)="onCopy($any($event), true)"
                  (paste)="onPaste($any($event))">
@@ -990,6 +951,7 @@ interface SheetStep {
                                         --><span class="sheet-editor__grip"
                                               role="separator"
                                               [attr.aria-label]="'Resize column ' + col"
+                                              (dblclick)="fitLines('column', col, $any($event))"
                                               (mousedown)="startResize(col, $any($event))"></span></th>
                                 }
                                 @if (leftSpacerPx() > 0) { <th class="sheet-editor__spacer-head"></th> }
@@ -1005,6 +967,7 @@ interface SheetStep {
                                         --><span class="sheet-editor__grip"
                                               role="separator"
                                               [attr.aria-label]="'Resize column ' + col"
+                                              (dblclick)="fitLines('column', col, $any($event))"
                                               (mousedown)="startResize(col, $any($event))"></span></th>
                                 }
                                 @if (rightSpacerPx() > 0) { <th class="sheet-editor__spacer-head"></th> }
@@ -1032,6 +995,7 @@ interface SheetStep {
                                         @let paint = paintAt(ref);
                                         @let span = spanAt(ref);
                                         <td class="sheet-editor__cell" #cellEl
+                                            (mousedown)="keepSelected(ref, $any($event))"
                                             (contextmenu)="openContextMenu(ref, $any($event))"
                                             [class.sheet-editor__cell--bold]="paint.bold"
                                             [class.sheet-editor__cell--formula]="isFormula(ref)"
@@ -1186,28 +1150,28 @@ interface SheetStep {
                                                          error surfaces hundreds of lines away. -->
                                                     <button type="button" role="menuitem" class="sheet-editor__option"
                                                             (click)="insertRow('above')">
-                                                        <i class="bi bi-arrow-bar-up"></i>Insert row above
+                                                        <i class="bi bi-arrow-bar-up"></i>{{ insertLabel('row', 'above') }}
                                                     </button>
                                                     <button type="button" role="menuitem" class="sheet-editor__option"
                                                             (click)="insertRow('below')">
-                                                        <i class="bi bi-arrow-bar-down"></i>Insert row below
+                                                        <i class="bi bi-arrow-bar-down"></i>{{ insertLabel('row', 'below') }}
                                                     </button>
                                                     <button type="button" role="menuitem" class="sheet-editor__option"
                                                             (click)="insertColumn('left')">
-                                                        <i class="bi bi-arrow-bar-left"></i>Insert column left
+                                                        <i class="bi bi-arrow-bar-left"></i>{{ insertLabel('column', 'left') }}
                                                     </button>
                                                     <button type="button" role="menuitem" class="sheet-editor__option"
                                                             (click)="insertColumn('right')">
-                                                        <i class="bi bi-arrow-bar-right"></i>Insert column right
+                                                        <i class="bi bi-arrow-bar-right"></i>{{ insertLabel('column', 'right') }}
                                                     </button>
                                                     <hr class="sheet-editor__context-rule" />
                                                     <button type="button" role="menuitem" class="sheet-editor__option"
                                                             (click)="deleteRow()">
-                                                        <i class="bi bi-trash"></i>Delete row {{ contextRowLabel() }}
+                                                        <i class="bi bi-trash"></i>{{ deleteLabel('row') }}
                                                     </button>
                                                     <button type="button" role="menuitem" class="sheet-editor__option"
                                                             (click)="deleteColumn()">
-                                                        <i class="bi bi-trash"></i>Delete column {{ contextColumnLabel() }}
+                                                        <i class="bi bi-trash"></i>{{ deleteLabel('column') }}
                                                     </button>
                                                     <button type="button" role="menuitem" class="sheet-editor__option"
                                                             (click)="clearContents()">
@@ -1343,6 +1307,7 @@ interface SheetStep {
                                         --><span class="sheet-editor__grip sheet-editor__grip--row"
                                               role="separator"
                                               [attr.aria-label]="'Resize row ' + row"
+                                              (dblclick)="fitLines('row', row, $any($event))"
                                               (mousedown)="startRowResize(row, $any($event))"></span></th>
                                     @for (col of frozenColumns(); track col) {
                                         <ng-container *ngTemplateOutlet="cellTpl; context: { $implicit: col, row: row }" />
@@ -1388,23 +1353,23 @@ interface SheetStep {
                                  (mousedown)="$any($event).stopPropagation()">
                                 @if (head.axis === 'row') {
                                     <button type="button" role="menuitem" class="sheet-editor__option" (click)="insertRow('above')">
-                                        <i class="bi bi-arrow-bar-up"></i>Insert row above
+                                        <i class="bi bi-arrow-bar-up"></i>{{ insertLabel('row', 'above') }}
                                     </button>
                                     <button type="button" role="menuitem" class="sheet-editor__option" (click)="insertRow('below')">
-                                        <i class="bi bi-arrow-bar-down"></i>Insert row below
+                                        <i class="bi bi-arrow-bar-down"></i>{{ insertLabel('row', 'below') }}
                                     </button>
                                     <button type="button" role="menuitem" class="sheet-editor__option" (click)="deleteRow()">
-                                        <i class="bi bi-trash"></i>Delete row {{ head.name }}
+                                        <i class="bi bi-trash"></i>{{ deleteLabel('row') }}
                                     </button>
                                 } @else {
                                     <button type="button" role="menuitem" class="sheet-editor__option" (click)="insertColumn('left')">
-                                        <i class="bi bi-arrow-bar-left"></i>Insert column left
+                                        <i class="bi bi-arrow-bar-left"></i>{{ insertLabel('column', 'left') }}
                                     </button>
                                     <button type="button" role="menuitem" class="sheet-editor__option" (click)="insertColumn('right')">
-                                        <i class="bi bi-arrow-bar-right"></i>Insert column right
+                                        <i class="bi bi-arrow-bar-right"></i>{{ insertLabel('column', 'right') }}
                                     </button>
                                     <button type="button" role="menuitem" class="sheet-editor__option" (click)="deleteColumn()">
-                                        <i class="bi bi-trash"></i>Delete column {{ head.name }}
+                                        <i class="bi bi-trash"></i>{{ deleteLabel('column') }}
                                     </button>
                                 }
                                 <button type="button" role="menuitem" class="sheet-editor__option" (click)="clearContents()">
@@ -1428,40 +1393,21 @@ interface SheetStep {
             </div>
 
             <div class="sheet-editor__footer">
-                <div class="sheet-editor__foot-left">
-                    <span class="sheet-editor__mode" data-test="sheet-mode" aria-live="polite">{{ editingNow() ? 'Edit' : 'Ready' }}</span>
-                    <span class="sheet-editor__status">{{ statusText() }}</span>
-                    <!-- Zoom belongs in the FOOTER, not the toolbar: the toolbar
-                         is the surface that already wrapped once when six font
-                         controls were added, and bottom-right is where every
-                         office application puts a zoom readout. Ctrl + wheel over
-                         the grid does the same thing -- this is the visible half
-                         of it, and the way back to 100% without counting notches. -->
-                    <div class="sheet-editor__zoom">
-                        <button class="cms-btn cms-btn-sm" type="button"
-                                title="Zoom out" aria-label="Zoom out"
-                                [disabled]="zoomPercent() <= 50"
-                                (click)="zoomOut()"><i class="bi bi-dash-lg"></i></button>
-                        <button class="cms-btn cms-btn-sm sheet-editor__zoom-value" type="button"
-                                title="Reset zoom to 100%" aria-label="Zoom"
-                                [disabled]="100 === zoomPercent()"
-                                (click)="resetZoom()">{{ zoomPercent() }}%</button>
-                        <button class="cms-btn cms-btn-sm" type="button"
-                                title="Zoom in" aria-label="Zoom in"
-                                [disabled]="zoomPercent() >= 200"
-                                (click)="zoomIn()"><i class="bi bi-plus-lg"></i></button>
+                <cms-editor-statusbar [zoom]="zoom()" [range]="zoomRange" [mode]="editingNow() ? 'Edit' : 'Ready'" (zoomChange)="zoomTo($event)">
+                    <app-sheet-tabs cmsStatusStart
+                                    [sheets]="shownSheets()" [active]="activeSheet()" [hidden]="hiddenSheets()"
+                                    [canRemove]="canDeleteSheet()" [readOnly]="readOnly()"
+                                    (chosen)="selectSheet($event)" (asked)="onSheetCommand($event)" (shown)="unhideSheet($event)" />
+                    <div cmsStatusEnd class="sheet-editor__state">
+                        @if (hiddenRowCount() > 0) {
+                            <span class="sheet-editor__tool-note">{{ hiddenRowCount() }} row(s) hidden while editing, not saved</span>
+                        }
+                        @if (dirty()) {
+                            <span class="sheet-editor__dirty">unsaved changes</span>
+                        }
+                        <span class="sheet-editor__status">{{ statusText() }}</span>
                     </div>
-                </div>
-                @if (editorHost === null) {
-                <div class="d-flex gap-2">
-                    <button class="cms-btn cms-btn-sm" (click)="close()">Cancel</button>
-                    <button class="cms-btn cms-btn-primary cms-btn-sm"
-                            [disabled]="saving() || !dirty()"
-                            (click)="save()">
-                        {{ saving() ? 'Saving…' : 'Save' }}
-                    </button>
-                </div>
-                }
+                </cms-editor-statusbar>
             </div>
         </div>
     `,
@@ -1478,8 +1424,7 @@ interface SheetStep {
         /* The characters a cell has are the ones that are drawn. A font may draw others in their place: the page's own
            an x between digits as a multiplication sign and -> as an arrow. The browser gives a control a font of its
            own, so each is told, and so are the lists that open over the sheet, outside of it. */
-        :is(.sheet-editor, .sheet-editor__filter-menu, .sheet-editor__context),
-        :is(.sheet-editor, .sheet-editor__filter-menu, .sheet-editor__context) :is(input, textarea, select, button) {
+        :is(.sheet-editor, .sheet-editor__filter-menu, .sheet-editor__context), input, textarea, select, button {
             font-variant-ligatures: none;
         }
         /* Full screen means the VIEWPORT, not the OS. A grid is the surface
@@ -1498,12 +1443,10 @@ interface SheetStep {
         }
         /* Drawn in a host page, under the host's own bar: it fills the room it is given, and the bar names the file. */
         .sheet-editor.sheet-editor--hosted { width: 100%; height: 100%; border-radius: 0; }
-        .sheet-editor--hosted .sheet-editor__title > i, .sheet-editor--hosted .sheet-editor__name, .sheet-editor--hosted .sheet-editor__where { display: none; }
-        .sheet-editor__header, .sheet-editor__footer {
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 10px 16px; flex-shrink: 0;
+        .sheet-editor__header {
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            padding: 10px 16px; flex-shrink: 0; border-bottom: 1px solid var(--cms-border);
         }
-        .sheet-editor__header { border-bottom: 1px solid var(--cms-border); }
         .sheet-editor__notice {
             display: flex; align-items: center; gap: 10px; padding: 8px 16px; flex-shrink: 0;
             background: var(--cms-warning-light); color: var(--cms-warning-text);
@@ -1518,7 +1461,8 @@ interface SheetStep {
         .sheet-editor__losses > div { flex: 1; }
         .sheet-editor__losses ul { margin: 4px 0 0; padding-left: 18px; }
         .sheet-editor__notice-actions { display: flex; gap: 6px; flex-shrink: 0; }
-        .sheet-editor__footer { border-top: 1px solid var(--cms-border); font-size: .8125rem; }
+        .sheet-editor__footer { flex-shrink: 0; font-size: .8125rem; }
+        .sheet-editor__state { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
         .sheet-editor__title {
             font-size: .875rem; font-weight: 600;
             display: flex; align-items: center; gap: 8px; min-width: 0;
@@ -1528,44 +1472,22 @@ interface SheetStep {
             color: var(--cms-text-muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         }
         /* The names give way in a narrow window, never the controls. */
-        .sheet-editor__title > select, .sheet-editor__title > button, .sheet-editor__actions { flex-shrink: 0; }
-        .sheet-editor__sheet-pick { width: auto; padding: 2px 6px; font-size: .8125rem; }
+        .sheet-editor__actions { flex-shrink: 0; }
         .sheet-editor__actions { display: flex; align-items: center; gap: 8px; }
         .sheet-editor__dirty { color: var(--cms-warning-text); font-size: .75rem; }
         .sheet-editor__status { color: var(--cms-text-muted); }
-        .sheet-editor__mode { min-width: 3.5em; font-weight: 600; }
-        .sheet-editor__foot-left { display: flex; align-items: center; gap: 12px; }
-        .sheet-editor__zoom { display: flex; align-items: center; gap: 2px; }
-        /* On a phone the sheets get a row of their own: beside the file's name they ran under Undo and Close. */
+        /* On a phone the bottom bar is the sheets', the mode's and the zoom's. */
         @container sheet-editor (max-width: 640px) {
-            .sheet-editor__header { flex-wrap: wrap; justify-content: flex-start; gap: 4px 8px; }
-            .sheet-editor__header::after { content: ''; order: 2; flex-basis: 100%; }
-            .sheet-editor__title { display: contents; }
-            .sheet-editor__title > select, .sheet-editor__title > button { order: 3; }
-            .sheet-editor__name { flex: 1 1 0; font-size: .875rem; font-weight: 600; }
-            .sheet-editor__where, .sheet-editor__status { display: none; }
-            .sheet-editor__actions { order: 1; margin-left: auto; }
+            .sheet-editor__where, .sheet-editor__state { display: none; }
         }
-        /* Fixed width and tabular figures so the footer does not shuffle
-           sideways as the number goes 100% -> 95% -> 110% under the pointer. */
-        .sheet-editor__zoom-value { min-width: 4rem; font-variant-numeric: tabular-nums; }
         .sheet-editor__note { padding: 16px; color: var(--cms-text-muted); }
 
-        /* One row. Controls keep their size; the ones that do not fit are marked data-overflow and wait behind the
-           "..." button at the row's end. Open, the toolbar wraps and shows them on the rows below, in the flow. */
-        .sheet-editor__toolbar {
-            display: flex; align-items: center; gap: 12px; flex-shrink: 0;
-            flex-wrap: nowrap;
-            /* As wide as the dialog, never its controls' width: what passes the edge waits behind "...". */
-            min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden;
-            padding: 6px 16px;
-            border-bottom: 1px solid var(--cms-border);
-            font-size: .8125rem;
+        .sheet-editor__toolbar:not([hidden]) {
+            display: flex; align-items: center; gap: 8px; flex-shrink: 0; min-width: 0;
+            padding: 2px 8px 2px 16px; border-bottom: 1px solid var(--cms-border); font-size: .8125rem;
         }
-        .sheet-editor__toolbar > * { flex-shrink: 0; }
-        .sheet-editor__toolbar:not(.sheet-editor__toolbar--open) > [data-overflow] { display: none; }
-        .sheet-editor__toolbar--open { flex-wrap: wrap; }
-        .sheet-editor__more { margin-left: auto; }
+        .sheet-editor__row { flex: 1 1 auto; min-width: 0; }
+        .sheet-editor__tools { display: flex; align-items: center; gap: 4px; }
         .sheet-editor__active {
             font-weight: 700; min-width: 3.5em;
             font-family: 'Courier New', monospace;
@@ -1900,20 +1822,8 @@ interface SheetStep {
         .sheet-editor__context .sheet-editor__option:disabled {
             opacity: .45; cursor: default; background: transparent;
         }
-        .sheet-editor__context--sheets { max-height: 50vh; overflow: auto; }
         .sheet-editor__context-rule {
             margin: 4px 0; border: 0; border-top: 1px solid var(--cms-border);
-        }
-        /* The palette hangs off its toolbar button. The toolbar neither scrolls
-           nor clips, so this needs none of the measuring the cell popups do. */
-        .sheet-editor__borders { position: relative; }
-        .sheet-editor__border-menu {
-            position: absolute; top: 100%; left: 0; z-index: 40;
-            margin-top: 4px; padding: 8px;
-            display: flex; flex-direction: column; gap: 6px;
-            background: var(--cms-surface); color: var(--cms-text);
-            border: 1px solid var(--cms-border); border-radius: var(--cms-radius, 4px);
-            box-shadow: 0 4px 14px rgb(0 0 0 / 18%);
         }
         .sheet-editor__find {
             display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -1981,18 +1891,7 @@ interface SheetStep {
         /* The one glyph every spreadsheet uses for this, and one no icon set
            has: a literal sigma beats a calculator that means something else. */
         .sheet-editor__sigma { font-weight: 700; font-size: 1.05em; line-height: 1; }
-        .sheet-editor__functions { position: relative; }
-        .sheet-editor__function-menu {
-            position: absolute; top: 100%; right: 0; z-index: 40;
-            margin-top: 4px; padding: 8px;
-            display: flex; flex-direction: column; gap: 6px;
-            width: 320px;
-            background: var(--cms-surface); color: var(--cms-text);
-            border: 1px solid var(--cms-border); border-radius: var(--cms-radius, 4px);
-            box-shadow: 0 4px 14px rgb(0 0 0 / 18%);
-        }
-        /* Opens leftward, unlike the border palette: this one is wide and the
-           control sits at the right-hand end of the toolbar. */
+        .sheet-editor__function-menu { display: flex; flex-direction: column; gap: 6px; width: min(320px, 80vw); }
         .sheet-editor__function-search { width: 100%; }
         /* Bounded, because the catalogue does not fit on a screen and a menu
            that runs off the bottom is the bug the context menu already had. */
@@ -2035,32 +1934,19 @@ export class SheetEditorDialogComponent {
     readonly node = this.data.node;
     /** The file a copy is made from, by its id: the one opened, and after a copy the copy, where its write named it. */
     private source = this.node.id;
-    private readonly prefs = inject(UserPreferencesService);
 
-    /** The title's tooltip: the file's place as a person reads it ("Home/reports/budget.dsheet"), never a home id. */
+    /** The title's tooltip: the file's place as a person reads it ("Home/reports/budget.xlsx"), never a home id. */
     protected titleTip(): string {
         const where = locationOf(this.target().path);
         return where === null ? this.fileName() : `${where}/${this.fileName()}`;
     }
-
-    /** Shows or hides the tools that do not fit, and keeps the choice for the next time. */
-    protected setToolsOpen(open: boolean): void {
-        this.toolsOpen.set(open);
-        this.prefs.setPageState(SHEET_EDITOR_STATE, { toolsOpen: open });
-    }
-
-    /** The toolbar's controls that do not fit on its row, and whether "..." has them shown below. */
-    private readonly toolbarEl = viewChild<ElementRef<HTMLElement>>('toolbar');
-    readonly toolsHidden = signal(0);
-    /** Whether the tools that do not fit show on the rows below: the person's choice, kept like the dialog's size. */
-    readonly toolsOpen = signal(true === this.prefs.getPageState<{ toolsOpen?: unknown }>(SHEET_EDITOR_STATE)?.toolsOpen);
 
     /** Where the file now edited is, read as a person says it: "Home" for a home folder, else the folder's path. */
     protected location(): string | null {
         return locationOf(this.target().path);
     }
     /** What a header does, as its tooltip. */
-    readonly headerHint = 'Click to select, Shift-click to extend; drag the edge to resize.';
+    readonly headerHint = 'Click to select, Shift-click to extend; drag the edge to resize, double-click it to fit.';
 
     /**
      * The file this editor writes to, and the version of it the open content was read at (the read's `contentHash`).
@@ -2108,18 +1994,6 @@ export class SheetEditorDialogComponent {
     /** The sheets Unhide offers. */
     protected readonly hiddenSheets = computed(() => hiddenSheetsOf(this.doc()));
 
-    protected readonly unhideOpen = signal(false);
-
-    protected readonly floatingUnhide = inject(FloatingMenus).track(
-        () => this.unhideOpen(),
-        () => this.unhideOpen.set(false),
-    );
-
-    /** A click on the button itself is the button's own. */
-    protected closeUnhide(event: Event, button: HTMLElement): void {
-        if (!button.contains(event.target as Node | null)) this.unhideOpen.set(false);
-    }
-
     protected hideSheet(): void {
         const name = this.activeSheet();
         const beside = this.sheetBeside(name);
@@ -2128,9 +2002,19 @@ export class SheetEditorDialogComponent {
     }
 
     protected unhideSheet(name: string): void {
-        this.unhideOpen.set(false);
         this.mutateDoc(doc => withSheetShown(doc, name));
         this.selectSheet(name);
+    }
+
+    /** What was asked for at the tabs, of the sheet on screen. */
+    protected onSheetCommand(command: SheetCommand): void {
+        switch (command) {
+            case 'add': void this.addSheet(); break;
+            case 'rename': void this.renameSheet(); break;
+            case 'delete': void this.deleteSheet(); break;
+            case 'hide': this.hideSheet(); break;
+            default: this.mutateDoc(doc => withSheetMoved(doc, this.activeSheet(), 'left' === command ? -1 : 1));
+        }
     }
 
     /** The shown sheet that takes the place of one that goes: the next, or the one before when it was the last. */
@@ -2338,7 +2222,7 @@ export class SheetEditorDialogComponent {
         const sheet = this.doc()?.sheets[this.activeSheet()];
         const out = new Map<number, number>();
         if (undefined === sheet) return out;
-        const usual = this.doc()?.defaultFont?.size ?? SheetEditorDialogComponent.GRID_POINTS;
+        const usual = this.usualFont().size;
         const need = (row: number, px: number): void => {
             if (px > (out.get(row) ?? this.usualRowPx())) out.set(row, Math.min(px, SheetEditorDialogComponent.MAX_ROW_PX));
         };
@@ -2361,9 +2245,6 @@ export class SheetEditorDialogComponent {
 
         return out;
     });
-
-    /** What the grid is written in when the workbook names no font: 13 pixels. */
-    private static readonly GRID_POINTS = 9.75;
 
     /** The tallest row Excel has: 409 points. */
     private static readonly MAX_ROW_PX = 545;
@@ -2428,8 +2309,8 @@ export class SheetEditorDialogComponent {
         probe.style.padding = '0 2px 1px';
         probe.style.lineHeight = String(LINE);
         probe.style.font = '';
-        probe.style.fontFamily = undefined === cell.fontFamily ? this.usualFamily() ?? '' : fontStack(cell.fontFamily);
-        probe.style.fontSize = undefined === cell.fontSize ? this.usualSize() ?? '' : cell.fontSize + 'pt';
+        probe.style.fontFamily = undefined === cell.fontFamily ? this.usualFamily() : fontStack(cell.fontFamily);
+        probe.style.fontSize = undefined === cell.fontSize ? this.usualSize() : cell.fontSize + 'pt';
         probe.style.fontWeight = true === cell.bold ? '700' : '';
         probe.style.fontStyle = true === cell.italic ? 'italic' : '';
         probe.textContent = text;
@@ -2735,29 +2616,16 @@ export class SheetEditorDialogComponent {
     private static readonly ZOOM_MIN = 0.5;
     private static readonly ZOOM_MAX = 2;
     private static readonly ZOOM_STEP = 1.1;
+    protected readonly zoomRange = { min: SheetEditorDialogComponent.ZOOM_MIN, max: SheetEditorDialogComponent.ZOOM_MAX };
 
     /** What the grid is scaled by. 1 is actual size. */
-    private readonly zoom = signal(1);
-
-    protected readonly zoomPercent = computed(() => Math.round(this.zoom() * 100));
-
-    protected zoomIn(): void {
-        this.stepZoom(SheetEditorDialogComponent.ZOOM_STEP);
-    }
-
-    protected zoomOut(): void {
-        this.stepZoom(1 / SheetEditorDialogComponent.ZOOM_STEP);
-    }
-
-    protected resetZoom(): void {
-        this.stepZoom(1 / this.zoom());
-    }
+    protected readonly zoom = signal(1);
 
     /** A button zooms about the middle of the viewport -- there is no pointer to zoom about. */
-    private stepZoom(factor: number): void {
+    protected zoomTo(scale: number): void {
         const body = this.gridBody();
         this.applyZoom(
-            this.zoom() * factor,
+            scale,
             (body?.clientWidth ?? 0) / 2,
             (body?.clientHeight ?? 0) / 2,
         );
@@ -2908,61 +2776,10 @@ export class SheetEditorDialogComponent {
         }
         const { rows, cols } = this.extent();
 
-        return `${this.activeSheet()} · ${rows} × ${cols}${this.endMode() ? ' · End mode' : ''}`;
+        return `${rows} × ${cols}${this.endMode() ? ' · End mode' : ''}`;
     });
 
-    /**
-     * Keeps the toolbar to one row: each time its width or its controls change, the controls whose end passes the row
-     * (less the room "..." takes) are marked data-overflow and hidden behind "...". Measured with every control shown.
-     */
-    private watchToolbar(): void {
-        const bar = this.toolbarEl()?.nativeElement;
-        if (bar === undefined) return;
-        const MORE = 40;
-        const fit = (): void => {
-            const items = Array.from(bar.children).filter((c): c is HTMLElement => c instanceof HTMLElement && !c.hasAttribute('data-more'));
-            items.forEach((c) => c.removeAttribute('data-overflow'));
-            // Measured on one row even while "..." has them shown below: wrapped, every control fits, and the toolbar
-            // would close itself the moment it opened.
-            const wrap = bar.style.flexWrap;
-            bar.style.flexWrap = 'nowrap';
-            const style = getComputedStyle(bar);
-            const right = bar.getBoundingClientRect().left + bar.clientWidth - parseFloat(style.paddingRight || '0');
-            const all = items.every((c) => c.getBoundingClientRect().right <= right + 0.5);
-            let hidden = 0;
-            if (!all) {
-                for (const c of items) {
-                    if (c.getBoundingClientRect().right > right - MORE) { c.setAttribute('data-overflow', ''); hidden += 1; }
-                }
-            }
-            bar.style.flexWrap = wrap;
-            if (hidden !== this.toolsHidden()) this.zone.run(() => this.toolsHidden.set(hidden));
-        };
-        this.zone.runOutsideAngular(() => {
-            // The toolbar's own width and each control's: a control that widens after the first measure (a select
-            // filled, a field sized) leaves the toolbar's box the same, so the controls are watched too.
-            // Measured once per frame at most: hiding a control changes its size, which would otherwise ask again
-            // within the same frame.
-            let frame = 0;
-            const later = (): void => {
-                if (frame !== 0) return;
-                frame = requestAnimationFrame(() => { frame = 0; fit(); });
-            };
-            const sizes = new ResizeObserver(later);
-            const watchAll = (): void => {
-                sizes.observe(bar);
-                Array.from(bar.children).forEach((c) => sizes.observe(c));
-            };
-            const content = new MutationObserver(() => { watchAll(); later(); });
-            watchAll();
-            content.observe(bar, { childList: true });
-            fit();
-            this.destroyRef.onDestroy(() => { sizes.disconnect(); content.disconnect(); cancelAnimationFrame(frame); });
-        });
-    }
-
     constructor() {
-        afterNextRender(() => this.watchToolbar());
         // beforeunload half of the guard: the per-dialog confirm
         // cannot see a tab close or a reload. Disposed with the component, so
         // a closed editor stops voting.
@@ -2993,8 +2810,11 @@ export class SheetEditorDialogComponent {
         this.destroyRef.onDestroy(() => host.removeEventListener('wheel', this.onWheel));
     }
 
+    /** The document as its formulas read it: the same one until something they read has changed, so a colour or a width counts nothing again. */
+    private readonly counted = computed(() => this.doc(), { equal: countsTheSame });
+
     /**
-     * Every formula on the active sheet, evaluated once per document change.
+     * Every formula on the active sheet, evaluated once per change of what the formulas read.
      *
      * A computed rather than a call per cell: `valueAt` runs for every rendered
      * cell on every change detection, and evaluating there would re-walk each
@@ -3003,10 +2823,25 @@ export class SheetEditorDialogComponent {
      * editing one cell updates every formula that reads it.
      */
     private readonly evaluated = computed<ReadonlyMap<string, CellValue>>(() => {
-        const doc = this.doc();
+        const doc = this.counted();
+        const away = this.chosenAway();
+        if (!doc || 0 === away.size || !countsWithoutFiltered(doc)) return this.unfiltered();
 
-        // A workbook shows today where it asks for it, as in Excel; in a template that is the day the document is made.
-        return doc ? evaluateSheet(doc, this.activeSheet(), this.inPlace() ? momentToSerial(new Date()) : undefined) : new Map();
+        return evaluateSheet(withRowsFiltered(doc, away), this.activeSheet(), this.today());
+    });
+
+    /** The same as if nothing were chosen in a filter: what its lists offer. */
+    private readonly unfiltered = computed<ReadonlyMap<string, CellValue>>(() => {
+        const doc = this.counted();
+
+        return doc ? evaluateSheet(doc, this.activeSheet(), this.today()) : new Map();
+    });
+
+    /** A workbook shows today where it asks for it, as in Excel; in a template that is the day the document is made. */
+    private readonly today = computed(() => {
+        this.counted(); // asked anew with every count, as in Excel
+
+        return this.inPlace() ? momentToSerial(new Date()) : undefined;
     });
 
     /**
@@ -3025,7 +2860,7 @@ export class SheetEditorDialogComponent {
     }
 
     /** What a cell shows when it is not the one being edited. */
-    private shownAt(ref: string): string {
+    private shownAt(ref: string, characters = this.widthCharsOf(ref)): string {
         const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
         if (undefined === cell) return '';
 
@@ -3039,7 +2874,7 @@ export class SheetEditorDialogComponent {
         return formatCellValue(
             value === undefined ? cellToInput(cell) : displayValue(value),
             this.shownIn(cell.numberFormat),
-            this.widthCharsOf(ref),
+            characters,
         );
     }
 
@@ -3283,12 +3118,12 @@ export class SheetEditorDialogComponent {
         // The select uses '' for General, because an <option> cannot carry
         // undefined -- mapping it back here keeps the model's "absent means
         // General" rule rather than storing an empty format code.
-        this.replaceActive(cell => withNumberFormat(cell, '' === code ? undefined : code));
+        this.changeLook(cell => withNumberFormat(cell, '' === code ? undefined : code));
     }
 
     protected toggleBold(): void {
         const next = !this.activeBold();
-        this.replaceActive(cell => withBold(cell, next));
+        this.changeLook(cell => withBold(cell, next));
     }
 
     protected activeItalic(): boolean {
@@ -3297,7 +3132,7 @@ export class SheetEditorDialogComponent {
 
     protected toggleItalic(): void {
         const next = !this.activeItalic();
-        this.replaceActive(cell => withItalic(cell, next));
+        this.changeLook(cell => withItalic(cell, next));
     }
 
     /**
@@ -3339,7 +3174,7 @@ export class SheetEditorDialogComponent {
 
     protected toggleWrap(): void {
         const next = !this.activeWrap();
-        this.replaceActive(cell => withWrap(cell, next));
+        this.changeLook(cell => withWrap(cell, next));
     }
 
     /** The active cell's value for one style field, or '' so an input shows its placeholder. */
@@ -3380,7 +3215,7 @@ export class SheetEditorDialogComponent {
     }
 
     /**
-     * Apply one style to the active cell. An empty value CLEARS it.
+     * Apply one style to the selected cells. An empty value CLEARS it. What is set already is asked of the active cell.
      *
      * Clicking the alignment that is already set clears it too, which is how a
      * toggle should behave and the only way back to "inherit" -- the buttons are
@@ -3394,13 +3229,15 @@ export class SheetEditorDialogComponent {
         const cleared = '' === trimmed
             || (('align' === key || 'valign' === key) && this.activeStyle(key) === trimmed);
 
-        this.replaceActive(cell => withStyle(
+        const change: LookChange = cell => withStyle(
             cell,
             key,
             cleared
                 ? undefined
                 : ('fontSize' === key ? Number(trimmed) : trimmed) as never,
-        ));
+        );
+        // A link belongs to one cell's words and is no look.
+        if ('link' === key) this.replaceActive(change); else this.changeLook(change);
     }
 
     /**
@@ -3409,7 +3246,7 @@ export class SheetEditorDialogComponent {
      * not unshade it.
      */
     protected clearColours(): void {
-        this.replaceActive(cell => withStyle(withStyle(cell, 'color', undefined) ?? undefined, 'background', undefined));
+        this.changeLook(cell => withStyle(withStyle(cell, 'color', undefined) ?? undefined, 'background', undefined));
     }
 
     /**
@@ -3428,59 +3265,22 @@ export class SheetEditorDialogComponent {
         return this.effectiveRowPx().get(row) ?? this.usualRowPx();
     }
 
-    /** The row-header twin of {@link startResize}; see it for why the listeners go on the document. */
-    protected startRowResize(row: number, event: MouseEvent): void {
-        event.stopPropagation();
-        event.preventDefault();
-
-        const header = (event.target as HTMLElement | null)?.parentElement;
-        //  Both numbers are SCREEN pixels: a bounding rect reports the zoomed
-        // size, and the pointer travels across the screen rather than across the
-        // grid. The stored height is in the grid's own scale, so both are
-        // brought back to it -- without this a drag at 200% resizes the row
-        // twice as fast as the pointer moves, and the row ends up at a height
-        // nobody dragged to.
-        const zoom = this.zoom();
-        const startPx = (header?.getBoundingClientRect().height ?? 0) / zoom;
-        const startY = event.clientY;
-
-        const move = (moved: MouseEvent): void =>
-            this.writeRowHeight(row, rowHeightFromPx(startPx + (moved.clientY - startY) / zoom));
-
-        const up = (): void => {
-            document.removeEventListener('mousemove', move);
-            document.removeEventListener('mouseup', up);
-            this.cancelResize = null;
-        };
-
-        this.cancelResize?.();
-        this.cancelResize = up;
-        document.addEventListener('mousemove', move);
-        document.addEventListener('mouseup', up);
+    /** A change of look for all that is selected, as in Excel; the hidden rows keep theirs. */
+    private changeLook(change: LookChange): void {
+        const range = this.selectionRange() ?? this.activeRef();
+        if ('' === range) return;
+        this.mutateCells(sheet => withLookChanged(sheet, range, change, { ...this.extent(), spared: this.hiddenRows() }));
     }
 
-    private writeRowHeight(row: number, height: number | undefined): void {
-        const doc = this.doc();
-        const sheet = doc?.sheets[this.activeSheet()];
-        if (!doc || !sheet) return;
-
-        const next = withRowHeight(sheet, row, height);
-        if (next === sheet) return;
-
-        doc.sheets[this.activeSheet()] = next;
-        this.commit({ ...doc });
-    }
-
-    private replaceActive(change: (cell: SheetCellDto | undefined) => SheetCellDto | null): void {
+    private replaceActive(change: LookChange): void {
         const ref = this.activeRef();
-        const doc = this.doc();
-        const sheet = doc?.sheets[this.activeSheet()];
-        if ('' === ref || !doc || !sheet) return;
+        const sheet = this.doc()?.sheets[this.activeSheet()];
+        if ('' === ref || !sheet) return;
 
-        putCell(sheet.cells, sheet, ref, change(cellIn(sheet, ref)));
-        unfitRows(sheet, [parseRef(ref)?.row ?? 0]);
-
-        this.commit({ ...doc });
+        const next = { ...sheet, cells: { ...sheet.cells } };
+        putCell(next.cells, sheet, ref, change(cellIn(sheet, ref)));
+        unfitRows(next, [parseRef(ref)?.row ?? 0]);
+        this.putSheet(next);
     }
 
     /**
@@ -3526,7 +3326,7 @@ export class SheetEditorDialogComponent {
     /**
      * The focus leaves a cell. Only one that was being edited holds something to store. A cell can also be left because it goes
      * off the page: its row is hidden, or it becomes a tick box. By then the workbook may hold something else there, and what
-     * the cell still shows is what stood there before. The browser may tell of a change as well as of the focus.
+     * the cell still shows is what stood there before.
      */
     protected leaveCell(ref: string, input: HTMLInputElement | HTMLTextAreaElement): void {
         if (!this.editing) {
@@ -3570,19 +3370,17 @@ export class SheetEditorDialogComponent {
     }
 
     protected edit(ref: string, raw: string): void {
-        const doc = this.doc();
-        const sheet = doc?.sheets[this.activeSheet()];
-        if (!doc || !sheet) return;
+        const sheets = this.doc()?.sheets, sheet = sheets?.[this.activeSheet()];
+        if (!sheets || !sheet) return;
 
-        const before = sheet.cells[ref] ?? {};
-        putCell(sheet.cells, sheet, ref, inputToCell(raw, cellIn(sheet, ref), this.shownIn));
+        const next = { ...sheet, cells: { ...sheet.cells } };
+        const formatAt = (at: string, name = this.activeSheet()): string | undefined =>
+            Object.hasOwn(sheets, name) ? cellIn(sheets[name], at)?.numberFormat : undefined;
+        putCell(next.cells, sheet, ref, inputToCell(raw, cellIn(sheet, ref), this.shownIn, formatAt));
         // Leaving a cell tells of it twice, and what is stored need not read as it was typed.
-        if (sameCell(before, sheet.cells[ref] ?? {})) return;
-        unfitRows(sheet, [parseRef(ref)?.row ?? 0]);
-
-        // Replace the reference so the computed extent re-runs: a cell typed
-        // below the current last row must grow the grid, not vanish.
-        this.commit({ ...doc });
+        if (sameCell(sheet.cells[ref] ?? {}, next.cells[ref] ?? {})) return;
+        unfitRows(next, [parseRef(ref)?.row ?? 0]);
+        this.putSheet(next);
     }
 
     protected selectSheet(name: string): void {
@@ -3634,9 +3432,10 @@ export class SheetEditorDialogComponent {
             required: true,
             validator: (value: string) => this.sheetNameError(value),
         });
-        if (null === typed) return;
+        const now = this.doc();
+        if (null === typed || !now) return;
 
-        const { doc: next, name } = withNewSheet(doc, typed);
+        const { doc: next, name } = withNewSheet(now, typed);
         this.commit(next);
         this.selectSheet(name);
     }
@@ -3653,10 +3452,11 @@ export class SheetEditorDialogComponent {
             required: true,
             validator: (value: string) => this.sheetNameError(value, from),
         });
-        if (null === typed) return;
+        const now = this.doc();
+        if (null === typed || !now) return;
 
-        const next = withRenamedSheet(doc, from, typed);
-        if (next === doc) return;
+        const next = withRenamedSheet(now, from, typed);
+        if (next === now) return;
 
         const name = safeSheetName(typed);
         this.commit(next, origins => withSheetNamed(origins, from, name));
@@ -3674,10 +3474,11 @@ export class SheetEditorDialogComponent {
             confirmLabel: 'Delete',
             danger: true,
         });
-        if (!ok) return;
+        const now = this.doc();
+        if (!ok || !now) return;
 
-        const next = withoutSheet(doc, name);
-        if (next === doc) return;
+        const next = withoutSheet(now, name);
+        if (next === now) return;
 
         const beside = this.sheetBeside(name);
         this.commit(next);
@@ -4418,7 +4219,8 @@ export class SheetEditorDialogComponent {
         if ('' === text) return;
         if (this.editing && !/[\t\r\n]/.test(text)) return;
 
-        const at = rangeCorner(this.selectionRange() ?? this.activeRef());
+        const selected = this.selectionRange() ?? this.activeRef();
+        const at = rangeCorner(selected);
         if ('' === at) return;
 
         // What was copied here is pasted from the cells themselves: two of them can make a text that reads as one.
@@ -4432,19 +4234,30 @@ export class SheetEditorDialogComponent {
         // somewhere else has no origin to be relative to, so `=A1+1` pasted
         // from a mail is the characters somebody typed.
         const offset = null === own ? null : pasteOffset(rangeCorner(own.range), at);
-
         // Past the hidden rows: what is in them is not written over unseen.
-        const hidden = this.hiddenRows();
+        // Over whole lines the block goes in once: filling them would write to the end of the grid.
+        const into = pasteLayout(this.takesWholeLines() ? at : selected, block, this.hiddenRows());
 
-        this.mutateCells(sheet => withPastedBlock(sheet, at, block, offset, this.shownIn, pastedRows(at, block.length, hidden), own?.rows));
+        this.mutateCells(sheet => withPastedBlock(sheet, at, block, offset, this.shownIn, into, own?.rows));
         // The block takes the place of what was being typed, and the cell keeps the focus without being edited.
         this.editing = false;
 
         // Select what arrived, which is both a confirmation and what an author
         // reaches for next -- to format it, or to move it again.
-        const filled = pastedRange(at, block, hidden);
-        this.anchorRef.set(at);
-        this.activeRef.set(filled.split(':')[1] ?? at);
+        const corner = parseRef(at);
+        const last = into.rows.at(-1);
+        if (null === corner || undefined === last) return;
+        this.anchorRef.set(corner.column + into.rows[0]);
+        this.activeRef.set(indexToColumn(columnToIndex(corner.column) + into.columns - 1) + last);
+    }
+
+    /** Whether the selection runs from one end of the grid to the other. */
+    private takesWholeLines(): boolean {
+        const box = this.selectionBox();
+        if (!box) return false;
+        const { rows, cols } = this.extent();
+
+        return (box.top <= 1 && box.bottom >= rows) || (box.left <= 1 && box.right >= cols);
     }
 
     /**
@@ -4897,15 +4710,6 @@ export class SheetEditorDialogComponent {
     // like, and one that resets to its placeholder cannot show that the cell
     // already has it.
 
-    /** Whether the palette is open. */
-    protected readonly borderMenuOpen = signal(false);
-
-    /** The palette holds the app's one floating menu while open. */
-    protected readonly floatingBorders = inject(FloatingMenus).track(
-        () => this.borderMenuOpen(),
-        () => this.closeBorderMenu(),
-    );
-
     /** What the NEXT gesture draws -- synced from the cells when the palette opens. */
     protected readonly borderStyle = signal('thin');
     protected readonly borderColour = signal(DEFAULT_BORDER_COLOUR);
@@ -4948,41 +4752,12 @@ export class SheetEditorDialogComponent {
             : { preset: null, style: null, colour: null };
     });
 
-    protected toggleBorderMenu(): void {
-        if (this.borderMenuOpen()) {
-            this.closeBorderMenu();
-
-            return;
-        }
-
+    protected readBorders(): void {
         // Open showing what the cells HAVE, so a red double rule is edited
         // rather than silently replaced by the thin black default.
         const state = this.borderState();
         if (null !== state.style) this.borderStyle.set(state.style);
         if (null !== state.colour) this.borderColour.set(state.colour);
-
-        this.closeFilterMenu();
-        this.closeOptions();
-        this.closeContextMenu();
-        this.closeFunctionMenu();
-        this.borderMenuOpen.set(true);
-    }
-
-    protected closeBorderMenu(): void {
-        this.borderMenuOpen.set(false);
-    }
-
-    /**
-     * Escape belongs to the palette while it is open.
-     *
-     * Without intercepting it the CDK dialog takes it and the whole editor
-     * closes -- the same trap the formula helper records.
-     */
-    protected onBorderMenuKey(event: KeyboardEvent): void {
-        if ('Escape' !== event.key) return;
-        event.preventDefault();
-        event.stopPropagation();
-        this.closeBorderMenu();
     }
 
     /**
@@ -5023,7 +4798,7 @@ export class SheetEditorDialogComponent {
         if (undefined === sheet) return UNPAINTED;
 
         const paint = paintCell(sheet, ref, {
-            look: undefined === sheet.conditionals ? null : lookFor(sheet, ref, this.shownAt(ref)),
+            look: this.ruleLook()?.(ref) ?? null,
             editing: this.editing && this.activeRef() === ref,
             text: () => this.shownAt(ref),
             kind: () => this.kindAt(ref),
@@ -5076,6 +4851,11 @@ export class SheetEditorDialogComponent {
                     return filled.has(column) || ref === edited || null !== this.lookup().mergeCovering(ref);
                 },
                 width: column => this.columnPx(indexToColumn(column)),
+                filled: (column) => {
+                    const ref = indexToColumn(column) + row;
+
+                    return undefined !== this.ruleLook()?.(ref)?.background || isFilled(cellIn(sheet, ref));
+                },
                 bounds: column => column <= held ? [1, held] : [held + 1, last],
             });
             for (const [column, runs] of found.over) over.set(indexToColumn(column) + row, runs);
@@ -5103,8 +4883,7 @@ export class SheetEditorDialogComponent {
         const doc = this.doc();
         const sheet = doc?.sheets[this.activeSheet()];
         const add = (font: { fontFamily?: string; bold?: boolean; italic?: boolean }): void => {
-            const family = font.fontFamily ?? doc?.defaultFont?.family;
-            if (undefined === family) return;
+            const family = font.fontFamily ?? this.usualFont().family;
             const face = { family, bold: true === font.bold, italic: true === font.italic };
             out.set(`${family}|${face.bold}|${face.italic}`, face);
         };
@@ -5174,22 +4953,16 @@ export class SheetEditorDialogComponent {
         return width;
     }
 
-    /** The font a cell has when it names none, for the grid: the workbook's, or null for the page's own. */
-    protected usualFamily(): string | null {
-        const family = this.doc()?.defaultFont?.family;
-
-        return undefined === family ? null : fontStack(family);
+    /** The font a cell has when it names none, as the grid is given it. */
+    protected usualFamily(): string {
+        return fontStack(this.usualFont().family);
     }
 
-    protected usualSize(): string | null {
-        const size = this.doc()?.defaultFont?.size;
-
-        return undefined === size ? null : `${size}pt`;
+    protected usualSize(): string {
+        return `${this.usualFont().size}pt`;
     }
 
     private pen?: CanvasRenderingContext2D | null;
-    /** The page's own font, which a grid in no named font is drawn in. */
-    private pageFamily?: string;
     /** What has been measured, by font and text: one pass over the grid asks for the same few again and again. */
     private readonly widths = new Map<string, number>();
 
@@ -5208,9 +4981,9 @@ export class SheetEditorDialogComponent {
         this.pen ??= document.createElement('canvas').getContext('2d');
         if (null === this.pen) return 0;
         const family = undefined === cell.fontFamily
-            ? this.usualFamily() ?? (this.pageFamily ??= getComputedStyle(this.host.nativeElement).fontFamily)
+            ? this.usualFamily()
             : fontStack(cell.fontFamily);
-        const points = (cell.fontSize ?? this.doc()?.defaultFont?.size ?? SheetEditorDialogComponent.GRID_POINTS) * scriptScale(cell);
+        const points = (cell.fontSize ?? this.usualFont().size) * scriptScale(cell);
         const font = `${true === cell.italic ? 'italic ' : ''}${true === cell.bold ? '700 ' : ''}${(points * 96) / 72}px ${family}`;
 
         const key = `${font}\n${text}`;
@@ -5230,13 +5003,7 @@ export class SheetEditorDialogComponent {
     // discovers SUMIF by typing SUMIF, which is why a browsable list is a
     // different feature and not a nicer version of the same one.
 
-    protected readonly functionMenuOpen = signal(false);
-
-    /** The function list holds the app's one floating menu while open. */
-    protected readonly floatingFunctions = inject(FloatingMenus).track(
-        () => this.functionMenuOpen(),
-        () => this.closeFunctionMenu(),
-    );
+    /** Not kept when the list closes: opened again still filtered, it reads as a list of five functions. */
     protected readonly functionQuery = signal('');
 
     /**
@@ -5262,36 +5029,6 @@ export class SheetEditorDialogComponent {
             .filter(shelf => shelf.functions.length > 0);
     });
 
-    protected toggleFunctionMenu(): void {
-        if (this.functionMenuOpen()) {
-            this.closeFunctionMenu();
-
-            return;
-        }
-
-        this.closeFilterMenu();
-        this.closeOptions();
-        this.closeContextMenu();
-        this.closeBorderMenu();
-        this.functionMenuOpen.set(true);
-    }
-
-    protected closeFunctionMenu(): void {
-        this.functionMenuOpen.set(false);
-        // The query is NOT kept: a list that reopens still filtered by what was
-        // typed a quarter of an hour ago reads as a catalogue with five
-        // functions in it.
-        this.functionQuery.set('');
-    }
-
-    /** Escape belongs to the list while it is open -- see {@link onBorderMenuKey}. */
-    protected onFunctionMenuKey(event: KeyboardEvent): void {
-        if ('Escape' !== event.key) return;
-        event.preventDefault();
-        event.stopPropagation();
-        this.closeFunctionMenu();
-    }
-
     /**
      * Put a chosen function into the cell, with the caret between its brackets.
      *
@@ -5312,8 +5049,6 @@ export class SheetEditorDialogComponent {
         // the case where they do not.
         const input = this.activeInput() ?? this.editingInput;
         if (!input) return;
-
-        this.closeFunctionMenu();
 
         const left = this.leftAs;
         if (null !== left && left.ref === this.activeRef() && left.stored === input.value) {
@@ -5417,15 +5152,19 @@ export class SheetEditorDialogComponent {
         event.preventDefault();
         // Focus the cell first, so every action in the menu acts on the cell
         // the author actually right-clicked rather than on whatever the last
-        // left-click happened to leave selected.
-        this.focusCell(ref);
+        // left-click happened to leave selected. On a cell of the selection the
+        // menu is that of the whole of it.
+        if (!this.isInSelection(ref)) this.focusCell(ref);
         this.closeFilterMenu();
         this.closeOptions();
-        this.closeBorderMenu();
-        this.closeFunctionMenu();
         this.headMenu.set(null);
         this.cellMenuOrigin = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
         this.contextRef.set(ref);
+    }
+
+    /** A press of the right button on a selected cell would give it the focus, and that makes the selection this cell alone. */
+    protected keepSelected(ref: string, event: MouseEvent): void {
+        if (2 === event.button && this.isInSelection(ref)) event.preventDefault();
     }
 
     protected closeContextMenu(): void {
@@ -5442,45 +5181,91 @@ export class SheetEditorDialogComponent {
         return null === ref ? null : parseRef(ref);
     }
 
-    protected contextRowLabel(): string {
-        return String(this.contextCell()?.row ?? '');
+    /**
+     * The rows or columns the menu's commands take, first and last: the selected ones, as in Excel, when the menu was opened on one
+     * of them. Of whole columns selected, a row command in a cell's menu takes the row of that cell and not every row there is.
+     */
+    private contextLines(axis: Axis): readonly [number, number] {
+        const cell = this.contextCell();
+        const box = this.selectionBox();
+        if (null === cell) return [0, -1];
+        const at = 'row' === axis ? cell.row : columnToIndex(cell.column);
+        if (null === box) return [at, at];
+        const [from, to] = this.selectedLines(axis);
+        const { rows, cols } = this.extent();
+        const all = null === this.headMenu() && from <= 1 && to >= ('row' === axis ? rows : cols);
+
+        return all || at < from || at > to ? [at, at] : [from, to];
     }
 
-    protected contextColumnLabel(): string {
-        return this.contextCell()?.column ?? '';
+    /** What a delete takes, as runs of [first, how many]: the lines asked for, without the hidden rows. */
+    private linesToDelete(axis: Axis): (readonly [number, number])[] {
+        const [from, to] = this.contextLines(axis);
+        const spared = 'row' === axis ? this.hiddenRows() : new Set<number>();
+        const runs: [number, number][] = [];
+        for (let line = from; line <= to; line++) {
+            if (spared.has(line)) continue;
+            const last = runs.at(-1);
+            if (last && last[0] + last[1] === line) last[1]++; else runs.push([line, 1]);
+        }
+
+        return runs;
+    }
+
+    protected insertLabel(axis: Axis, where: 'above' | 'below' | 'left' | 'right'): string {
+        const [from, to] = this.contextLines(axis);
+
+        return to > from ? `Insert ${to - from + 1} ${axis}s ${where}` : `Insert ${axis} ${where}`;
+    }
+
+    protected deleteLabel(axis: Axis): string {
+        const runs = this.linesToDelete(axis);
+        const name = (line: number): string => 'row' === axis ? String(line) : indexToColumn(line);
+        if (0 === runs.length) return `Delete ${axis}`;
+        const [first, count] = runs[0];
+        if (runs.length > 1) return `Delete the ${runs.reduce((all, run) => all + run[1], 0)} rows shown`;
+
+        return count > 1 ? `Delete ${axis}s ${name(first)} to ${name(first + count - 1)}` : `Delete ${axis} ${name(first)}`;
     }
 
     protected insertRow(where: 'above' | 'below'): void {
-        const cell = this.contextCell();
-        if (null === cell) return;
-        this.changeLines(withLineInserted, 'row', 'above' === where ? cell.row : cell.row + 1);
+        this.insertLines('row', 'above' === where);
     }
 
     protected insertColumn(where: 'left' | 'right'): void {
-        const cell = this.contextCell();
-        if (null === cell) return;
-        const index = columnToIndex(cell.column);
-        this.changeLines(withLineInserted, 'column', 'left' === where ? index : index + 1);
+        this.insertLines('column', 'left' === where);
+    }
+
+    /** As many as are selected, on either side of them. */
+    private insertLines(axis: Axis, before: boolean): void {
+        const [from, to] = this.contextLines(axis);
+        if (to < from) return;
+        const count = to - from + 1;
+        const at = before ? from : to + 1;
+        const sheet = this.activeSheet();
+        this.closeContextMenu();
+        this.mutateDoc(doc => withLineInserted(doc, sheet, axis, at, count), origins => withLineMoved(origins, sheet, axis, at, count));
     }
 
     protected deleteRow(): void {
-        const cell = this.contextCell();
-        if (null === cell) return;
-        this.changeLines(withLineDeleted, 'row', cell.row);
+        this.deleteLines('row');
     }
 
     protected deleteColumn(): void {
-        const cell = this.contextCell();
-        if (null === cell) return;
-        this.changeLines(withLineDeleted, 'column', columnToIndex(cell.column));
+        this.deleteLines('column');
     }
 
     /** On the workbook and not the sheet alone: the formulas of the other sheets, and the names, point into this one. */
-    private changeLines(change: typeof withLineInserted, axis: 'row' | 'column', at: number): void {
-        this.closeContextMenu();
+    private deleteLines(axis: Axis): void {
+        // From the end, so that what is still to go stands where it stood.
+        const runs = this.linesToDelete(axis).reverse();
         const sheet = this.activeSheet();
-        const delta = change === withLineInserted ? 1 : -1;
-        this.mutateDoc(doc => change(doc, sheet, axis, at), origins => withLineMoved(origins, sheet, axis, at, delta));
+        this.closeContextMenu();
+        if (0 === runs.length) return;
+        this.mutateDoc(
+            doc => runs.reduce((next, [at, count]) => withLineDeleted(next, sheet, axis, at, count), doc),
+            origins => runs.reduce((next, [at, count]) => withLineMoved(next, sheet, axis, at, -count), origins),
+        );
     }
 
     /** Contents only -- the layout around the cells is not what was selected. */
@@ -5515,9 +5300,11 @@ export class SheetEditorDialogComponent {
     protected readonly ruleColor = signal('#842029');
     protected readonly ruleBold = signal(false);
     protected readonly ruleItalic = signal(false);
+    /** Why the last rule asked for was not added. */
+    protected readonly ruleFault = signal<string | null>(null);
 
     protected ruleNeedsValue(): boolean {
-        return needsValue(this.ruleWhen());
+        return 'other' === this.ruleWhen() || needsValue(this.ruleWhen());
     }
 
     protected ruleNeedsSecondValue(): boolean {
@@ -5528,13 +5315,46 @@ export class SheetEditorDialogComponent {
     protected readonly rulesHere = computed(() =>
         conditionalsAt(this.doc()?.sheets[this.activeSheet()], this.activeRef()));
 
-    protected describeRule(rule: { when: ConditionalWhen; value?: string; value2?: string }): string {
+    private readonly rulesOfSheet = computed(() => this.doc()?.sheets[this.activeSheet()]?.conditionals);
+
+    /** The look each cell takes on by the rules: worked out anew when a rule or a value changes, not for a colour or a width. */
+    private readonly ruleLook = computed(() => {
+        const [doc, rules] = [this.counted(), this.rulesOfSheet()];
+
+        return doc && rules
+            ? ruleLooks(rules, sheetValues(withRowsFiltered(doc, this.chosenAway()), this.activeSheet(), this.today(), this.evaluated()))
+            : null;
+    });
+
+    /** What a rule compares with, as the cell would show it while it is edited: a date as a date. */
+    private comparedWith(value: string | undefined): string {
+        const code = this.doc()?.sheets[this.activeSheet()]?.cells[this.activeRef()]?.numberFormat;
+
+        return undefined === value || value.startsWith('=') ? value ?? '' : editForm(value, this.shownIn(code));
+    }
+
+    /** What was typed into a rule, as a cell of that range would hold it: a date as its number, a formula with its last bracket, yes and no as such. */
+    private typedIntoRule(typed: string, range: string): string {
+        if (/^(true|false)$/i.test(typed.trim())) return `=${typed.trim().toUpperCase()}`;
+        const numberFormat = this.doc()?.sheets[this.activeSheet()]?.cells[range.split(':')[0]]?.numberFormat;
+        const cell = inputToCell(typed.trim(), undefined === numberFormat ? undefined : { numberFormat }, this.shownIn);
+
+        return cell?.formula !== undefined ? `=${cell.formula}` : cell?.value ?? '';
+    }
+
+    protected describeRule(rule: ConditionalDto): string {
+        return this.conditionInWords(rule) + (rule.stop ? ', and no later rule' : '');
+    }
+
+    private conditionInWords(rule: ConditionalDto): string {
+        if (rule.other) return otherInWords(rule.other);
         const label = CONDITIONAL_WHENS.find(w => w.value === rule.when)?.label ?? rule.when;
         if (!needsValue(rule.when)) return label.toLowerCase();
 
-        return needsSecondValue(rule.when)
-            ? `${label.toLowerCase()} ${rule.value} and ${rule.value2}`
-            : `${label.toLowerCase()} ${rule.value}`;
+        if ('contains' === rule.when) return `${label.toLowerCase()} ${rule.value}`;
+        const value = `${label.toLowerCase()} ${this.comparedWith(rule.value)}`;
+
+        return needsSecondValue(rule.when) ? `${value} and ${this.comparedWith(rule.value2)}` : value;
     }
 
     protected toggleRules(): void {
@@ -5545,7 +5365,7 @@ export class SheetEditorDialogComponent {
         this.rulesOpen.set(false);
     }
 
-    /** Escape belongs to the panel while it is open -- see {@link onBorderMenuKey}. */
+    /** Escape belongs to the panel while it is open -- left to go on, it would close the editor. */
     protected onRulesKey(event: KeyboardEvent): void {
         if ('Escape' !== event.key) return;
         event.preventDefault();
@@ -5564,13 +5384,21 @@ export class SheetEditorDialogComponent {
         if ('' === range) return;
 
         const when = this.ruleWhen();
-        if (needsValue(when) && '' === this.ruleValue().trim()) return;
+        if (this.ruleNeedsValue() && '' === this.ruleValue().trim()) return;
         if (needsSecondValue(when) && '' === this.ruleValue2().trim()) return;
+
+        const said = 'contains' === when ? this.ruleValue().trim()
+            : this.typedIntoRule('other' === when ? this.ruleValue().trim().replace(/^=?/, '=') : this.ruleValue(), range);
+        const far = this.typedIntoRule(this.ruleValue2(), range);
+        const faultOf = (one: string): string | null => comparedProblem(one, 'contains' === when, this.doc()?.definedNames);
+        this.ruleFault.set((this.ruleNeedsValue() ? faultOf(said) : null) ?? (needsSecondValue(when) ? faultOf(far) : null));
+        if (null !== this.ruleFault()) return;
 
         this.mutateSheet(sheet => withConditional(sheet, range, {
             when,
-            value: needsValue(when) ? this.ruleValue().trim() : undefined,
-            value2: needsSecondValue(when) ? this.ruleValue2().trim() : undefined,
+            value: needsValue(when) ? said : undefined,
+            value2: needsSecondValue(when) ? far : undefined,
+            other: 'other' === when ? { kind: 'expression', formulas: [said] } : undefined,
             background: this.ruleBackground().toUpperCase(),
             color: this.ruleColor().toUpperCase(),
             bold: this.ruleBold(),
@@ -5728,10 +5556,9 @@ export class SheetEditorDialogComponent {
     // ---- Undo and redo -----------------------------------------------------
     //
     // Snapshots of the whole document rather than a log of reversible actions.
-    // A `.dsheet` is sparse and small -- a template, not a database -- so a
-    // clone costs less than the machinery for inverting a dozen kinds of edit,
-    // and it cannot get an inverse subtly wrong. The depth is capped because
-    // the cost is memory rather than time.
+    // They share what did not change, which costs less than the machinery for
+    // inverting a dozen kinds of edit, and it cannot get an inverse subtly
+    // wrong. The depth is capped because the cost is memory rather than time.
 
     private static readonly UNDO_DEPTH = 50;
 
@@ -5743,15 +5570,10 @@ export class SheetEditorDialogComponent {
     protected readonly redoDepth = signal(0);
 
     /**
-     * The document as it stood after the LAST commit, cloned.
+     * The document as it stood after the LAST commit.
      *
-     *  Kept continuously rather than taken at the start of each edit, and
-     * that is what makes one funnel possible. Several write paths mutate
-     * `doc.sheets[...]` or `sheet.cells[...]` IN PLACE and only then publish a
-     * shallow copy -- so by the time a commit runs, the "current" document has
-     * already changed and a snapshot taken there would record the new state as
-     * though it were the old one. Holding the previous state instead means the
-     * eleven write sites need to know nothing about history.
+     * No copy of it is made: every change is a new sheet in a new document, and what is published is never written into.
+     * A step of the history so holds only what is different in it.
      */
     private baseline: SheetStep | null = null;
 
@@ -5770,7 +5592,7 @@ export class SheetEditorDialogComponent {
         }
 
         this.doc.set(next);
-        this.baseline = { doc: structuredClone(next), origins };
+        this.baseline = { doc: next, origins };
         this.dirty.set(true);
         this.tellHistory();
     }
@@ -5780,13 +5602,24 @@ export class SheetEditorDialogComponent {
         this.undoStack.length = 0;
         this.redoStack.length = 0;
         this.stored = originsOf(doc);
-        this.baseline = { doc: structuredClone(doc), origins: this.stored };
+        this.baseline = { doc, origins: this.stored };
         this.tellHistory();
     }
 
     private tellHistory(): void {
         this.undoDepth.set(this.undoStack.length);
         this.redoDepth.set(this.redoStack.length);
+    }
+
+    /**
+     * A press on a tool leaves the focus in the cell, so what was typed there is stored first: the tool works on the cell
+     * as it reads, and Undo takes back the typing before anything else.
+     */
+    protected storeTyped(): void {
+        const input = this.editing ? this.activeInput() : null;
+        if (null === input) return;
+        this.commitCell(this.activeRef(), input);
+        this.editing = false;
     }
 
     /**
@@ -5805,7 +5638,7 @@ export class SheetEditorDialogComponent {
 
         this.redoStack.push(current);
         this.doc.set(target.doc);
-        this.baseline = { doc: structuredClone(target.doc), origins: target.origins };
+        this.baseline = target;
         this.afterHistory();
     }
 
@@ -5817,7 +5650,7 @@ export class SheetEditorDialogComponent {
 
         this.undoStack.push(current);
         this.doc.set(target.doc);
-        this.baseline = { doc: structuredClone(target.doc), origins: target.origins };
+        this.baseline = target;
         this.afterHistory();
     }
 
@@ -5833,6 +5666,9 @@ export class SheetEditorDialogComponent {
         // The sheet on screen may be one that is not there any more, or not shown.
         const shown = shownSheetsOf(this.doc());
         if (shown.length > 0 && !shown.includes(this.activeSheet())) this.selectSheet(shown[0] ?? '');
+        // Text typed and taken back at once was never drawn, so the drawing finds nothing to change and would leave it there.
+        const input = this.activeInput();
+        if (null !== input) input.value = this.valueAt(this.activeRef());
     }
 
     /** Whether the names panel is showing. */
@@ -5905,6 +5741,12 @@ export class SheetEditorDialogComponent {
         this.commit(next, moved);
     }
 
+    /** Publish the active sheet changed. The workbook before it stays as it was: the history has it, and the count is held against it. */
+    private putSheet(next: SheetDto): void {
+        const doc = this.doc();
+        if (doc) this.commit({ ...doc, sheets: { ...doc.sheets, [this.activeSheet()]: next } });
+    }
+
     private mutateSheet(transform: (sheet: SheetDto) => SheetDto): void {
         this.closeContextMenu();
 
@@ -5915,8 +5757,7 @@ export class SheetEditorDialogComponent {
         const next = transform(sheet);
         if (next === sheet) return;
 
-        doc.sheets[this.activeSheet()] = next;
-        this.commit({ ...doc });
+        this.putSheet(next);
     }
 
     /** {@link mutateSheet} for a change of cells: their rows are fitted to what they now hold. */
@@ -6028,11 +5869,11 @@ export class SheetEditorDialogComponent {
             // A checkbox over cells holding nothing reads as unticked already;
             // writing FALSE makes the cell's value match what is drawn, which
             // is what the generated workbook will carry.
+            const cells = { ...next.cells };
             for (const ref of refsInRange(range.includes(':') ? range : `${range}:${range}`)) {
-                if (undefined === next.cells[ref]?.value && !this.hiddenRows().has(parseRef(ref)?.row ?? 0)) {
-                    next = { ...next, cells: { ...next.cells, [ref]: { ...cellIn(next, ref), value: 'FALSE' } } };
-                }
+                if (undefined === cells[ref]?.value && !this.hiddenRows().has(parseRef(ref)?.row ?? 0)) cells[ref] = { ...cellIn(next, ref), value: 'FALSE' };
             }
+            next = { ...next, cells };
         } else if ('list' === choice) {
             const typed = await this.dialogs.input({
                 title: 'Dropdown options',
@@ -6041,27 +5882,17 @@ export class SheetEditorDialogComponent {
                 placeholder: 'New\nOpen\nClosed',
                 initialValue: (this.validationAtActive()?.rule.values ?? []).join('\n'),
                 required: true,
-                //  A comma cannot be escaped in an OOXML inline list, so an
-                // option containing one would silently become TWO options in
-                // the generated workbook. Refused here, where the author can
-                // still fix it, rather than dropped silently by the backend.
-                validator: value => {
-                    const options = this.splitOptions(value);
-                    if (0 === options.length) return 'Give at least one option.';
-                    if (options.some(o => o.includes(','))) return 'An option cannot contain a comma.';
-                    if (options.join(',').length > 255) return 'Too long — Excel allows 255 characters of options.';
-
-                    return null;
-                },
+                // Refused here, where the author can still put it right: the server writes no such list.
+                validator: value => optionsProblem(this.splitOptions(value)),
             });
-            if (null === typed) return;
-            next = withValidation(sheet, range, { type: 'list', values: this.splitOptions(typed) });
+            const now = this.doc()?.sheets[this.activeSheet()];
+            if (null === typed || !now) return;
+            next = withValidation(now, range, { type: 'list', values: this.splitOptions(typed) });
         }
 
         if (null === next || next === sheet) return;
 
-        doc.sheets[this.activeSheet()] = next;
-        this.commit({ ...doc });
+        this.putSheet(next);
     }
 
     /** One option per line, blanks and duplicates removed -- as the model does. */
@@ -6127,8 +5958,8 @@ export class SheetEditorDialogComponent {
         return sheet ? autoFilterOf(sheet) : null;
     }
 
-    /** Column letter => the display values hidden in it. View state only. */
-    private readonly filterExclusions = signal<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
+    /** What was taken out in the filters' lists, on every sheet. View state only. */
+    private readonly filterChoices = signal<FilterChoices>(new Map());
 
     /** Which column's dropdown is open, if one is. */
     protected readonly openFilterColumn = signal<string | null>(null);
@@ -6140,7 +5971,7 @@ export class SheetEditorDialogComponent {
     );
 
     /**
-     * The rows not shown: those the file hides, and those the filter does. No command over a selection writes to them,
+     * The rows not shown: those the file hides, and those the filter does. No command over a selection of cells writes to them,
      * but for a merge, which keeps its first cell alone: a file does not say which of them the filter of a table hides, and
      * nobody would see it.
      */
@@ -6190,8 +6021,6 @@ export class SheetEditorDialogComponent {
         } else if (!this.isColumnSelected(String(line))) this.selectColumn(String(line), event);
         this.closeFilterMenu();
         this.closeOptions();
-        this.closeBorderMenu();
-        this.closeFunctionMenu();
         this.contextRef.set(null);
         this.cellMenuOrigin = event.currentTarget as HTMLElement;
         this.headMenu.set({ axis, name: String(line), origin: this.cellMenuOrigin });
@@ -6263,46 +6092,43 @@ export class SheetEditorDialogComponent {
     }
 
     /**
-     * Rows the current exclusions hide.
+     * The rows the choices hide, by sheet.
      *
      * Derived rather than stored so an EDIT re-answers it: change a cell to a
      * value that is filtered out and the row leaves, exactly as a spreadsheet
      * behaves. A stored set of row numbers would go stale the moment the sheet
      * changed under it.
      */
-    private readonly filteredRows = computed<ReadonlySet<number>>(() => {
-        const range = this.activeFilter();
-        const exclusions = this.filterExclusions();
-        const hidden = new Set<number>();
-        if (null === range || 0 === exclusions.size) return hidden;
+    private readonly chosenAway = computed<ReadonlyMap<string, ReadonlySet<number>>>(() => {
+        const doc = this.doc();
+        if (!doc) return new Map();
 
-        for (const row of filterBodyRows(range)) {
-            for (const [column, excluded] of exclusions) {
-                if (excluded.has(this.displayAt(column + row))) {
-                    hidden.add(row);
-                    break;
-                }
-            }
-        }
+        return rowsChosenAway(doc, this.filterChoices(), this.originsNow(), (sheet, name) => {
+            const values = name === this.activeSheet() ? this.unfiltered() : evaluateSheet(doc, name, this.today());
 
-        return hidden;
-    });
+            return ref => listedAs(sheet, ref, values);
+        });
+    }, { equal: sameRowsAway });
+
+    private readonly filteredRows = computed<ReadonlySet<number>>(() => this.chosenAway().get(this.activeSheet()) ?? new Set());
 
     /**
      * What a cell shows for FILTERING purposes.
      *
      * {@link valueAt} swaps the focused cell to its formula text so it can be
      * edited; a filter must not see that swap, or focusing a cell would change
-     * which value it counts as and rows would move under the cursor.
+     * which value it counts as and rows would move under the cursor. Nor does it
+     * see what a total becomes by the filter itself, which would go in a circle.
      */
     private displayAt(ref: string): string {
-        const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
-        if (cell?.formula === undefined) return cellToInput(cell);
-        const value = this.evaluated().get(ref);
+        return listedAs(this.doc()?.sheets[this.activeSheet()], ref, this.unfiltered());
+    }
 
-        return value === undefined || value.kind === 'unresolved'
-            ? cellToInput(cell)
-            : displayValue(value);
+    /** The choices of a column of the sheet on screen. */
+    private choicesOf(column: string): ReadonlySet<string> | undefined {
+        this.doc(); // where the columns stand changes with it
+
+        return this.filterChoices().get(choiceKey(this.originsNow(), this.activeSheet(), column));
     }
 
     /** Create a filter over the selection, or remove the one already there. */
@@ -6328,11 +6154,11 @@ export class SheetEditorDialogComponent {
         // Removing the filter must clear what it was hiding. A row left hidden
         // by a filter that no longer exists is unreachable -- there would be no
         // dropdown left to bring it back.
-        this.filterExclusions.set(new Map());
+        const over = existing ?? range;
+        if (null !== over) this.filterChoices.update(all => withoutChoices(all, this.originsNow(), this.activeSheet(), over));
         this.openFilterColumn.set(null);
 
-        doc.sheets[this.activeSheet()] = next;
-        this.commit({ ...doc });
+        this.putSheet(next);
     }
 
     /** Whether this cell carries one of the filter's dropdown buttons. */
@@ -6344,7 +6170,7 @@ export class SheetEditorDialogComponent {
 
     /** True when the column's dropdown is hiding something -- the button lights up. */
     protected isColumnFiltered(column: string): boolean {
-        return (this.filterExclusions().get(column)?.size ?? 0) > 0;
+        return (this.choicesOf(column)?.size ?? 0) > 0;
     }
 
     protected toggleFilterMenu(column: string, event: MouseEvent): void {
@@ -6373,7 +6199,7 @@ export class SheetEditorDialogComponent {
         const range = this.activeFilter();
         if (null === range) return [];
 
-        const excluded = this.filterExclusions().get(column) ?? new Set<string>();
+        const excluded = this.choicesOf(column) ?? new Set<string>();
         const seen = new Set<string>();
         const out: Array<{ value: string; label: string; shown: boolean }> = [];
 
@@ -6388,18 +6214,19 @@ export class SheetEditorDialogComponent {
     }
 
     protected toggleFilterValue(column: string, value: string): void {
-        this.filterExclusions.update(current => {
+        const key = choiceKey(this.originsNow(), this.activeSheet(), column);
+        this.filterChoices.update(current => {
             const next = new Map(current);
-            const excluded = new Set(next.get(column) ?? []);
+            const excluded = new Set(next.get(key) ?? []);
             if (excluded.has(value)) {
                 excluded.delete(value);
             } else {
                 excluded.add(value);
             }
             if (0 === excluded.size) {
-                next.delete(column);
+                next.delete(key);
             } else {
-                next.set(column, excluded);
+                next.set(key, excluded);
             }
 
             return next;
@@ -6408,9 +6235,10 @@ export class SheetEditorDialogComponent {
 
     /** Clear one column's exclusions -- the "Select all" of a filter dropdown. */
     protected showAllInColumn(column: string): void {
-        this.filterExclusions.update(current => {
+        const key = choiceKey(this.originsNow(), this.activeSheet(), column);
+        this.filterChoices.update(current => {
             const next = new Map(current);
-            next.delete(column);
+            next.delete(key);
 
             return next;
         });
@@ -6569,10 +6397,19 @@ export class SheetEditorDialogComponent {
         return null === range ? null : parseRange(range);
     }
 
+    protected startResize(column: string, event: MouseEvent): void {
+        this.dragEdge('column', columnToIndex(column), event);
+    }
+
+    protected startRowResize(row: number, event: MouseEvent): void {
+        this.dragEdge('row', row, event);
+    }
+
     /**
-     * Drag a column's right edge to resize it.
+     * Drag the right edge of a column or the bottom one of a row. With whole lines selected and this among them, all of
+     * them take its size, as in Excel. The drag is one step of the history, however far it went.
      *
-     * The starting width is MEASURED from the header rather than read from the
+     * The starting size is MEASURED from the header rather than read from the
      * document: a column with no stored width still renders at the stylesheet's
      * default, and starting the drag from "undefined" would make the first
      * mousemove jump the column to whatever the pointer offset happened to be.
@@ -6581,32 +6418,122 @@ export class SheetEditorDialogComponent {
      * target long before the mouse comes up, and a resize that stops tracking
      * because the pointer left the handle is worse than no resize at all.
      */
-    protected startResize(column: string, event: MouseEvent): void {
+    private dragEdge(axis: Axis, line: number, event: MouseEvent): void {
         // The grip lives INSIDE the header, whose own mousedown selects the
-        // column. Without this a resize would also select it.
+        // line. Without this a resize would also select it.
         event.stopPropagation();
         event.preventDefault();
+        if (this.readOnly()) return;
 
-        const header = (event.target as HTMLElement | null)?.parentElement;
-        // SCREEN pixels on both counts -- see {@link startRowResize} for why
-        // they are divided by the zoom before they reach a stored width.
+        const isRow = 'row' === axis;
+        const lines = this.linesSized(axis, line);
+        const box = (event.target as HTMLElement | null)?.parentElement?.getBoundingClientRect();
+        //  Both numbers are SCREEN pixels: a bounding rect reports the zoomed
+        // size, and the pointer travels across the screen rather than across the
+        // grid. The stored size is in the grid's own scale, so both are
+        // brought back to it -- without this a drag at 200% resizes twice as
+        // fast as the pointer moves, to a size nobody dragged to.
         const zoom = this.zoom();
-        const startPx = (header?.getBoundingClientRect().width ?? 0) / zoom;
-        const startX = event.clientX;
+        const startPx = ((isRow ? box?.height : box?.width) ?? 0) / zoom;
+        const at = (mouse: MouseEvent): number => (isRow ? mouse.clientY : mouse.clientX);
+        const start = at(event);
+        let begun = false;
+        let dragged = false;
 
-        const move = (moved: MouseEvent): void =>
-            this.writeColumnWidth(column, columnWidthFromPx(startPx + (moved.clientX - startX) / zoom));
+        const move = (moved: MouseEvent): void => {
+            // The button was let go outside the window, where nobody heard of it.
+            if (0 === moved.buttons) return up();
+            // A hand that trembles at a press or a double click drags nothing: the line would get a size of its own.
+            begun ||= Math.abs(at(moved) - start) >= DRAG_BEGINS_PX;
+            if (!begun) return;
+            const px = startPx + (at(moved) - start) / zoom;
+            const doc = this.doc();
+            const sheet = doc?.sheets[this.activeSheet()];
+            if (!doc || !sheet) return;
+            const next = withLineSizes(sheet, axis, lines, isRow ? rowHeightFromPx(px) : columnWidthFromPx(px));
+            if (next === sheet) return;
+            // Shown only: it is stored once, where the drag ends.
+            dragged = true;
+            this.doc.set({ ...doc, sheets: { ...doc.sheets, [this.activeSheet()]: next } });
+        };
 
-        const up = (): void => {
+        const stop = (): void => {
             document.removeEventListener('mousemove', move);
             document.removeEventListener('mouseup', up);
             this.cancelResize = null;
+            this.finishResize = null;
         };
 
-        this.cancelResize?.();
-        this.cancelResize = up;
+        const up = (): void => {
+            stop();
+            const doc = this.doc();
+            if (dragged && doc) this.commit(doc);
+        };
+
+        // One whose release was lost may still be on, when the mouse has not moved here since: it ends as any other.
+        this.finishResize?.();
+        this.cancelResize = stop;
+        this.finishResize = up;
         document.addEventListener('mousemove', move);
         document.addEventListener('mouseup', up);
+    }
+
+    private finishResize: (() => void) | null = null;
+
+    /** The lines a drag of this one's edge sizes: all that are selected whole with it, without those that are hidden. */
+    private linesSized(axis: Axis, line: number): readonly number[] {
+        const isRow = 'row' === axis;
+        if (!(isRow ? this.isRowSelected(line) : this.isColumnSelected(indexToColumn(line)))) return [line];
+
+        return this.linesSelected(axis);
+    }
+
+    private linesSelected(axis: Axis): readonly number[] {
+        const [from, to] = this.selectedLines(axis);
+
+        return this.shownFrom(from, to, 'row' === axis ? this.hiddenRows() : this.hiddenColumns());
+    }
+
+    /**
+     * A double click on an edge, as in Excel: each column as wide as the longest text in it, a row as high as what is in it
+     * needs. A column with nothing to go by stays as it is, and so do cells that are merged, turned or break their lines.
+     */
+    protected fitLines(axis: Axis, name: string | number, event: MouseEvent): void {
+        event.stopPropagation();
+        event.preventDefault();
+        const lines = this.linesSized(axis, 'row' === axis ? Number(name) : columnToIndex(String(name)));
+        this.mutateSheet(sheet => {
+            if ('row' === axis) {
+                const next = { ...withLineSizes(sheet, axis, lines, undefined) };
+                unfitRows(next, lines);
+
+                return next.rowHeights === sheet.rowHeights && next.fittedRowHeights === sheet.fittedRowHeights ? sheet : next;
+            }
+            const wide = this.widestIn(sheet, new Set(lines));
+
+            return lines.reduce((next, column) => {
+                const px = wide.get(column);
+
+                return undefined === px ? next : withLineSizes(next, axis, [column], Math.min(columnWidthFromPx(Math.ceil(px)), WIDEST_COLUMN));
+            }, sheet);
+        });
+    }
+
+    /** The room the longest text of each of these columns takes, in grid pixels. */
+    private widestIn(sheet: SheetDto, columns: ReadonlySet<number>): ReadonlyMap<number, number> {
+        const wide = new Map<number, number>();
+        const hidden = this.hiddenRows();
+        for (const [ref, cell] of Object.entries(sheet.cells)) {
+            const at = parseRef(ref);
+            if (null === at || hidden.has(at.row)) continue;
+            const column = columnToIndex(at.column);
+            const turned = 0 !== (cell.rotation ?? 0) || true === cell.verticalText;
+            if (!columns.has(column) || turned || breaksLines(cell) || null !== this.lookup().mergeCovering(ref)) continue;
+            const text = this.shownAt(ref, GENERAL_CHARACTERS);
+            if ('' !== text) wide.set(column, Math.max(wide.get(column) ?? 0, this.textWidth(text, cell) + roomBeside(cell)));
+        }
+
+        return wide;
     }
 
     /** Torn down on destroy: a dialog closed mid-drag must not leave listeners on the document. */
@@ -6637,8 +6564,7 @@ export class SheetEditorDialogComponent {
 
         if (next === sheet) return;
 
-        doc.sheets[this.activeSheet()] = next;
-        this.commit({ ...doc });
+        this.putSheet(next);
         this.anchorRef.set(this.activeRef());
     }
 
@@ -6676,7 +6602,7 @@ export class SheetEditorDialogComponent {
     }
 
     /**
-     * Store a width for the active column. Blank clears it.
+     * Store a width for the selected columns. Blank clears it.
      *
      * The model refuses a non-positive width -- Excel reads 0 as a HIDDEN column
      * -- so a stray `0` leaves the document untouched rather than making the
@@ -6687,20 +6613,8 @@ export class SheetEditorDialogComponent {
         if ('' === column) return;
 
         const trimmed = raw.trim();
-        this.writeColumnWidth(column, '' === trimmed ? undefined : Number(trimmed));
-    }
-
-    /** Shared by the toolbar's number box and the headers' drag handle. */
-    private writeColumnWidth(column: string, width: number | undefined): void {
-        const doc = this.doc();
-        const sheet = doc?.sheets[this.activeSheet()];
-        if (!doc || !sheet) return;
-
-        const next = withColumnWidth(sheet, column, width);
-        if (next === sheet) return;
-
-        doc.sheets[this.activeSheet()] = next;
-        this.commit({ ...doc });
+        const lines = null === this.selectionRange() ? [columnToIndex(column)] : this.linesSelected('column');
+        this.mutateSheet(sheet => withLineSizes(sheet, 'column', lines, '' === trimmed ? undefined : Number(trimmed)));
     }
 
     /**
@@ -6809,9 +6723,14 @@ export class SheetEditorDialogComponent {
         return this.baseline?.origins ?? this.stored;
     }
 
+    private withoutWhatIsOld(doc: SheetDocumentDto): SheetDocumentDto {
+        // The filters last: a total under one is worked out by what is known of it, as it was when the file was opened.
+        return withoutFiltersKnown(withoutOldResults(doc));
+    }
+
     /** The sheets of an Office spreadsheet as they are sent. */
     private withOrigins(doc: SheetDocumentDto): SheetDocumentDto {
-        return withMoved(doc, this.originsNow(), this.stored);
+        return withMoved(this.withoutWhatIsOld(doc), this.originsNow(), this.stored);
     }
 
     /**
@@ -6921,8 +6840,7 @@ export class SheetEditorDialogComponent {
      * file of the chosen name is not replaced (409). The editor then edits the copy. Declined, the edits stay here.
      */
     protected async saveAsCopy(): Promise<void> {
-        const doc = this.doc();
-        if (!doc) return;
+        if (!this.doc()) return;
         const original = this.target().path;
         const dir = original.slice(0, original.lastIndexOf('/'));
         const name = original.slice(original.lastIndexOf('/') + 1);
@@ -6937,7 +6855,8 @@ export class SheetEditorDialogComponent {
             required:     true,
             validator:    (v) => (v.includes('/') ? 'A name, without a folder' : null),
         });
-        if (chosen === null) return;
+        const doc = this.doc();
+        if (chosen === null || !doc) return;
         if (this.inPlace()) {
             this.copyInPlace(doc, dir, chosen.trim(), name.slice(dot));
 
@@ -6983,7 +6902,7 @@ export class SheetEditorDialogComponent {
         const alone = null === version || 'unmatched' === this.notice();
         const { body, origins } = this.toSave(doc);
         const headers = new HttpHeaders({ 'If-Match': `"${version ?? 'unknown'}"` });
-        this.http.post<XlsxSaved>(xlsxCopyUrl(copyPath, path), alone ? { sheet: asNewSheets(doc) } : body, { headers })
+        this.http.post<XlsxSaved>(xlsxCopyUrl(copyPath, path), alone ? { sheet: asNewSheets(this.withoutWhatIsOld(doc)) } : body, { headers })
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
                 next: (res) => {
@@ -7058,7 +6977,7 @@ export class SheetEditorDialogComponent {
                     // The size is measured here, all the time the file is open: not said a second time from the read.
                     this.losses.set(xlsxLossLines({ ...read, losses: read.losses?.filter(l => !limited || !isAboutSize(l.what)) }));
                     this.readOnlyReason.set(read.readOnlyReason ?? null);
-                    this.apply(read.sheet ? JSON.stringify(read.sheet) : '');
+                    this.apply(read.sheet ? JSON.stringify(withFiltersKnown(read.sheet, read.filtered)) : '');
                     this.measure();
                 },
                 // Never an empty grid a Save could write over the real workbook: unread, there is nothing to edit.
@@ -7071,7 +6990,8 @@ export class SheetEditorDialogComponent {
     }
 
     private apply(content: string): void {
-        const { doc, ok } = parseSheetDocument(content);
+        const { doc: read, ok } = parseSheetDocument(content);
+        const doc = this.inPlace() ? withResultsKnown(read) : read;
         this.doc.set(doc);
         this.rebase(doc);
         const names = sheetNamesOf(doc);

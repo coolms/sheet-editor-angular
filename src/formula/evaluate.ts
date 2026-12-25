@@ -17,18 +17,19 @@
  * Cycles are detected rather than run: a formula that reaches itself returns
  * `#CYCLE!` for every cell on the loop.
  */
-import { columnToIndex, indexToColumn, LAST_LINE, parseRef, type SheetCellDto, type SheetDocumentDto } from '../sheet-document.model';
+import { columnToIndex, indexToColumn, LAST_LINE, type MergeBox, parseRef, rowsFilterHides, type SheetCellDto, type SheetDocumentDto } from '../sheet-document.model';
 import type { BinaryOperator, FormulaNode } from './ast';
 import type { CellBox, FunctionContext, Grid } from './function-kit';
 import { lookupFunction } from './functions';
 import { parseFormula } from './parse';
+import { inShort, type ReadHere, whatItReads } from './what-it-reads';
 import {
-    BLANK, bool, compareValues, err, FORMULA_ERRORS, NOT_KNOWN_HERE, num, propagate, text, toBoolean, toNumber, toText,
+    BLANK, bool, compareValues, err, FORMULA_ERRORS, isUnsettled, NOT_KNOWN_HERE, num, propagate, text, toBoolean, toNumber, toText, unresolved,
     type CellValue,
 } from './values';
 
 /** A DTMPL token: `{var:...}`, `{t:...}` and friends. Anything in braces counts. */
-const DTMPL_TOKEN = /\{[a-z]+:[^}]*\}/iu;
+export const DTMPL_TOKEN = /\{[a-z]+:[^}]*\}/iu;
 
 export interface EvaluationOptions {
     /** The sheet an unqualified reference belongs to. */
@@ -44,6 +45,14 @@ export interface EvaluationOptions {
 
 const CIRCLE = err('#CYCLE!');
 
+const NOT_ASKED = unresolved('It reads another workbook, which cannot be asked here. Excel works it out when it opens the file.');
+
+/** The time where only a change is looked for: that the time went on is none. */
+const STILL = 45000.5;
+
+/** How many cells without a value are followed one behind the other. */
+const FAR_BEHIND = 100;
+
 /** What stands for a name that is a calculation: a function this engine has not, so that nothing takes it for a mistake. */
 const NOT_FOLLOWED: FormulaNode = { kind: 'call', name: '', args: [] };
 
@@ -53,6 +62,25 @@ class TooDeep extends Error {
         super('Followed too far in one go.');
     }
 }
+
+/**
+ * What the formula of each cell says, from one count to the next: reading the text takes as long as the counting. By
+ * the cell and not by the text, since what an evaluator notes of a node holds for the cell it stands in. A changed
+ * cell is a new object, and a cell nobody holds any more takes its formula along.
+ */
+const READ = new WeakMap<SheetCellDto, { readonly formula: string; readonly parsed: ReturnType<typeof parseFormula> }>();
+
+function formulaOf(cell: SheetCellDto): ReturnType<typeof parseFormula> {
+    const formula = cell.formula ?? '';
+    const known = READ.get(cell);
+    if (known?.formula === formula) return known.parsed;
+    const parsed = parseFormula(formula);
+    READ.set(cell, { formula, parsed });
+
+    return parsed;
+}
+
+const nothingPicked = () => [new WeakMap<FormulaNode, FormulaNode>(), new WeakMap<FormulaNode, FormulaNode>()] as const;
 
 class Evaluator {
     private readonly memo = new Map<string, CellValue>();
@@ -66,9 +94,18 @@ class Evaluator {
     private readonly ranges = new Map<string, { readonly rows: Grid; readonly flat: readonly CellValue[] }>();
     /** The cell whose formula is being worked out. */
     private at: string | null = null;
+    /** What {@link heldIn} answered: many formulas look into the same cells. */
+    private readonly held = new Map<string, string>();
+    /** What {@link behind} answered, and null for a cell it is being asked of. */
+    private readonly hidden = new Map<string, string | null>();
+    private isBehind = 0;
+    /** What {@link everything} answered. */
+    private whole: string | null = null;
+    /** The same workbook with the time standing still. */
+    private still: Evaluator | null = null;
     private used: { row: number; column: number } | null = null;
     /** What {@link cellsOf} answered, for one value and for an array: asked again by every part of a call. */
-    private readonly picked = [new WeakMap<FormulaNode, FormulaNode>(), new WeakMap<FormulaNode, FormulaNode>()] as const;
+    private picked = nothingPicked();
 
     constructor(
         private readonly doc: SheetDocumentDto,
@@ -129,15 +166,99 @@ class Evaluator {
      * The value of a formula: worked out here, or what the file says it gave
      * where this engine cannot, since it reads a workbook that is not here.
      * An array formula is worked out as one, and has the file's value too when
-     * something in it is not known here.
+     * something in it is not known here. An old one stands for nothing.
      */
     private formulaValue(cell: SheetCellDto, sheetName: string): CellValue {
-        if (cell.lastValue !== undefined) return given(cell.lastValue, cell.valueType);
-        const parsed = parseFormula(cell.formula ?? '');
-        if (cell.arrayRange === undefined) return parsed.ok ? this.node(parsed.node, sheetName) : NOT_KNOWN_HERE;
-        const value = parsed.ok ? this.arrayIn(parsed.node, sheetName)[0]?.[0] ?? BLANK : NOT_KNOWN_HERE;
+        if (cell.lastValue !== undefined) return this.stands(cell, sheetName) ? given(cell.lastValue, cell.valueType) : NOT_ASKED;
+        const parsed = formulaOf(cell);
+        const value = !parsed.ok ? NOT_KNOWN_HERE
+            : cell.arrayRange === undefined ? this.node(parsed.node, sheetName) : this.arrayIn(parsed.node, sheetName)[0]?.[0] ?? BLANK;
+        // A cell with a formula is never empty: one that comes to an empty cell gives 0.
+        if (value.kind === 'blank') return num(0);
+        if (value.kind !== 'error' || '#NAME?' !== value.code) return value;
+        if (cell.arrayResult !== undefined && this.stands(cell, sheetName)) return given(cell.arrayResult, cell.valueType);
 
-        return value.kind === 'error' && '#NAME?' === value.code && cell.arrayResult !== undefined ? given(cell.arrayResult, cell.valueType) : value;
+        return whatItReads(cell.formula ?? '', this.doc.definedNames).outside ? NOT_ASKED : value;
+    }
+
+    /** Whether the result the file states is still that of the cells the formula reads. */
+    private stands(cell: SheetCellDto, sheetName: string): boolean {
+        if (cell.resultOf === undefined) return true;
+        if (STILL === this.options.now) return cell.resultOf === this.readBy(cell.formula ?? '', sheetName, this.at ?? '');
+
+        return cell.resultOf === (this.still ??= new Evaluator(this.doc, { ...this.options, now: STILL })).noted(cell.formula ?? '', sheetName, this.at ?? '');
+    }
+
+    /** What a formula of this cell reads in this workbook, in short; nothing for one that reads none of it. */
+    private readBy(formula: string, sheetName: string, ref: string): string | undefined {
+        const { here, places, untold } = whatItReads(formula, this.doc.definedNames, ref);
+        if (0 === here.length + places.length && !untold) return undefined;
+
+        return inShort([...here.map((read) => this.heldIn(read, sheetName)), ...places, untold ? this.everything() : ''].join(';'));
+    }
+
+    /** All that is written in the workbook, for a formula whose text does not tell what it reads. */
+    private everything(): string {
+        return this.whole ??= inShort(JSON.stringify([this.doc.definedNames, Object.entries(this.doc.sheets).map(([name, sheet]) => [
+            name, sheet.hiddenRows, Object.entries(sheet.cells).flatMap(([ref, cell]) => (cell.value ?? cell.formula) === undefined ? []
+                : [[ref, cell.value, cell.formula, cell.valueType, '@' === cell.numberFormat]]),
+        ])]));
+    }
+
+    /** By their places in the range, so that a row inserted above it is no change. */
+    private heldIn({ sheet, from, to }: ReadHere, sheetName: string): string {
+        const asked = (sheet ?? sheetName).toLowerCase();
+        const scope = Object.keys(this.doc.sheets).find((name) => asked === name.toLowerCase());
+        if (undefined === scope) return 'none';
+        const [first, last] = /^\d+$/.test(from) ? [`A${from}`, `${indexToColumn(LAST_LINE.column)}${to}`]
+            : /\d/.test(from) ? [from, to] : [`${from}1`, `${to}${LAST_LINE.row}`];
+        const key = `${scope}!${first}:${last}`.toUpperCase();
+        const known = this.held.get(key);
+        if (known !== undefined) return known;
+
+        const { left, top } = rangeBox(first, last) ?? { left: 1, top: 1 };
+        const said = this.gridIn({ kind: 'range', from: first.toUpperCase(), to: last.toUpperCase(), sheet: scope }, scope).flatMap((row, down) =>
+            row.flatMap((value, right) => 'blank' === value.kind ? []
+                : [`${down},${right}${value.kind}${isUnsettled(value)
+                    ? this.behind(scope, `${indexToColumn(left + right)}${top + down}`)
+                    : 'error' === value.kind ? value.code : 'unresolved' === value.kind ? '' : value.value}`]));
+        const held = inShort(said.join('|'));
+        this.held.set(key, held);
+
+        return held;
+    }
+
+    /**
+     * What a cell that has no value here is made of. It looks the same whatever changes there: a function this engine
+     * has not is `#NAME?` before and after.
+     */
+    private behind(sheetName: string, ref: string): string {
+        const cell = this.doc.sheets[sheetName]?.cells[ref];
+        if (cell?.formula === undefined) return cell?.value ?? '';
+        const key = `${sheetName}!${ref}`;
+        const known = this.hidden.get(key);
+        if (known !== undefined && known !== null) return known;
+        // It leads back to itself, or on and on.
+        if (null === known || this.isBehind >= FAR_BEHIND) return this.everything();
+
+        this.hidden.set(key, null);
+        this.isBehind += 1;
+        try {
+            const said = `${cell.formula}:${this.readBy(cell.formula, sheetName, ref) ?? ''}`;
+            this.hidden.set(key, said);
+
+            return said;
+        } finally {
+            this.isBehind -= 1;
+            if (null === this.hidden.get(key)) this.hidden.delete(key);
+        }
+    }
+
+    /** {@link readBy} for a formula of the file, however long the chains it stands on. */
+    noted(formula: string, sheetName: string, ref: string): string | undefined {
+        const said = this.settled(() => text(this.readBy(formula, sheetName, ref) ?? ''));
+
+        return said.kind === 'text' && said.value !== '' ? said.value : undefined;
     }
 
     /** One value from a node; a range is one of its cells. */
@@ -148,6 +269,25 @@ class Evaluator {
     /** The value of one cell, however long the chain it stands on. */
     value(ref: string): CellValue {
         return this.settled(() => this.cellValue(this.options.sheet, ref));
+    }
+
+    /** One value from a node as if it stood in this cell, worked out as an array: so Excel does with a rule's formula. */
+    valueIn(ref: string, node: FormulaNode): CellValue {
+        // A formula that names no relative cell is the same one for every cell of a rule, and may take other cells in each.
+        this.picked = nothingPicked();
+        const value = this.settled(() => {
+            this.at = ref;
+
+            return this.arrayIn(node, this.options.sheet)[0]?.[0] ?? BLANK;
+        });
+        this.at = null;
+
+        return value;
+    }
+
+    /** What these cells were already worked out to be. */
+    remember(values: ReadonlyMap<string, CellValue>): void {
+        for (const [ref, value] of values) this.memo.set(`${this.options.sheet}!${ref}`, value);
     }
 
     /**
@@ -312,10 +452,7 @@ class Evaluator {
         const sheet = this.doc.sheets[scope];
         if (!whole || !sheet) return [err('#REF!')];
         const box = this.inUse(whole);
-        const [from, to] = (sheet.autoFilter ?? '').split(':');
-        const filter = from && to ? rangeBox(from, to) : null;
-        // A hidden row under a filter's header is taken for one the filter hides.
-        const hidden = new Set((sheet.hiddenRows ?? []).filter((row) => skipHidden || (filter && row > filter.top && row <= filter.bottom)));
+        const hidden = skipHidden ? new Set(sheet.hiddenRows) : rowsFilterHides(sheet);
 
         const out: CellValue[] = [];
         for (let row = box.top; row <= box.bottom; row++) {
@@ -328,6 +465,24 @@ class Evaluator {
         }
 
         return out;
+    }
+
+    /** The range from the first cell of `cells` on, of the size of `like`; whole columns are as long as the rows in use. */
+    private sizedLike(node: FormulaNode, cells: FormulaNode | null, like: FormulaNode | null): FormulaNode {
+        const box = cells && boxOfCells(cells);
+        const size = like && boxOfCells(like);
+        if (!box || !size || !cells || (cells.kind !== 'ref' && cells.kind !== 'range')) return node;
+        const read = this.inUse(size);
+        const begins = box.top === size.top && box.left === size.left;
+        const isWhole = read.bottom === size.bottom && read.right === size.right;
+        // Of the same size, but cut to the rows in use from another row on, they would be of two sizes.
+        if (box.bottom - box.top === size.bottom - size.top && box.right - box.left === size.right - size.left && (begins || isWhole)) return cells;
+        return {
+            kind: 'range',
+            from: indexToColumn(box.left) + box.top,
+            to: indexToColumn(box.left + read.right - read.left) + (box.top + read.bottom - read.top),
+            ...(cells.sheet === undefined ? {} : { sheet: cells.sheet }),
+        };
     }
 
     /** Whole columns and rows only as far as some sheet has cells: the million rows below are empty. */
@@ -431,6 +586,7 @@ class Evaluator {
                         return cells && context.listed(cells, skipHidden);
                     },
                     box: boxOf,
+                    sized: (arg, like) => this.sizedLike(arg, cellsIn(arg), cellsIn(like)),
                 });
                 const first = callAt(0, 0);
                 const read = [...asked];
@@ -459,11 +615,8 @@ class Evaluator {
             grid: (n) => this.gridIn(n, sheetName),
             array: (n) => this.arrayIn(n, sheetName),
             listed: (n, skipHidden) => this.listedIn(n, sheetName, skipHidden),
-            box: (n) => {
-                const named = this.cellsOf(n, sheetName);
-
-                return named.kind === 'ref' ? rangeBox(named.ref, named.ref) : named.kind === 'range' ? rangeBox(named.from, named.to) : null;
-            },
+            box: (n) => boxOfCells(this.cellsOf(n, sheetName)),
+            sized: (n, like) => this.sizedLike(n, this.cellsOf(n, sheetName), this.cellsOf(like, sheetName)),
             here: own && { row: own.row, column: columnToIndex(own.column) },
             now: this.options.now ?? null,
         };
@@ -529,6 +682,10 @@ class Evaluator {
         }
     }
 }
+
+/** The rows and columns of a reference, or null for what is none. */
+const boxOfCells = (node: FormulaNode): CellBox | null =>
+    node.kind === 'ref' ? rangeBox(node.ref, node.ref) : node.kind === 'range' ? rangeBox(node.from, node.to) : null;
 
 /** A function's answer, or why it has none. */
 function called(name: string, args: readonly FormulaNode[], ctx: FunctionContext): CellValue {
@@ -719,4 +876,80 @@ export function evaluateSheet(
     }
 
     return out;
+}
+
+/** The values of one sheet, each worked out when it is first asked for. */
+export interface SheetValues {
+    /** The value of a cell. */
+    cell(ref: string): CellValue;
+    /** What a formula, without its `=`, would come to in this cell. Its references are taken as they stand. */
+    formulaIn(ref: string, source: string): CellValue;
+    /** The values of the cells of a box that hold something. */
+    filled(box: MergeBox): CellValue[];
+}
+
+/** `known` are the cells of that sheet worked out before, by {@link evaluateSheet} for the same document. */
+export function sheetValues(
+    doc: SheetDocumentDto,
+    sheet: string,
+    now?: number,
+    known: ReadonlyMap<string, CellValue> = new Map(),
+): SheetValues {
+    const evaluator = new Evaluator(doc, { sheet, now });
+    evaluator.remember(known);
+    const parsed = new Map<string, ReturnType<typeof parseFormula>>();
+
+    return {
+        cell: ref => evaluator.value(ref),
+        formulaIn: (ref, source) => {
+            const read = parsed.get(source) ?? parseFormula(source);
+            parsed.set(source, read);
+
+            return read.ok ? evaluator.valueIn(ref, read.node) : NOT_KNOWN_HERE;
+        },
+        filled: box => Object.keys(doc.sheets[sheet]?.cells ?? {}).filter(ref => {
+            const at = parseRef(ref);
+            const column = at ? columnToIndex(at.column) : 0;
+
+            return !!at && at.row >= box.top && at.row <= box.bottom && column >= box.left && column <= box.right;
+        }).map(ref => evaluator.value(ref)).filter(value => 'blank' !== value.kind),
+    };
+}
+
+/** The document with each cell changed that shows a result the file states; the same one where there is none. */
+function withStated(doc: SheetDocumentDto, change: (cell: SheetCellDto, sheet: string, ref: string) => SheetCellDto): SheetDocumentDto {
+    let next = doc;
+    for (const [name, sheet] of Object.entries(doc.sheets)) {
+        const stated = Object.entries(sheet.cells).filter(([, cell]) => cell.formula !== undefined && (cell.lastValue ?? cell.arrayResult) !== undefined);
+        if (0 === stated.length) continue;
+        const cells = { ...sheet.cells };
+        for (const [ref, cell] of stated) cells[ref] = change(cell, name, ref);
+        next = { ...next, sheets: { ...next.sheets, [name]: { ...sheet, cells } } };
+    }
+
+    return next;
+}
+
+/** A workbook just opened, with what each result the file states was worked out from. */
+export function withResultsKnown(doc: SheetDocumentDto): SheetDocumentDto {
+    const evaluator = new Evaluator(doc, { sheet: '', now: STILL });
+
+    return withStated(doc, (cell, sheet, ref) => {
+        const resultOf = evaluator.noted(cell.formula ?? '', sheet, ref);
+
+        return resultOf === undefined ? cell : { ...cell, resultOf };
+    });
+}
+
+/** The workbook as it is saved: without the results that are old, which Excel works out again, nor what they were worked out from. */
+export function withoutOldResults(doc: SheetDocumentDto): SheetDocumentDto {
+    const evaluator = new Evaluator(doc, { sheet: '', now: STILL });
+
+    return withStated(doc, (cell, sheet, ref) => {
+        const { resultOf, ...said } = cell;
+        if (resultOf === undefined || resultOf === evaluator.noted(cell.formula ?? '', sheet, ref)) return said;
+        const { lastValue: _last, arrayResult: _array, valueType: _type, ...left } = said;
+
+        return left;
+    });
 }

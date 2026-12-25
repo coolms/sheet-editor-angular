@@ -93,7 +93,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             signature: 'SUMIF(range, criterion, [sum_range])',
             summary: 'Adds the cells that meet a condition, e.g. SUMIF(A2:A9, ">10").',
             call(args, ctx) {
-                const values = pickedWhere(args.slice(0, 2), ctx, args[2]);
+                const values = pickedWhere(args.slice(0, 2), ctx, args[2] && ctx.sized(args[2], args[0]));
                 if (!Array.isArray(values)) return values;
                 const numbers = numbersOf(values);
                 if (!Array.isArray(numbers)) return numbers;
@@ -189,7 +189,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             signature: 'AVERAGEIF(range, criterion, [average_range])',
             summary: 'The mean of the cells that meet a condition.',
             call(args, ctx) {
-                const values = pickedWhere(args.slice(0, 2), ctx, args[2]);
+                const values = pickedWhere(args.slice(0, 2), ctx, args[2] && ctx.sized(args[2], args[0]));
                 if (!Array.isArray(values)) return values;
                 const numbers = numbersOf(values);
                 if (!Array.isArray(numbers)) return numbers;
