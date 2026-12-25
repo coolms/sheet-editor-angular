@@ -59,6 +59,8 @@ export function finishedFormula(typed: string): string | null {
             bare += 'x';
             continue;
         }
+        // It closes nothing, or it would be a part of the piece it closes.
+        if ('}' === piece) return null;
         const sign = ';' === piece ? ',' : piece;
         if ('(' === sign) {
             depth += 1;

@@ -27,7 +27,7 @@ const WHOLE: readonly LineRun[] = [[1, 1, null]];
 
 /** Below zero, so a line put in is never one of those the sheet was opened with, however many it has. */
 let given = 0;
-const nextId = (): number => --given;
+const nextId = (count = 1): number => (given -= count);
 
 /** The sheets of `doc`, each as `known` has it; one it does not have starts anew, even under a name used before. */
 export function originsOf(doc: SheetDocumentDto, known: SheetOrigins = new Map()): SheetOrigins {
@@ -36,6 +36,14 @@ export function originsOf(doc: SheetDocumentDto, known: SheetOrigins = new Map()
 
 export function withSheetNamed(origins: SheetOrigins, from: string, to: string): SheetOrigins {
     return new Map([...origins].map(([name, origin]) => [name === from ? to : name, origin]));
+}
+
+/** Which line this is, whatever number it has now and whatever its sheet is called. */
+export function lineKey(origins: SheetOrigins, sheet: string, axis: 'row' | 'column', at: number): string {
+    const origin = origins.get(sheet);
+    const run = origin?.[axis].find(([start, , count]) => at >= start && (null === count || at < start + count));
+
+    return origin && run ? `${origin.id}:${run[1] + at - run[0]}` : `${sheet}!${at}`;
 }
 
 /** The runs before line `at` and those from it on; one that spans it is cut in two. */
@@ -54,16 +62,16 @@ function cut(runs: readonly LineRun[], at: number): [LineRun[], LineRun[]] {
     return [before, after];
 }
 
-/** One line put in before line `at` of a sheet (`delta` 1), or line `at` taken out (-1). */
-export function withLineMoved(origins: SheetOrigins, sheet: string, axis: 'row' | 'column', at: number, delta: 1 | -1): SheetOrigins {
+/** Lines put in before line `at` of a sheet (`delta` of them), or taken out from it on (below zero). */
+export function withLineMoved(origins: SheetOrigins, sheet: string, axis: 'row' | 'column', at: number, delta: number): SheetOrigins {
     const origin = origins.get(sheet);
     if (undefined === origin) return origins;
 
     const [before] = cut(origin[axis], at);
-    const [, after] = cut(origin[axis], 1 === delta ? at : at + 1);
+    const [, after] = cut(origin[axis], delta > 0 ? at : at - delta);
     const runs: LineRun[] = [
         ...before,
-        ...(1 === delta ? [[at, nextId(), 1] as const] : []),
+        ...(delta > 0 ? [[at, nextId(delta), delta] as const] : []),
         ...after.map(([start, id, count]): LineRun => [start + delta, id, count]),
     ];
 

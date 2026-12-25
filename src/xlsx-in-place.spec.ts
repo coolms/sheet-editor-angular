@@ -24,22 +24,23 @@ describe('The sheet editor edits an .xlsx in place', () => {
         expect(xlsxContentUrl('/docs/Budget (copy).xlsx')).toBe('/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget%20(copy).xlsx');
     });
 
-    it('says what was lost, highest count first, in the server\'s words for a dropped one; nothing when the part was ours', () => {
+    it('says what was lost, highest count first, in the server\'s words for a dropped one', () => {
         const losses = [
             { what: 'Pivot table', count: 1, reason: 'a save from the editor drops it', kept: false },
             { what: 'Chart', count: 2, reason: 'kept, not editable here', kept: true },
         ];
-        expect(xlsxLossLines({ source: 'package', losses })).toEqual([
+        expect(xlsxLossLines({ losses })).toEqual([
             'Chart ×2: kept as they are, not editable here',
             'Pivot table: a save from the editor drops it',
         ]);
-        expect(xlsxLossLines({ source: 'package-part-stale', losses: [losses[1]] })).toEqual(['Chart ×2: kept as they are, not editable here']);
-        expect(xlsxLossLines({ source: 'part', losses })).toEqual([]);
+        expect(xlsxLossLines({ losses: [losses[1]] })).toEqual(['Chart ×2: kept as they are, not editable here']);
+        expect(xlsxLossLines({ losses: [] })).toEqual([]);
+        expect(xlsxLossLines({})).toEqual([]);
     });
 
     it('lists each item a save would change on a line of its own, in the order the server gives, with what its count counts', () => {
         // As the server counts a workbook: one line per item, so a line goes when its item is done.
-        expect(xlsxLossLines({ source: 'package', losses: [
+        expect(xlsxLossLines({ losses: [
             { what: 'links inside the workbook', count: 3, reason: '', kept: false, unit: 'link' },
             { what: 'hidden columns', count: 1, reason: '', kept: false, unit: 'column' },
             { what: 'print settings (margins, headers and footers, breaks, print areas)', count: 4, reason: '', kept: false, unit: 'sheet' },
@@ -56,7 +57,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
     it('the sentence naming what a save would lose stays first, whatever the other notes count', () => {
         const sentence = 'This workbook has charts, pictures or shapes that saving here would remove or change.';
-        expect(xlsxLossLines({ source: 'package', losses: [
+        expect(xlsxLossLines({ losses: [
             { what: sentence, count: 1, reason: '', kept: false },
             { what: 'Chart', count: 3, reason: 'kept, not editable here', kept: true },
         ] })).toEqual([sentence, 'Chart ×3: kept as they are, not editable here']);
@@ -64,8 +65,8 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
     it('a dropped thing the server says in a whole sentence is that sentence once, with how often it was met', () => {
         const sentence = 'Formatting applied to part of a cell was flattened to plain text.';
-        expect(xlsxLossLines({ source: 'package', losses: [{ what: sentence, count: 1, reason: '', kept: false }] })).toEqual([sentence]);
-        expect(xlsxLossLines({ source: 'package', losses: [{ what: sentence, count: 3, reason: '', kept: false }] })).toEqual([`${sentence} (3 times)`]);
+        expect(xlsxLossLines({ losses: [{ what: sentence, count: 1, reason: '', kept: false }] })).toEqual([sentence]);
+        expect(xlsxLossLines({ losses: [{ what: sentence, count: 3, reason: '', kept: false }] })).toEqual([`${sentence} (3 times)`]);
     });
 
     describe('the size of a save', () => {
@@ -222,7 +223,40 @@ describe('The sheet editor edits an .xlsx in place', () => {
                     fixture.detectChanges();
                     expect(line(fixture), source).toBe(LINE);
                     expect(lossBlock(fixture)?.textContent?.includes('too large') ?? false, 'not a second time').toBe(false);
-                    expect(lossBlock(fixture) !== null).toBe('package' === source);
+                    expect(lossBlock(fixture)?.textContent, 'the rest is said').toContain('Chart');
+                    fixture.destroy();
+                }
+            });
+
+            it('takes the rows its filter hides from the opening: shown when the filter goes, and nothing of it is sent', () => {
+                const five = Object.fromEntries([1, 2, 3, 4, 5].map(row => [`A${row}`, { value: `r${row}` }]));
+                const list = { cells: five, autoFilter: 'A1:A5', hiddenRows: [3, 4] };
+                const rows = (fixture: ReturnType<typeof open>): string[] =>
+                    ['A2', 'A3', 'A4', 'A5'].filter(ref => null !== (fixture.nativeElement as HTMLElement).querySelector(`input[aria-label="${ref}"]`));
+                for (const [filtered, after] of [[['S'], ['A2', 'A3', 'A4', 'A5']], [[], ['A2', 'A5']], [undefined, ['A2', 'A5']]] as const) {
+                    const fixture = open();
+                    httpMock.expectOne(READ).flush({ sheet: { version: 1, sheets: { S: list } }, contentHash: 'v1', source: 'package', losses: [], ...(filtered ? { filtered } : {}) });
+                    fixture.detectChanges();
+                    expect(rows(fixture)).toEqual(['A2', 'A5']);
+                    click(fixture, 'Remove filter');
+                    fixture.detectChanges();
+                    expect(rows(fixture), JSON.stringify(filtered)).toEqual(after);
+                    (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('button[aria-label="Undo"]')!.click();
+                    fixture.detectChanges();
+                    expect(rows(fixture)).toEqual(['A2', 'A5']);
+                    edit(fixture, 'head');
+                    click(fixture, 'Save');
+                    const kept = httpMock.expectOne(r => r.method === 'PUT');
+                    const sent = kept.request.body.sheet.sheets.S;
+                    expect([sent.hiddenRows, sent.autoFilter, 'filterHides' in sent], 'with the filter').toEqual([[3, 4], 'A1:A5', false]);
+                    kept.flush({ contentHash: 'v2' });
+                    fixture.detectChanges();
+                    click(fixture, 'Remove filter');
+                    click(fixture, 'Save');
+                    const save = httpMock.expectOne(r => r.method === 'PUT');
+                    const { S } = save.request.body.sheet.sheets;
+                    expect([S.hiddenRows, S.autoFilter, 'filterHides' in S]).toEqual([4 === after.length ? undefined : [3, 4], undefined, false]);
+                    save.flush({ contentHash: 'v3' });
                     fixture.destroy();
                 }
             });
@@ -340,7 +374,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
             it('are said of a copy, whose original may be gone', async () => {
                 for (const [droppedDrawings, line] of [[1, 'One picture, chart or shape of the original is not in this copy.'],
-                    [null, 'The pictures, charts and shapes of the original could not be read. If it had any, they are not in this copy.'], [0, undefined]] as const) {
+                    [null, 'The pictures, charts, shapes and filters of the original could not be read. If it had any, they are not in this copy.'], [0, undefined]] as const) {
                     const fixture = opened();
                     save(fixture, {}, 404);
                     (await copied(fixture, COPIED)).flush({ contentHash: 'c1', droppedDrawings }, { status: 201, statusText: 'Created' });
@@ -384,6 +418,52 @@ describe('The sheet editor edits an .xlsx in place', () => {
             });
         });
 
+        it('leaves out what a formula into another workbook last gave once a cell it reads here has changed', () => {
+            const cells = { A1: { value: 'nut' }, A3: { formula: 'VLOOKUP(A1,[1]Prices!A:B,2,0)', lastValue: '1.5' } };
+            const fixture = open();
+            httpMock.expectOne(READ).flush({ sheet: { version: 1, sheets: { S: { cells } } }, contentHash: 'v1', source: 'package', losses: [] });
+            fixture.detectChanges();
+            const box = (): HTMLInputElement => fixture.nativeElement.querySelector('input[aria-label="A3"]');
+            expect(box().value).toBe('1.5');
+
+            edit(fixture, 'bolt');
+            fixture.detectChanges();
+            expect(box().value).toBe('=VLOOKUP(A1,[1]Prices!A:B,2,0)');
+            expect(box().title || box().closest('[title]')?.getAttribute('title')).toContain('Excel works it out');
+            click(fixture, 'Save');
+            const save = httpMock.expectOne(READ);
+            expect(save.request.body.sheet.sheets.S.cells.A3).toEqual({ formula: 'VLOOKUP(A1,[1]Prices!A:B,2,0)' });
+            save.flush({ contentHash: 'v2' });
+        });
+
+        it('keeps what a formula into another workbook last gave beside a total over rows hidden by hand', () => {
+            const cells = {
+                A1: { value: 'x' }, A2: { value: '5' }, A3: { value: '7' }, B1: { formula: 'SUBTOTAL(9,A2:A3)' }, C1: { formula: '[1]Prices!B2*B1', lastValue: '24' },
+            };
+            const fixture = open();
+            httpMock.expectOne(READ).flush({
+                sheet: { version: 1, sheets: { S: { cells, autoFilter: 'A1:A3', hiddenRows: [3] } } }, filtered: [], contentHash: 'v1', source: 'package', losses: [],
+            });
+            fixture.detectChanges();
+            edit(fixture, 'y');
+            click(fixture, 'Save');
+            const save = httpMock.expectOne(READ);
+            expect(save.request.body.sheet.sheets.S.cells.C1).toEqual(cells.C1);
+            save.flush({ contentHash: 'v2' });
+        });
+
+        it('sends back where the repeated rows of a template come from, which it does not show', () => {
+            const bindings = { items: { source: 'dynamic-entity', entity: 'orders' } };
+            const fixture = open();
+            httpMock.expectOne(READ).flush({ sheet: { ...sheet('a'), bindings }, contentHash: 'v1', source: 'part', losses: [] });
+            fixture.detectChanges();
+            edit(fixture, 'mine');
+            click(fixture, 'Save');
+            const save = httpMock.expectOne(READ);
+            expect(save.request.body.sheet.bindings).toEqual(bindings);
+            save.flush({ contentHash: 'v2' });
+        });
+
         it('shows the day in a workbook, and what a formula into another workbook last gave, which goes back with it', () => {
             const cells = { A1: { value: 'x' }, A2: { formula: 'ISNUMBER(TODAY())' }, A3: { formula: '[1]Rates!B2', lastValue: '1.5' }, A4: { formula: 'A3*2' } };
             const fixture = open();
@@ -409,11 +489,29 @@ describe('The sheet editor edits an .xlsx in place', () => {
             next.flush({ contentHash: 'v3' });
         });
 
-        it('shows nothing about losses when the grid came from the part kept in the file', () => {
+        it('says what the server says of a workbook saved here before, and nothing when it says nothing', () => {
             const fixture = open();
             httpMock.expectOne(READ).flush({ sheet: sheet('a'), contentHash: 'v1', source: 'part', losses: [] });
             fixture.detectChanges();
             expect(lossBlock(fixture)).toBeNull();
+
+            const other = open();
+            httpMock.expectOne(READ).flush({
+                sheet: sheet('a'), contentHash: 'v1', source: 'part',
+                losses: [{ what: 'links to files or to addresses this editor does not keep', count: 2, unit: 'link', reason: '', kept: false }],
+            });
+            other.detectChanges();
+            expect(lossBlock(other)?.textContent).toContain('links to files or to addresses this editor does not keep: 2 links');
+        });
+
+        it('does not say of a workbook saved here before that formulas become text: they are', () => {
+            const unlinked = { what: 'formulas that name a workbook this file has no link to', count: 1, unit: 'cell', reason: '', kept: false } as const;
+            const links = { what: 'links to files or to addresses this editor does not keep', count: 1, unit: 'link', reason: '', kept: false } as const;
+            const said = 'formulas that name a workbook this file has no link to: 1 cell';
+
+            expect(xlsxLossLines({ source: 'part', losses: [unlinked] })).toEqual([]);
+            expect(xlsxLossLines({ source: 'part', losses: [unlinked, links] })).toEqual(['links to files or to addresses this editor does not keep: 1 link']);
+            for (const source of ['package', 'package-part-stale'] as const) expect(xlsxLossLines({ source, losses: [unlinked] }), source).toEqual([said]);
         });
 
         it('edited while a copy is being made in place: the change made since is unsaved, and goes to the copy', async () => {
@@ -493,7 +591,12 @@ describe('The sheet editor edits an .xlsx in place', () => {
             }
 
             async function press(fixture: ReturnType<typeof open>, title: string): Promise<void> {
-                (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(`button[title="${title}"], button[aria-label="${title}"]`)!.click();
+                const tool = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(`button[aria-label="${title}"]`);
+                if (null === tool) {
+                    (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('button[title="Sheet actions"]')!.click();
+                    fixture.detectChanges();
+                    Array.from(document.querySelectorAll<HTMLButtonElement>('.sheet-tabs__menu button')).find(entry => title === entry.textContent!.trim())!.click();
+                } else tool.click();
                 await new Promise(done => setTimeout(done));
                 fixture.detectChanges();
             }
@@ -533,6 +636,23 @@ describe('The sheet editor edits an .xlsx in place', () => {
                 expect(saved(fixture, 'v4', 'v5'), 'the new column is gone again').toEqual({ S: { columnsWere: [[1, 1, 1], [2, 3, null]] } });
                 await press(fixture, 'Redo');
                 expect(saved(fixture, 'v5', 'v6'), 'and back, as a new one').toEqual({ S: { columnsWere: [[1, 1, 1], [3, 2, null]] } });
+            });
+
+            it('several rows at once', () => {
+                const fixture = opened();
+                const cell = (ref: string): HTMLInputElement => (fixture.nativeElement as HTMLElement).querySelector(`input[aria-label="${ref}"]`)!;
+                const select = (from: string, to: string): void => {
+                    if (cell(from).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))) cell(from).focus();
+                    document.dispatchEvent(new MouseEvent('mouseup'));
+                    if (cell(to).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, shiftKey: true }))) cell(to).focus();
+                    document.dispatchEvent(new MouseEvent('mouseup'));
+                    fixture.detectChanges();
+                };
+                select('A2', 'A4');
+                menu(fixture, 'A3', 'Delete rows 2 to 4');
+                select('A4', 'A5');
+                menu(fixture, 'A5', 'Insert 2 rows above');
+                expect(saved(fixture, 'v1', 'v2')).toEqual({ S: { rowsWere: [[1, 1, 1], [2, 5, 2], [6, 7, null]] } });
             });
 
             it('a row put in while a save is on its way is said in the next one', () => {

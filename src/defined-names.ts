@@ -16,7 +16,7 @@
  * it meant. These follow Excel's rules rather than inventing gentler ones,
  * because the workbook this produces is opened by Excel.
  */
-import { parseRef, sheetLabel, type SheetDocumentDto } from './sheet-document.model';
+import { isOnASheet, parseRef, sheetLabel, type SheetDocumentDto } from './sheet-document.model';
 
 /** One declared name, as the panel lists it. */
 export interface DefinedName {
@@ -29,17 +29,20 @@ export interface DefinedName {
 const MAX_LENGTH = 255;
 
 /**
- * Letters, digits, underscore and full stop, not starting with a digit.
+ * Letters of any alphabet, digits, underscore and full stop, not starting with a digit: what a formula reads as a name.
  * A backslash is legal in Excel too and deliberately not offered: it reads as
  * an escape everywhere else an author will paste this.
  */
-const SHAPE = /^[A-Za-z_][A-Za-z0-9_.]*$/;
+const SHAPE = /^[\p{L}_][\p{L}\p{N}_.]*$/u;
 
 /**
  *  `R` and `C` alone are reserved: Excel reads them as whole-row and
- * whole-column shorthand in R1C1 notation.
+ * whole-column shorthand in R1C1 notation. `TRUE` and `FALSE` are values.
  */
-const RESERVED = new Set(['R', 'C']);
+const RESERVED = new Set(['R', 'C', 'TRUE', 'FALSE']);
+
+/** A cell in that notation: `R1C1`, `RC`, `R2C`. */
+const BY_NUMBERS = /^R\d*C\d*$/i;
 
 /**
  * What is wrong with this name, or null when nothing is.
@@ -64,8 +67,8 @@ export function nameProblem(name: string, taken: readonly string[] = []): string
     }
 
     //  The rule that actually bites: `Q4` is a perfectly natural name for a
-    // quarter's figures, and it is also a cell.
-    if (parseRef(trimmed.toUpperCase())) {
+    // quarter's figures, and it is also a cell. `YTD2024` is past the last column, and none.
+    if ((parseRef(trimmed) && isOnASheet(trimmed)) || BY_NUMBERS.test(trimmed)) {
         return `“${trimmed}” is a cell reference, so a formula could not tell them apart.`;
     }
 

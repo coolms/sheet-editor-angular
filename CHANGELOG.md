@@ -35,6 +35,40 @@ predate this file would be a worse record than not having them.
   What was copied in the grid comes back cell for cell.
 - **A copy names the file it was made from**: Save as a copy carries `copyOf`, the id of the file that was open, and after a
   copy the id of that copy. A server that does not know the field passes over it.
+- **A save says which links it left out**: those that lead to a file, or to an address a workbook may not name, as the server
+  counts them. A workbook saved here before says at its opening what the next save takes out.
+- **A cell that is there for its link alone** has the look of its row or column, as in the workbook.
+- **Where the version opened can no longer be read**, a save or a copy says that filters may be missing too, not only pictures,
+  charts and shapes.
+- **A workbook that names no font is drawn in Calibri 11**, which its boxes show and a save gives it. It was drawn smaller, in
+  the page's own font.
+- **What a save would leave out is refused where it is typed**: options of a dropdown longer than Excel takes, counted as it
+  counts them, a quote twice; a text over 255 characters in a rule; a sheet with a `|` in its name in one.
+- **The last result of a formula into another workbook** goes too when what changed stands behind a cell this editor
+  cannot work out.
+- **A save says how many rules it left out of the file**, conditional formats and rules for what may be typed that Excel could
+  not read. They stay in the editor, to be put right.
+- **Text that runs over from a plain cell into a filled one**, or out of a filled one, can be read on a dark page: it is black
+  over the fill and the page's colour beside it.
+- **A name like `YTD2024` or `Total2024` is a name**: a formula with the first showed 0, as if it were an empty cell, and the
+  Names panel refused both. The panel refuses `R1C1`, `TRUE` and `FALSE`, which no spreadsheet takes for a name.
+- **A change in a large sheet takes half the time**: the text of a formula is read once, not at every change.
+- **A name may be in Cyrillic or any other letters**, as in Excel; formulas read such names already, only the Names panel
+  refused them.
+- **A rule whose formula is the same for every cell**, and takes other cells by the row it stands in, coloured all of them by
+  the one drawn first.
+
+- **One toolbar row**: what does not fit opens from "..." over the sheet, and nothing moves for it. Undo and Redo stand
+  first. Borders and the functions open the same way, in the row and in that menu.
+- **The sheets are tabs along the bottom**, as in Excel: a click goes to one, a double click renames it, the right button or
+  the button beside them adds, moves, hides, shows and deletes.
+- **The zoom is a list with a step on each side**, the same as in the Word editor.
+- Removed: `SHEET_EDITOR_STATE`; the toolbar has no state to remember any more.
+
+- **Several rows or columns at once**: with a range selected, a right-click on it keeps it, and Insert and Delete take as many
+  rows or columns as are selected, in one step that Undo takes back. The menu says which: Delete rows 3 to 5.
+- **Hidden rows are left alone when the rows around them are deleted**: the menu says how many are shown and go.
+- **A new row or column looks like the one before it**, as in Excel: its colours, borders, formats and size.
 - **A cell that goes off the page stores nothing it was not given**: with a filter on, Ctrl+Z after deleting a row could
   write the text of the selected cell over the value of a row the filter hides. The same with a cell that became a tick
   box again by Ctrl+Y.
@@ -110,11 +144,41 @@ predate this file would be a worse record than not having them.
   IFNA, IFS, SWITCH, CONCATENATE, TEXTJOIN, FIND, SEARCH, REPLACE, PROPER, REPT, EXACT, CHAR, TIME, HOUR, MINUTE, SECOND,
   WEEKNUM, ISOWEEKNUM, NETWORKDAYS, WORKDAY, DATEDIF, XLOOKUP, LOOKUP, CHOOSE, ROW, COLUMN, ROWS, COLUMNS, NA, ISNA, ISERR,
   ISLOGICAL, ISEVEN and ISODD. TODAY and NOW show the day in a workbook; in a template they wait for the document.
+- **A row hidden by hand is not taken for a filtered one**: under a filter that asks for nothing, `SUBTOTAL(9, ...)` counts the
+  hidden rows, as in Excel. A filter that does hide rows shows them again when it is removed. The server says which sheets' filters do (`filtered`); from one that does not, nothing changes.
+- **A colouring rule looks at the value of a cell**, not at how it is shown: "greater than 1000" took `1,234.50` and every date
+  for text and coloured the wrong cells. It compares as a formula does: text whatever its case, `*` and `?` in a text to look
+  for, nothing for an error. A date typed into a rule is that day.
+- **A colouring rule may compare with a cell or a formula**, `=$B$1` or `=B2*2`, as in Excel: said of the first cell of the range
+  and moved along for the others. It goes with inserted and deleted rows and columns, and with a sheet that is renamed.
+- **The conditions a workbook brings are shown**: a formula of its own, begins with, ends with, errors, days, duplicate and unique
+  values, the top and bottom so many, above and below average. The list of rules names each; one by standard deviations is kept
+  and named, not coloured. New ones may be "Formula", "Greater than or equal to", "Less than or equal to" and "Not between".
+- **Several rules on one cell join**, as in Excel: a fill from one and bold from another. A rule that stops the later ones does.
+- A rule without a value is not added, nor one whose formula cannot be read; `TRUE` and `FALSE` in a rule are yes and no.
+- **A formula into another workbook** shows what it last gave only while what it reads in this workbook is unchanged. After
+  that it shows itself, and says on hover that Excel works it out; the old result is not saved. The same for an array formula. A colouring
+  rule that reads another workbook is refused in words, as Excel does.
+- **A formula about a date is shown as a date**, as in Excel: `=A1+7` and `=MAX(A1:A9)` in a cell without a format take
+  that of the cells they point at, and so do amounts and percentages. A day less a day stays a number.
+- **A width or a height goes to every line selected**, dragged or typed; a drag took one line and left as many steps to undo
+  as the mouse moved. A double click on an edge fits the line to what is in it.
+- **A look or a size no longer counts the formulas again.** Making a cell bold in a sheet of 40,000 formulas took as long as
+  changing a value.
+- **An edit no longer copies the whole workbook** to be able to undo it: a step of the history holds what is different in it.
+- **A look goes to the whole selection**: bold, italic, the font, colours, alignment, wrapping and the number format changed
+  one cell of it. Whole rows and columns take it as their own, for the cells filled later too.
+- **One copied cell fills the whole selection**, past the hidden rows, and so does a block it holds a whole number of times.
+- **A total follows the filter**: `SUBTOTAL` counts without the rows taken out in a filter's list, on the filter's own sheet and
+  from any other, as in Excel. What is taken out belongs to its sheet and its column: it hid rows on every other sheet with a
+  filter, and stayed with the letter when a column was put in before it.
 - **What is not known is never made into a number**: `IFERROR` put its fallback, and `COUNT` its count, in the place of a
   formula this editor does not understand, or of a total that stands in its own range. Those now say `#NAME?` and
   `#CYCLE!`. A long circle of cells is found at once.
 - **Array formulas with a condition**: of `MIN(IF(A1:A9="x", B1:B9))` the rows left out count as nothing, not as zero. A
   range that `IF` or `CHOOSE` takes is the whole range, and a condition may name a date: `">=2026-01-31"`, `">=31.01.2026"`.
+- **What `SUMIF` and `AVERAGEIF` add takes the size of what they test**, from its first cell on, as in Excel: `SUMIF(A1:A9, "x", B1)`
+  said `#VALUE!`. A formula that leads to an empty cell shows 0.
 - **A date typed as a formula shows as a date**: `=TODAY()`, `=DATE(2026,12,23)` and `=TODAY()+7` in a cell without a
   format of its own.
 - **A range where one value is meant** is the cell in the formula's own row or column, and an array formula is worked out as

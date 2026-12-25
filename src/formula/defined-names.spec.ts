@@ -76,6 +76,16 @@ describe('defined names', () => {
         expect(shown('SUM(items_amount)', LINES, { items_amount: 'Sheet1!B2:B4' })).toBe('60');
     });
 
+    /** It was read as an empty cell far to the right, so the sum was 0. */
+    it('resolves a name that looks like a cell past the last column or row, and keeps the last cell a cell', () => {
+        for (const name of ['YTD2024', 'XFE1', 'A1048577']) {
+            expect(shown(`SUM(${name})`, LINES, { [name]: 'Sheet1!$B$2:$B$4' }), name).toBe('60');
+            expect(shown(`${name.toLowerCase()}*2`, LINES, { [name]: 'Sheet1!$B$3' }), name).toBe('40');
+            expect(shown(name, LINES), `${name}, which nobody declared`).toBe('#NAME?');
+        }
+        expect(shown('SUM(XFD1048576)', { XFD1048576: { value: '5' } }, { XFD1048576: 'Sheet1!$B$2' })).toBe('5');
+    });
+
     it('resolves a name that stands for a single cell', () => {
         expect(shown('total*2', LINES, { total: 'Sheet1!$B$3' })).toBe('40');
     });

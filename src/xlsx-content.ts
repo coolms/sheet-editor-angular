@@ -43,7 +43,15 @@ export interface XlsxRead {
     /** How many bytes the body of a save may have, and how many cells all its sheets together. Absent, nothing is said. */
     readonly saveLimit?: number | null;
     readonly cellLimit?: number | null;
+    /** The names of the sheets whose filter asks for something, so that the hidden rows under it are its own. Absent, it is not known. */
+    readonly filtered?: readonly string[];
 }
+
+/**
+ * The server's words for formulas a save writes as text. The part this editor keeps in the file still has them as formulas,
+ * so of a workbook saved here they are counted at every opening, and there is nothing more to lose.
+ */
+const UNLINKED = 'formulas that name a workbook this file has no link to';
 
 /** The files edited in place through the xlsx endpoints, by extension: an Office spreadsheet and its template. */
 export function isEditedAsXlsx(path: string): boolean {
@@ -68,8 +76,12 @@ export interface XlsxSaved {
     readonly contentHash?: string | null;
     /** How many pictures, charts and shapes did not come along; null where they could not be read. Absent, none. */
     readonly droppedDrawings?: number | null;
+    /** How many links lead to a file, or to an address a document may not name, and are not in the file. Absent, none. */
+    readonly droppedLinks?: number;
     /** How many formulas and names lead to a workbook the file has no link to, or to a program. Absent, none. */
     readonly unlinkedFormulas?: number;
+    /** How many conditional formats and rules for what may be typed are not in the file, since Excel could not read them. Absent, none. */
+    readonly droppedRules?: number;
 }
 
 /** What a person is told of the pictures a save or a copy left behind; null when there are none. */
@@ -77,8 +89,8 @@ export function droppedDrawingsLine(dropped: number | null | undefined, where: '
     if (undefined === dropped || 0 === dropped) return null;
     if (null === dropped) {
         return 'copy' === where
-            ? 'The pictures, charts and shapes of the original could not be read. If it had any, they are not in this copy.'
-            : 'The pictures, charts and shapes of this file could not be read. If it had any, they are no longer in it.';
+            ? 'The pictures, charts, shapes and filters of the original could not be read. If it had any, they are not in this copy.'
+            : 'The pictures, charts, shapes and filters of this file could not be read. If it had any, they are no longer in it.';
     }
     const [what, are] = 1 === dropped ? ['One picture, chart or shape', 'is'] : [`${dropped} pictures, charts or shapes`, 'are'];
 
@@ -87,14 +99,36 @@ export function droppedDrawingsLine(dropped: number | null | undefined, where: '
         : `${what} ${are} no longer in this file.`;
 }
 
+/** What a person is told of the rules that are here and not in the file a save or a copy wrote; null when there are none. */
+export function droppedRulesLine(dropped: number | null | undefined, where: 'file' | 'copy'): string | null {
+    if (undefined === dropped || null === dropped || 0 === dropped) return null;
+    const file = 'copy' === where ? 'the copy' : 'the file';
+
+    return 1 === dropped
+        ? `One conditional format or rule for what may be typed is not in ${file}: Excel could not read it. It is still here. Correct it or remove it and save again.`
+        : `${dropped} conditional formats or rules for what may be typed are not in ${file}: Excel could not read them. They are still here. `
+            + 'Correct them or remove them and save again.';
+}
+
+/** What a person is told of the links a save or a copy left out; null when there are none. */
+function droppedLinksLine(dropped: number, where: 'file' | 'copy'): string | null {
+    if (0 === dropped) return null;
+
+    return 1 === dropped
+        ? `One link is not in the ${where}: it leads to a file or to an address a workbook may not name. The rest of its cell was saved.`
+        : `${dropped} links are not in the ${where}: they lead to files or to addresses a workbook may not name. The rest of their cells was saved.`;
+}
+
 /** What a person is told of a save or a copy that did not keep everything, a line for each thing. */
 export function savedLines(res: XlsxSaved | null, where: 'file' | 'copy'): readonly string[] {
     const loose = res?.unlinkedFormulas ?? 0;
 
     return [
         droppedDrawingsLine(res?.droppedDrawings, where),
+        droppedLinksLine(res?.droppedLinks ?? 0, where),
         0 === loose ? null : `${1 === loose ? 'One formula or name leads' : `${loose} formulas or names lead`} to a workbook this file has no `
             + 'link to, or to another program. Such a formula is saved as text, and such a name is left out.',
+        droppedRulesLine(res?.droppedRules, where),
     ].filter(line => null !== line);
 }
 
@@ -106,18 +140,19 @@ export function isOriginRefused(problem: unknown): boolean {
 /**
  * The read's losses as lines a person reads: a dropped one said in a whole sentence first, then the rest, highest count first: the server's label, its count after a
  * multiplication sign when more than one, then "kept as they are, not editable here", or for a dropped one the
- * server's own words. Empty when nothing was lost, or when the grid came from the part kept in the file.
+ * server's own words. Empty when nothing was lost.
  * A dropped one whose label is a whole sentence (it ends with a period) is that sentence alone, with how many times
  * it was met when more than once.
  */
-export function xlsxLossLines(read: Pick<XlsxRead, 'source' | 'losses'>): string[] {
-    if (read.source === 'part' || !read.losses?.length) return [];
+export function xlsxLossLines(read: Pick<XlsxRead, 'losses'> & Partial<Pick<XlsxRead, 'source'>>): string[] {
+    const losses = (read.losses ?? []).filter(l => 'part' !== read.source || UNLINKED !== l.what);
+    if (0 === losses.length) return [];
     // The items a save would change come first, in the server's order, each "what: N cells".
-    const items = read.losses.filter(l => l.unit && UNITS[l.unit]).map(l => {
+    const items = losses.filter(l => l.unit && UNITS[l.unit]).map(l => {
         const [one, many] = UNITS[l.unit!];
         return `${l.what}: ${l.count} ${l.count === 1 ? one : many}`;
     });
-    return [...items, ...[...read.losses].filter(l => !(l.unit && UNITS[l.unit]))
+    return [...items, ...losses.filter(l => !(l.unit && UNITS[l.unit]))
         // A whole sentence the server says first (what a save of this workbook would lose) keeps its place at the top.
         .sort((a, b) => Number(isSentence(b)) - Number(isSentence(a)) || b.count - a.count)
         .map(l => {

@@ -7,9 +7,10 @@
  * where the obvious implementation is quietly wrong, and where a formula would
  * compute something plausible instead of failing.
  */
-import type { SheetCellDto, SheetDocumentDto } from '../sheet-document.model';
+import type { SheetCellDto, SheetDocumentDto, SheetDto } from '../sheet-document.model';
 import { dateToSerial, momentToSerial } from '../number-format';
 import { inputToCell } from '../sheet-document.model';
+import { countsTheSame, sameRowsAway } from './counted';
 import { evaluateCell, evaluateFormula, evaluateSheet } from './evaluate';
 import { finishedFormula } from './finish';
 import { allFunctions, functionsByCategory, lookupFunction } from './functions';
@@ -121,7 +122,7 @@ describe('a typed formula as a workbook can hold it', () => {
 
     it.each([
         '', ' ', 'A1+', 'A1 + ', 'A1*(B1-', 'SUM(A1+)', 'SUM(A1+,2)', 'SUM(A1:', 'A1:', '*A1', 'SUM(*A1)', 'A1+*B1', 'A1)', 'SUM(A1))', ')A1(',
-        '"abc', 'IF(A1="x', "'Q1!A1", '{1,2', 'T[a', 'A1,', '()', 'A1*()', '1,5', '1,5*A1', '2*1;5',
+        '"abc', 'IF(A1="x', "'Q1!A1", '{1,2', 'A1}', 'T[a', 'A1,', '()', 'A1*()', '1,5', '1,5*A1', '2*1;5',
         'SUM(1,5;2)', 'SUM(2;1,5)', 'IF(A1>1,5;1;2)', 'IF(SUM(1,5;2)>1,1,2)', 'SUM(1,5;2',
         'IF(A1>0;SUM(1,5);0)', 'IF(MAX(1,5)>2;1;A1)', '(1,5)*2', 'SUM((1,5))', '2*((1,5)+1)', 'SUM(', 'SUM()', 'sum(  )', '_xlfn.CONCAT()',
     ])('makes no formula of %j', typed => {
@@ -371,13 +372,8 @@ describe('conditional totals', () => {
         expect(shown('AVERAGEIF(B2:B4, ">5", C2:C4)', TABLE)).toBe('5');
     });
 
-    /**
-     * Excel resizes a short target range from its top-left corner. This engine
-     * cannot see past the range it was handed, so it says so rather than
-     * quietly summing a column that stops early.
-     */
-    it('refuses two ranges of different sizes rather than guessing', () => {
-        expect(shown('SUMIF(B2:B4, ">5", C2:C3)', TABLE)).toBe('#VALUE!');
+    it('refuses two ranges of different sizes for SUMIFS, as Excel does', () => {
+        expect(shown('SUMIFS(C2:C3, B2:B4, ">5")', TABLE)).toBe('#VALUE!');
     });
 
     /**
@@ -613,7 +609,7 @@ describe('a criterion picks among cells of its own kind', () => {
             'COUNTIF(A1:A8,">5")': '1', 'COUNTIF(A1:A8,">0")': '2', 'COUNTIF(A1:A8,"<5")': '1', 'COUNTIF(A1:A8,"<=0")': '0', 'COUNTIF(A1:A8,0)': '0',
             'COUNTIF(A1:A8,A4)': '0', 'COUNTIF(A1:A7,7)': '2', 'COUNTIF(A1:A7,"=7")': '2', 'COUNTIF(A1:A7,"<>7")': '5', 'COUNTIF(A1:A8,"<>7")': '6',
             'COUNTIF(A1:A7,"")': '1', 'COUNTIF(A1:A7,"=")': '1', 'COUNTIF(A1:A7,"<>")': '6', 'COUNTIF(A1:A7,"*")': '3', 'COUNTIF(A1:A7,">=n")': '2',
-            'COUNTIF(A1:A7,TRUE)': '1', 'COUNTIF(A1:A7,"true")': '1', 'SUMIF(A1:A8,">5",B1:B8)': '100', 'AVERAGEIF(A1:A8,"<>none",B1:B4)': '#VALUE!',
+            'COUNTIF(A1:A7,TRUE)': '1', 'COUNTIF(A1:A7,"true")': '1', 'SUMIF(A1:A8,">5",B1:B8)': '100', 'SUMIFS(B1:B4,A1:A8,"<>none")': '#VALUE!',
         });
     });
 
@@ -649,6 +645,50 @@ describe('a lookup among other things', () => {
             'MATCH(0,A1:A8,0)': '#N/A', 'MATCH(A4,A1:A8,0)': '#N/A', 'MATCH(7,A4:A8,0)': '#N/A', 'MATCH(7,A1:A8,0)': '3', 'MATCH(5,A1:A3,1)': '2', 'VLOOKUP("none",A1:B8,2,FALSE)': '10000', 'VLOOKUP(6,A1:B3,2)': '10',
         });
     });
+});
+
+describe('what SUMIF adds is of the size of what it tests', () => {
+    const cells = {
+        A1: { value: 'east' }, A2: { value: 'west' }, A3: { value: 'east' }, B1: { value: '1' }, B2: { value: '2' }, B3: { value: '4' }, B4: { value: '8' },
+        C1: { value: '100' }, C2: { value: '100' },
+    };
+
+    it('from its first cell on, however many cells the formula names', () => {
+        answers(cells, {
+            'SUMIF(A1:A3,"east",B1)': '5', 'SUMIF(A1:A3,"east",B1:B2)': '5', 'SUMIF(A1:A2,"east",B1:B4)': '1', 'SUMIF(A1:A3,"east",B1:C1)': '5',
+            'AVERAGEIF(A1:A3,"east",B2)': '5', 'SUMIF(A:A,"east",B2:B3)': '10', 'SUMIF(A:A,"east",B:B)': '5', 'SUMIF(A1:A3,"east",Sheet1!B1)': '5', 'SUMIF(A2:A1048576,"east",B1:B1048575)': '2',
+        });
+    });
+
+    it('also of as many cells in another shape, in an array, and of a range that IF takes', () => {
+        answers(cells, { 'SUMIF(A1:A4,"east",B1:C2)': '5', 'SUMPRODUCT(SUMIF(A1:A3,A1:A3,B1))': '12', 'SUMIF(A1:A3,"east",IF(TRUE,B1,C1))': '5' });
+    });
+
+    it('on another sheet too', () => {
+        const book: SheetDocumentDto = {
+            schemaVersion: 1,
+            sheets: {
+                Sheet1: { cells: { A1: { value: 'east' }, A2: { value: 'east' }, B2: { value: '50' }, D1: { formula: 'SUMIF(A1:A2,"east",Rates!B1)' } } },
+                Rates: { cells: { B1: { value: '1' }, B2: { value: '2' } } },
+            },
+        } as never;
+
+        expect(displayValue(evaluateCell(book, 'Sheet1', 'D1'))).toBe('3');
+    });
+
+    it('but what is no range has no size, and nothing is added past the last row', () => {
+        answers(cells, { 'SUMIF(A1:A3,"east",5)': '#VALUE!', 'SUMIF(A1:A3,"east",B1048575)': '#VALUE!' });
+    });
+});
+
+it('gives 0 in a cell whose formula comes to an empty one, and nothing where the data is not known yet', () => {
+    const cells = {
+        C1: { formula: 'A9' }, C2: { formula: 'IF(TRUE,A9)' }, C3: { formula: 'INDEX(A:A,5)' }, C4: { formula: 'A9', arrayRange: 'C4' },
+        C5: { formula: '"x"&C1' }, C6: { formula: 'COUNT(C1:C4)' }, C7: { formula: '""' }, C8: { formula: 'A10' }, A10: { value: '{var:total}' },
+    };
+    const shownIn = (ref: string): string => displayValue(evaluateCell(doc(cells), 'Sheet1', ref));
+
+    expect(['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8'].map(shownIn)).toEqual(['0', '0', '0', '0', 'x0', '4', '', '']);
 });
 
 describe('whole columns and rows', () => {
@@ -720,7 +760,7 @@ describe('a value the file states', () => {
             A5: { formula: '[1]Rates!B6' }, B1: { formula: 'A1*2' }, B2: { formula: 'ISTEXT(A2)' },
         };
         const all = evaluateSheet(doc(cells), 'Sheet1');
-        expect(['A1', 'A2', 'A3', 'A4', 'A5', 'B1', 'B2'].map(ref => displayValue(all.get(ref)!))).toEqual(['1.5', '7', '#N/A', 'TRUE', '#NAME?', '3', 'TRUE']);
+        expect(['A1', 'A2', 'A3', 'A4', 'A5', 'B1', 'B2'].map(ref => displayValue(all.get(ref)!))).toEqual(['1.5', '7', '#N/A', 'TRUE', '', '3', 'TRUE']);
         expect(all.get('A4')?.kind).toBe('boolean');
     });
 
@@ -993,6 +1033,9 @@ describe('SUBTOTAL', () => {
         expect(total('SUBTOTAL(9,A1:A7)', filtered)).toBe('80');
         expect(total('SUBTOTAL(109,A1:A7)', filtered)).toBe('50');
         expect(total('SUBTOTAL(9,A:A)', filtered)).toBe('80');
+        expect(total('SUBTOTAL(9,A1:A7)', { ...filtered, filterHides: true })).toBe('80');
+        expect(total('SUBTOTAL(9,A1:A7)', { ...filtered, filterHides: false }), 'the filter asks for nothing: hidden by hand').toBe('100');
+        expect(total('SUBTOTAL(109,A1:A7)', { ...filtered, filterHides: false })).toBe('50');
     });
 });
 
@@ -1014,5 +1057,119 @@ describe('a date typed as a formula', () => {
         expect([look('=NOW()'), look('=TIME(9,30,0)')]).toEqual(['m/d/yy h:mm', 'h:mm AM/PM']);
         expect(['=TODAY()-DATE(2026,1,1)', '=YEAR(TODAY())', '=TODAY()*2', '=EDATE(A1,1)', '=A1+1', '=SUM(', '5'].map(t => look(t))).toEqual(Array(7).fill(undefined));
         expect(look('=TODAY()', { value: 'x', numberFormat: '0' })).toBe('0');
+    });
+
+    describe('about cells that have a format', () => {
+        const formats: Record<string, string> = {
+            A1: 'dd/mm/yyyy', A2: 'mm-dd-yy', B1: 'h:mm', B2: '[h]:mm', B3: '[Red]h:mm "today"', C1: '#,##0.00 "days"', D1: '0%', E1: '@', F1: 'General', 'Other sheet!A1': 'yyyy-mm-dd',
+        };
+        const look = (typed: string, previous?: SheetCellDto): string | undefined =>
+            inputToCell(typed, previous, undefined, (ref, sheet) => formats[(sheet === undefined ? '' : sheet + '!') + ref])?.numberFormat;
+
+        it('is shown as they are', () => {
+            expect(['=A1', '=A1+7', '=7+a1', '=A1-7', '=(A1+1)+Z9', '=$A$1+7', '=+A1'].map(t => look(t))).toEqual(Array(7).fill('dd/mm/yyyy'));
+            expect(['=C1+C1', '=C1-C1', '=5-C1', '=-C1', '=C1+D1'].map(t => look(t))).toEqual(Array(5).fill('#,##0.00 "days"'));
+            expect([look("='Other sheet'!A1+1"), look('=D1+D1'), look('=B1+B1'), look('=Z9+A2')]).toEqual(['yyyy-mm-dd', '0%', 'h:mm', 'mm-dd-yy']);
+        });
+
+        it('takes after the first cell of what it adds up or chooses from', () => {
+            expect(['=MAX(A1:A9)', '=MIN(A1,Z9)', '=MAX(A1:A9)+1', '=AVERAGE(A1:B2)'].map(t => look(t))).toEqual(Array(4).fill('dd/mm/yyyy'));
+            expect([look('=SUM(C1:C9)'), look("=SUM('Other sheet'!A1:B2)"), look('=SUM(D:D)')]).toEqual(['#,##0.00 "days"', 'yyyy-mm-dd', '0%']);
+        });
+
+        it('is a number where a day is taken from a day, and still hours where hours are taken from hours', () => {
+            expect(['=A2-A1', '=A1-TODAY()', '=5-A1', '=5-B1', '=-A1', '=C1-A1'].map(t => look(t))).toEqual(Array(6).fill(undefined));
+            expect([look('=B1-B1'), look('=B2-B1'), look('=A1-B1'), look('=B1-B3')]).toEqual(['h:mm', '[h]:mm', 'dd/mm/yyyy', 'h:mm']);
+        });
+
+        it('takes nothing from a cell of text, from one without a format, and none in place of its own', () => {
+            expect(['=E1', '=F1+1', '=Z9', '=E1&A1', '=A1*2', '=YEAR(A1)', '=COUNT(A1:A9)', '=A1>A2', '=SUM()'].map(t => look(t))).toEqual(Array(9).fill(undefined));
+            expect(look('=E1+A1'), 'the text says nothing, the day does').toBe('dd/mm/yyyy');
+            expect(look('=A1+7', { value: 'x', numberFormat: '0' })).toBe('0');
+        });
+    });
+});
+
+describe('whether the formulas have to be counted again', () => {
+    const BOOK: SheetDocumentDto = {
+        version: 1,
+        sheets: {
+            S: {
+                autoFilter: 'A1:B4', hiddenRows: [3, 9],
+                cells: {
+                    A1: { value: 'Name' }, B1: { value: 'Sum' }, A2: { value: '2' }, A3: { value: '3' }, A4: { value: '4', numberFormat: '0.00' },
+                    B2: { formula: 'SUM(A2:A4)' }, B3: { formula: 'SUBTOTAL(109,A2:A4)' }, B4: { formula: 'SUM(price)' }, B5: { formula: 'T!A1*2' },
+                    B6: { formula: '[1]X!A1', lastValue: '7' }, B7: { formula: 'NOSUCH(A2:A4)', arrayRange: 'B7:B8', arrayResult: '5' },
+                    B8: { formula: 'SUBTOTAL(9,A2:A4)' },
+                },
+            },
+            T: { cells: { A1: { value: '10' } } },
+        },
+        definedNames: { price: 'S!$A$2:$A$3' },
+    };
+    const counts = (doc: SheetDocumentDto): unknown => Object.keys(doc.sheets).map(sheet => [...evaluateSheet(doc, sheet)]);
+    const withSheet = (change: Partial<SheetDto>): SheetDocumentDto => ({ ...BOOK, sheets: { ...BOOK.sheets, S: { ...BOOK.sheets['S'], ...change } } });
+    const withCell = (ref: string, cell: SheetCellDto): SheetDocumentDto =>
+        withSheet({ cells: { ...BOOK.sheets['S'].cells, [ref]: { ...BOOK.sheets['S'].cells[ref], ...cell } } });
+    const without = (ref: string): SheetDocumentDto => {
+        const { [ref]: _gone, ...cells } = BOOK.sheets['S'].cells;
+
+        return withSheet({ cells });
+    };
+
+    it('says so for whatever changes a value', () => {
+        const changes: Record<string, SheetDocumentDto> = {
+            'a value': withCell('A2', { value: '5' }),
+            'a formula': withCell('B2', { formula: 'SUM(A2:A3)' }),
+            'a cell more': withCell('A40', { value: '1' }),
+            'a cell less': without('A2'),
+            'a number that becomes text': withCell('A3', { valueType: 'text' }),
+            'the format of text': withCell('A4', { numberFormat: '@' }),
+            'what another workbook gave': withCell('B6', { lastValue: '8' }),
+            'what an array gave': withCell('B7', { arrayResult: '6' }),
+            'a formula made an array': withCell('B2', { arrayRange: 'B2' }),
+            'a row hidden by hand': withSheet({ hiddenRows: [2, 9] }),
+            'the filter gone': withSheet({ autoFilter: undefined }),
+            'a filter that hides nothing': withSheet({ filterHides: false }),
+            'another sheet': { ...BOOK, sheets: { ...BOOK.sheets, T: { cells: { A1: { value: '11' } } } } },
+            'a sheet gone': { ...BOOK, sheets: { S: BOOK.sheets['S'] } },
+            'a sheet of another name': { ...BOOK, sheets: { S: BOOK.sheets['S'], U: BOOK.sheets['T'] } },
+            'where a name leads': { ...BOOK, definedNames: { price: 'S!$A$2:$A$4' } },
+            'a name of another name': { ...BOOK, definedNames: { cost: 'S!$A$2:$A$3' } },
+            'no names': { ...BOOK, definedNames: undefined },
+        };
+        for (const [what, doc] of Object.entries(changes)) {
+            expect(countsTheSame(BOOK, doc), what).toBe(false);
+            expect(countsTheSame(doc, BOOK), `${what}, the other way`).toBe(false);
+        }
+        const quiet = ['a cell more', 'a formula made an array'];
+        for (const [what, doc] of Object.entries(changes)) {
+            if (!quiet.includes(what)) expect(counts(doc), `${what} does change a value here`).not.toEqual(counts(BOOK));
+        }
+        expect([countsTheSame(null, BOOK), countsTheSame(BOOK, undefined), countsTheSame(null, null)]).toEqual([false, false, true]);
+    });
+
+    it('does not for a look or a size, and the values are the same', () => {
+        const changes: Record<string, SheetDocumentDto> = {
+            'a copy': structuredClone(BOOK),
+            'a bold cell': withCell('A2', { bold: true, color: '#FF0000', borders: { top: 'thin' }, link: 'https://example.test/' }),
+            'a bold formula': withCell('B2', { bold: true, numberFormat: '0.0' }),
+            'a number format': withCell('A4', { numberFormat: '0' }),
+            'widths and heights': withSheet({ columnWidths: { A: 30 }, rowHeights: { 2: 40 }, fittedRowHeights: { 3: 20 }, hiddenColumns: ['C'] }),
+            'the look of lines': withSheet({ rowStyles: { 2: { bold: true } }, columnStyles: { A: { italic: true } }, freeze: 'A2', merges: ['D1:E1'] }),
+            'the order of the sheets': { ...BOOK, sheetOrder: ['T', 'S'], sheetStates: { T: 'hidden' }, defaultFont: { family: 'Arial' } },
+        };
+        for (const [what, doc] of Object.entries(changes)) {
+            expect(countsTheSame(BOOK, doc), what).toBe(true);
+            expect(counts(doc), what).toEqual(counts(BOOK));
+        }
+    });
+
+    it('knows the rows chosen away by what they are', () => {
+        const away = (rows: number[], sheet = 'S'): ReadonlyMap<string, ReadonlySet<number>> => new Map([[sheet, new Set(rows)]]);
+        expect(sameRowsAway(away([2, 3]), away([3, 2]))).toBe(true);
+        for (const other of [away([2]), away([2, 4]), away([2, 3], 'T'), new Map<string, ReadonlySet<number>>()]) {
+            expect([sameRowsAway(away([2, 3]), other), sameRowsAway(other, away([2, 3]))]).toEqual([false, false]);
+        }
     });
 });

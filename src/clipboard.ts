@@ -12,7 +12,7 @@
  * with quotes too, so the common case is exactly the text the author sees.
  */
 import {
-    cellToInput, columnToIndex, indexToColumn, parseRange, type SheetDto,
+    cellToInput, indexToColumn, parseRange, type SheetDto,
 } from './sheet-document.model';
 
 const NEEDS_QUOTING = /[\t\r\n]/;
@@ -133,26 +133,32 @@ export function rowsShown(from: number, to: number, hidden: ReadonlySet<number>)
     return rows;
 }
 
-/** The rows a block of `lines` lines goes to when pasted at `at`: from there down, past the hidden ones. */
-export function pastedRows(at: string, lines: number, hidden: ReadonlySet<number> = new Set()): number[] {
-    const rows: number[] = [];
-    const corner = parseRange(`${at}:${at}`);
-    for (let row = corner?.top ?? 0; row > 0 && rows.length < lines; row++) if (!hidden.has(row)) rows.push(row);
-
-    return rows;
+/** The rows a pasted block goes to, and how many columns wide. */
+export interface PasteLayout {
+    readonly rows: readonly number[];
+    readonly columns: number;
 }
 
-/** The range a block of this shape fills when pasted at `at`. */
-export function pastedRange(at: string, block: readonly (readonly string[])[], hidden: ReadonlySet<number> = new Set()): string {
-    const corner = parseRange(`${at}:${at}`);
-    if (!corner || block.length === 0) return at;
+/**
+ * Where a block goes when it is pasted over a selection: from its corner down, past the hidden rows. A selection
+ * that holds the block a whole number of times each way is filled with it, so one copied cell fills all that is selected.
+ */
+export function pasteLayout(
+    selection: string, block: readonly (readonly string[])[], hidden: ReadonlySet<number> = new Set(),
+): PasteLayout {
+    const box = parseRange(selection.includes(':') ? selection : `${selection}:${selection}`);
+    const wide = Math.max(1, ...block.map(line => line.length));
+    if (!box) return { rows: [], columns: wide };
 
-    const width = Math.max(...block.map(line => line.length));
-    const right = indexToColumn(corner.left + Math.max(0, width - 1));
+    const times = (selected: number, size: number): number => (selected <= 1 ? 1 : selected / size);
+    const down = times(rowsShown(box.top, box.bottom, hidden).length, block.length);
+    const across = times(box.right - box.left + 1, wide);
+    const fits = Number.isInteger(down) && Number.isInteger(across);
 
-    const rows = pastedRows(at, block.length, hidden);
+    const rows: number[] = [];
+    for (let row = box.top; rows.length < block.length * (fits ? down : 1); row++) if (!hidden.has(row)) rows.push(row);
 
-    return `${indexToColumn(corner.left)}${rows[0]}:${right}${rows[rows.length - 1]}`;
+    return { rows, columns: wide * (fits ? across : 1) };
 }
 
 /** Where a paste at `at` moves a formula copied from `from`. */

@@ -1,5 +1,5 @@
 import { ConditionalLook } from './conditional';
-import { type RunsOver } from './running-text';
+import { type Ground, type RunsOver } from './running-text';
 import { borderCssAt, borderLine, cellIn, SheetCellDto, SheetDto, SheetTextRunDto } from './sheet-document.model';
 
 /**
@@ -133,6 +133,12 @@ function ruled(cell: SheetCellDto, look: ConditionalLook | null): SheetCellDto {
 
 // ---- The box ----------------------------------------------------------------
 
+/** The colour of text that states none, on a cell with a fill. */
+const ON_A_FILL = '#000000';
+
+export const isFilled = (cell: Pick<SheetCellDto, 'background' | 'fillPattern'> | undefined): boolean =>
+    undefined !== cell?.background || undefined !== cell?.fillPattern;
+
 const VERTICAL: Readonly<Record<string, string>> = {
     top: 'top', middle: 'middle', bottom: 'bottom', justify: 'top', distributed: 'middle',
 };
@@ -145,7 +151,7 @@ function boxCss(cell: SheetCellDto): Record<string, string> {
     // Text with no colour of its own is black in a workbook, and a fill is drawn for black text: over a pale fill the
     // page's own text colour can be as pale as the fill.
     if (undefined !== cell.color) out['color'] = cell.color;
-    else if (undefined !== cell.background || undefined !== cell.fillPattern) out['color'] = '#000000';
+    else if (isFilled(cell)) out['color'] = ON_A_FILL;
 
     if (true === cell.bold) out['font-weight'] = '700';
     if (true === cell.italic) out['font-style'] = 'italic';
@@ -396,6 +402,8 @@ function drawnText(cell: SheetCellDto, shown: ShownCell, wrap: boolean): DrawnTe
         ...(undefined === over || 0 === over.left ? {} : { left: `${-round(over.left)}px`, 'z-index': '1' }),
         ...(undefined === over || 0 === over.right ? {} : { right: `${-round(over.right)}px`, 'z-index': '1' }),
     };
+    const grounds = undefined === cell.color ? over?.grounds : undefined;
+    if (undefined !== grounds) Object.assign(place, onGrounds(grounds));
 
     const wide = repeated ? shown.measure(shownText, cell) : 0;
     const text = wide > 0 ? shownText.repeat(Math.max(1, Math.floor((shown.box().width - TEXT_PADDING_PX) / wide))) : shownText;
@@ -408,7 +416,33 @@ function drawnText(cell: SheetCellDto, shown: ShownCell, wrap: boolean): DrawnTe
         ...(true === cell.verticalText && !turns ? { 'writing-mode': 'vertical-rl', 'text-orientation': 'upright' } : {}),
     };
 
-    return { place, block, pieces: partsOf(cell, shown)?.map(run => piece(run, cell)) ?? [{ text, style: fontCss(cell) }] };
+    const pieces = partsOf(cell, shown)?.map(run => piece(run, cell)) ?? [{ text, style: fontCss(cell) }];
+
+    return { place, block, pieces: undefined === grounds ? pieces : pieces.map(keepsItsColour) };
+}
+
+/** Text with no colour of its own, black where it runs over a filled cell and the page's colour elsewhere. */
+function onGrounds(grounds: readonly Ground[]): Record<string, string> {
+    let at = 0;
+    const stops = grounds.map(({ px, filled }) => {
+        const from = at;
+        at += px;
+
+        return `${filled ? ON_A_FILL : 'var(--cms-text)'} ${round(from)}px ${round(at)}px`;
+    });
+
+    return {
+        'background-image': `linear-gradient(to right, ${stops.join(', ')})`,
+        'background-clip': 'text',
+        '-webkit-text-fill-color': 'transparent',
+    };
+}
+
+/** A piece that states a colour keeps it where the rest of the text takes the colour of what it stands on. */
+function keepsItsColour(piece: DrawnPiece): DrawnPiece {
+    const colour = piece.style['color'];
+
+    return undefined === colour ? piece : { ...piece, style: { ...piece.style, '-webkit-text-fill-color': colour } };
 }
 
 /** The pieces a cell's text is written in, or null when it is in one. Pieces of another text say nothing about this one. */

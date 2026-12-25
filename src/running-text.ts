@@ -6,6 +6,14 @@
 export interface RunsOver {
     readonly left: number;
     readonly right: number;
+    /** What the text stands on from its left end to its right one, where that is filled cells and plain ones. */
+    readonly grounds?: readonly Ground[];
+}
+
+export interface Ground {
+    readonly px: number;
+    /** The cell has a fill, which is drawn for black text; any other shows the page. */
+    readonly filled: boolean;
 }
 
 /** A cell whose text is too wide for it. */
@@ -21,6 +29,7 @@ export interface Row {
     /** Whether something stands in a column's cell, so that no text runs over it. */
     readonly taken: (column: number) => boolean;
     readonly width: (column: number) => number;
+    readonly filled: (column: number) => boolean;
     /** The first and last column text from this one may reach: a held part of the sheet and the rest never mix. */
     readonly bounds: (column: number) => readonly [number, number];
 }
@@ -44,11 +53,28 @@ export function runsOver(cells: readonly WideCell[], row: Row): { over: Map<numb
     for (const { column, over: need, side } of cells) {
         const [first, last] = row.bounds(column);
         const half = 'center' === side ? need / 2 : need;
-        over.set(column, {
-            left: 'left' === side ? 0 : reach(column, -1, half, first),
-            right: 'right' === side ? 0 : reach(column, 1, half, last),
-        });
+        const left = 'left' === side ? 0 : reach(column, -1, half, first);
+        const right = 'right' === side ? 0 : reach(column, 1, half, last);
+        const under = [
+            ...groundsBeside(row, column, -1, left).reverse(),
+            { px: row.width(column), filled: row.filled(column) },
+            ...groundsBeside(row, column, 1, right),
+        ];
+        over.set(column, { left, right, ...(under.every(one => one.filled === under[0].filled) ? {} : { grounds: under }) });
     }
 
     return { over, crossed };
+}
+
+/** The ground of `px` pixels beside a column, from that column outwards. */
+function groundsBeside(row: Row, column: number, step: 1 | -1, px: number): Ground[] {
+    const out: Ground[] = [];
+    // Less than this is what adding widths up leaves over, not text.
+    for (let at = column + step, left = px; left > 0.01; at += step) {
+        const wide = Math.min(left, row.width(at));
+        if (wide > 0) out.push({ px: wide, filled: row.filled(at) });
+        left -= wide;
+    }
+
+    return out;
 }
