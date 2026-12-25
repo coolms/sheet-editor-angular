@@ -3,7 +3,7 @@ import type { SheetDocumentDto, SheetDto } from './sheet-document.model';
 /** `count` lines from line `at` on are the ones numbered from the second number on; null: to the end of the sheet. */
 export type LineRun = readonly [at: number, from: number, count: number | null];
 
-/** Where a sheet and its lines stood in the version a save goes over. What did not move is not said. */
+/** Where a sheet and its lines stood in the version a save goes over. What did not move is not said, but for the columns under a filter. */
 export interface SheetMovedDto {
     /** The sheet's name in that version; null for one it does not have. */
     was?: string | null;
@@ -95,6 +95,10 @@ function movedSince(now: readonly LineRun[], stored: readonly LineRun[]): LineRu
 /**
  * The document as a save sends it: what hangs on a cell and is not in the grid (a picture, a shape) is moved by the
  * server along with its row and column, which it can only tell from where they stood in the version it has.
+ *
+ * Of a sheet with a filter it is said that no column moved, too. The conditions of the filter are not in the grid either,
+ * and of a sheet that says nothing the server goes by the headers: two typed anew, or one emptied, would lose the
+ * conditions under them.
  */
 export function withMoved(doc: SheetDocumentDto, now: SheetOrigins, stored: SheetOrigins): SheetDocumentDto {
     const names = new Map([...stored].map(([name, { id }]) => [id, name]));
@@ -113,7 +117,7 @@ export function withMoved(doc: SheetDocumentDto, now: SheetOrigins, stored: Shee
             ...sheet,
             ...(was === name ? {} : { was }),
             ...(rowsWere ? { rowsWere } : {}),
-            ...(columnsWere ? { columnsWere } : {}),
+            ...(columnsWere ? { columnsWere } : sheet.autoFilter ? { columnsWere: [...WHOLE] } : {}),
         };
     }
 
