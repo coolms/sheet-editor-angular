@@ -916,6 +916,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                  menu itself stops propagation, so a click INSIDE it survives —
                  the same guard the formula helper uses one cell over. -->
             <div #bodyBox class="sheet-editor__body"
+                 [class.sheet-editor__body--reads]="readOnly()"
                  cdkScrollable
                  [style.scroll-padding]="heldPx()"
                  (scroll)="onGridScroll($event)"
@@ -1018,6 +1019,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                             (mousedown)="keepSelected(ref, $any($event))"
                                             (contextmenu)="openContextMenu(ref, $any($event))"
                                             [class.sheet-editor__cell--bold]="paint.bold"
+                                            [class.sheet-editor__cell--link]="null !== linkAt(ref)"
                                             [class.sheet-editor__cell--formula]="isFormula(ref)"
                                             [class.sheet-editor__cell--error]="isFormulaError(ref)"
                                             [class.sheet-editor__cell--unresolved]="isUnresolvedFormula(ref)"
@@ -1707,6 +1709,8 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
         /* A selected cell shows no caret: it is not being edited until something is typed, or Enter or F2. */
         .sheet-editor:not(.sheet-editor--editing) .sheet-editor__input:focus { caret-color: transparent; }
         .sheet-editor__cell--bold .sheet-editor__input { font-weight: 700; }
+        /* A hand where a click follows the link: any click in a file open for reading, one with Ctrl or Cmd elsewhere. */
+        :is(.sheet-editor__body--reads, .sheet-editor__body--follows) .sheet-editor__cell--link .sheet-editor__input { cursor: pointer; }
         /* A formula shows what it COMPUTES, in the cell's own colour as in
            Excel; its hover text says the formula. The cell being edited shows
            the formula itself.
@@ -2703,6 +2707,12 @@ export class SheetEditorDialogComponent {
         ));
     };
 
+    /** Whether a click on a link would follow it now, for the cursor over it: with Ctrl or Cmd held, unless a cell is typed in. */
+    private readonly onFollowKey = (event: KeyboardEvent | MouseEvent | FocusEvent): void => {
+        const held = 'ctrlKey' in event && (event.ctrlKey || event.metaKey);
+        this.bodyBox()?.nativeElement.classList.toggle('sheet-editor__body--follows', held && !this.editing);
+    };
+
     private readonly bodyBox = viewChild<ElementRef<HTMLElement>>('bodyBox');
     private readonly keysBox = viewChild<ElementRef<HTMLInputElement>>('keysBox');
 
@@ -2834,6 +2844,20 @@ export class SheetEditorDialogComponent {
         const host = this.host.nativeElement;
         this.zone.runOutsideAngular(() => host.addEventListener('wheel', this.onWheel, { passive: false }));
         this.destroyRef.onDestroy(() => host.removeEventListener('wheel', this.onWheel));
+
+        // The key may be pressed while something else has the focus, and let go in another window: every event that
+        // tells is read, and leaving the window ends it.
+        const page = host.ownerDocument, view = page.defaultView;
+        this.zone.runOutsideAngular(() => {
+            for (const type of ['keydown', 'keyup'] as const) page.addEventListener(type, this.onFollowKey, true);
+            host.addEventListener('mousemove', this.onFollowKey);
+            view?.addEventListener('blur', this.onFollowKey);
+        });
+        this.destroyRef.onDestroy(() => {
+            for (const type of ['keydown', 'keyup'] as const) page.removeEventListener(type, this.onFollowKey, true);
+            host.removeEventListener('mousemove', this.onFollowKey);
+            view?.removeEventListener('blur', this.onFollowKey);
+        });
     }
 
     /** The document as its formulas read it: the same one until something they read has changed, so a colour or a width counts nothing again. */
@@ -2990,7 +3014,7 @@ export class SheetEditorDialogComponent {
         }
         if (undefined !== cell.link) {
             lines.push(cell.link);
-            if (null !== this.linkAt(ref)) lines.push('Ctrl+click to follow the link');
+            if (null !== this.linkAt(ref)) lines.push(this.readOnly() ? 'Click to follow the link' : 'Ctrl+click to follow the link');
         }
 
         return 0 === lines.length ? null : lines.join('\n');
@@ -3026,9 +3050,13 @@ export class SheetEditorDialogComponent {
         return undefined === link ? null : linkTarget(this.doc(), this.activeSheet(), link);
     }
 
-    /** Ctrl+click follows a cell's link; any other click only puts the caret somewhere. */
+    /**
+     * Ctrl+click follows a cell's link; any other click only puts the caret somewhere. In a file open for reading there
+     * is nothing to type, and a plain click follows it, the second one of a double click aside.
+     */
     protected onCellClick(ref: string, event: MouseEvent): void {
-        const target = this.editing || !(event.ctrlKey || event.metaKey) ? null : this.linkAt(ref);
+        const follows = event.ctrlKey || event.metaKey || (this.readOnly() && !event.shiftKey && event.detail < 2);
+        const target = this.editing || !follows ? null : this.linkAt(ref);
         if (null !== target) {
             this.follow(target);
 

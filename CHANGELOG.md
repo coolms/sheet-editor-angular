@@ -11,6 +11,8 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **The cursor over a link is a hand where a click follows it**: while Ctrl or Cmd is held, and at any time in a workbook open
+  for reading, where a plain click follows a link now.
 - **A save says how many conditions or sort orders of filters it left out**, above the grid.
 - **The conditions of a filter stay when two or more of its headers are typed anew, or one is emptied**: a save says that
   no column of the sheet moved. The server went by the headers and left out the conditions of those columns, unsaid.
