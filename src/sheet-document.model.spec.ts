@@ -2,7 +2,7 @@ import {
     type CellPaint, fontStack, linePx, paintCell, roomBeside, runningSide, type ShownCell, standingPx, UNPAINTED,
 } from './cell-look';
 import { type Row, runsOver } from './running-text';
-import { cleanLink, linkProblem, linkTarget } from './cell-links';
+import { cleanLink, linkProblem, linkTarget, hostToSay, saidAddress } from './cell-links';
 import { blockEdge, lastUsed, type MovingGrid, nearestShown, type Place, placeBeside } from './grid-moves';
 import { type OddTrack, pxBefore, shownAway, trackAt } from './grid-tracks';
 import {
@@ -2386,6 +2386,27 @@ describe('where a cell\'s link leads', () => {
         for (const link of ['javascript:alert(1)', 'java\tscript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'example.test', '/a', '//example.test', '{var:order.url}', '']) {
             expect(linkTarget(book, 'Data', link), link).toBeNull();
         }
+    });
+
+    it.each([
+        ['https://example.test', 'https://example.test/'],
+        ['https://ex\u0430mple.test/a', 'https://xn--exmple-4nf.test/a'],
+        ['https://ru.example.test/\u0446\u0435\u043d\u044b/2026 1', 'https://ru.example.test/\u0446\u0435\u043d\u044b/2026%201'],
+        ['https://example.test/a\u202e\u3164\u2044b', 'https://example.test/a%E2%80%AE%E3%85%A4%E2%81%84b'],
+        ['https://example.test%2Fa@b.example.test/%2f%41%ff', 'https://b.example.test/%2f%41%ff'],
+        ['https://example.test\u30celogin@other.example.net/\u0446', 'https://other.example.net/\u0446'],
+        ['https://ann:word@example.test:8443/x', 'https://example.test:8443/x'],
+        ['mailto:me@ex\u0430mple.test?subject=%D1%86', 'mailto:me@ex%D0%B0mple.test?subject=%D1%86'], ['tel:+420601123456', 'tel:+420601123456'], ['#Data!Z900', '#Data!Z900'],
+    ])('says of %j where it leads: the host as the browser has it, no name before it, letters after it', (link, said) => {
+        expect(saidAddress(link, linkTarget(book, 'Data', link)!)).toBe(said);
+    });
+
+    it('names a long host apart, so that its end is seen', () => {
+        const host = (link: string): string | null => hostToSay(linkTarget(book, 'Data', link)!);
+
+        const long = `example.test.${'a-long-name.'.repeat(9)}example.net`;
+        expect(host(`https://${long}/x`)).toBe(long);
+        for (const link of [`https://ann@example.test/${'p'.repeat(200)}`, 'mailto:ann@example.test', 'tel:+420601123456', '#Data!Z900']) expect(host(link), link).toBeNull();
     });
 
     it('takes from a person what a save keeps, and says why it takes no other', () => {

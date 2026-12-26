@@ -11,6 +11,8 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A small card under a cell with a link says where it leads and opens it**, in a new tab: where the mouse rests on the cell,
+  and on a phone, which could not follow a link by a press at all, by a tap.
 - **Links and separately formatted pieces of text count with the cells of a save**, one each, as the server counts them: a workbook
   with too many of them together says so when it opens and before a save, in the server's words. It was let through, and the save
   failed. Goes with a server that counts them too: an older one still takes what is refused here.

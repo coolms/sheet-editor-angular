@@ -3,6 +3,7 @@ import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { CdkConnectedOverlay, type ConnectedPosition } from '@angular/cdk/overlay';
 import { SheetTabsComponent, type SheetCommand } from './sheet-tabs.component';
 import { SheetToolMenuComponent } from './sheet-tool-menu.component';
+import { SheetLinkCardComponent, type LinkedCell } from './sheet-link-card.component';
 import { CdkScrollable } from '@angular/cdk/scrolling';
 import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -126,7 +127,7 @@ import {
 import { NgStyle, NgTemplateOutlet } from '@angular/common';
 import { CmsLoaderComponent } from '@coolms/core-angular';
 import { caretAt, isSecondTap } from './caret-at';
-import { cleanLink, linkProblem, linkTarget, type LinkTarget } from './cell-links';
+import { cleanLink, linkProblem, linkTarget, saidAddress, type LinkTarget } from './cell-links';
 import { blockEdge, lastUsed, type MovingGrid, nearestShown, type Place, placeBeside, type Step } from './grid-moves';
 import { type OddTrack, pxBefore, shownAway, trackAt } from './grid-tracks';
 import {
@@ -239,6 +240,9 @@ interface SheetStep {
 
 /** How far the pointer goes on the screen before a press on an edge is a drag. */
 const DRAG_BEGINS_PX = 2;
+
+/** What tells where the mouse is over the grid, and whether a button of it is held. */
+const MOUSE_OVER = ['pointerover', 'pointerleave', 'pointerdown', 'pointerup'] as const;
 /** The widest a column can be in Excel, in characters. */
 const WIDEST_COLUMN = 255;
 /** The most a number with no format of its own shows, as in Excel: a column is never fitted to more. */
@@ -263,7 +267,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
     selector: 'app-sheet-editor',
     standalone: true,
     imports: [CmsLoaderComponent, NgStyle, NgTemplateOutlet, CdkConnectedOverlay, CdkScrollable, CmsToolbarRowComponent, CmsToolbarEntryDirective,
-        CmsEditorStatusbarComponent, SheetToolMenuComponent, SheetTabsComponent],
+        CmsEditorStatusbarComponent, SheetToolMenuComponent, SheetTabsComponent, SheetLinkCardComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     // On the HOST, not the document: the shortcut belongs to this dialog while
     // it holds focus, and a document listener would keep firing after it
@@ -1383,6 +1387,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                             }
                         </tbody>
                     </table>
+                    <app-sheet-link-card [off]="readOnly() || editingNow() || menuOpen()" (followed)="follow($event)" />
                     @if (headMenu(); as head) {
                         <ng-template cdkConnectedOverlay
                                      [cdkConnectedOverlayOrigin]="head.origin"
@@ -2652,6 +2657,7 @@ export class SheetEditorDialogComponent {
         this.scrollLeftPx.set(el.scrollLeft);
         this.viewportWidthPx.set(el.clientWidth);
         this.closeCellMenusScrolledAway(el);
+        this.linkCard()?.scrolled(el);
 
         // Both axes grow on demand rather than starting at Excel's maximum.
         // Virtualisation makes the DOM cost of a bigger grid nothing, but the
@@ -2743,6 +2749,31 @@ export class SheetEditorDialogComponent {
     private readonly onFollowKey = (event: KeyboardEvent | MouseEvent | FocusEvent): void => {
         const held = 'ctrlKey' in event && (event.ctrlKey || event.metaKey);
         this.bodyBox()?.nativeElement.classList.toggle('sheet-editor__body--follows', held && !this.editing);
+    };
+
+    private readonly linkCard = viewChild(SheetLinkCardComponent);
+
+    /** Another sheet, another size or a change of the workbook: what the card hangs from may be gone, or lead elsewhere. */
+    private readonly linkCardGoes = effect(() => {
+        this.activeSheet();
+        this.zoom();
+        this.doc();
+        untracked(() => this.linkCard()?.close());
+    });
+
+    /** What the card needs of the cell an element stands in; null where no link leads anywhere. */
+    private linkedCellOf(target: EventTarget | null): LinkedCell | null {
+        const origin = target instanceof Element ? target.closest<HTMLElement>('.sheet-editor__cell--link') : null;
+        const ref = origin?.querySelector('.sheet-editor__input')?.getAttribute('aria-label') ?? '';
+        const link = this.doc()?.sheets[this.activeSheet()]?.cells[ref]?.link;
+        const leads = this.linkAt(ref);
+
+        return null === origin || undefined === link || null === leads ? null : { origin, link, target: leads };
+    }
+
+    /** A mouse over the grid, which may rest on a link; a finger is over nothing, and a held button marks cells under it. */
+    private readonly onPointerOver = (event: PointerEvent): void => {
+        if ('touch' !== event.pointerType) this.linkCard()?.over(0 === event.buttons ? this.linkedCellOf(event.target) : null);
     };
 
     private readonly bodyBox = viewChild<ElementRef<HTMLElement>>('bodyBox');
@@ -2879,11 +2910,13 @@ export class SheetEditorDialogComponent {
         this.zone.runOutsideAngular(() => {
             for (const type of ['keydown', 'keyup'] as const) page.addEventListener(type, this.onFollowKey, true);
             host.addEventListener('mousemove', this.onFollowKey);
+            for (const type of MOUSE_OVER) host.addEventListener(type, this.onPointerOver);
             view?.addEventListener('blur', this.onFollowKey);
         });
         this.destroyRef.onDestroy(() => {
             for (const type of ['keydown', 'keyup'] as const) page.removeEventListener(type, this.onFollowKey, true);
             host.removeEventListener('mousemove', this.onFollowKey);
+            for (const type of MOUSE_OVER) host.removeEventListener(type, this.onPointerOver);
             view?.removeEventListener('blur', this.onFollowKey);
         });
     }
@@ -3041,8 +3074,10 @@ export class SheetEditorDialogComponent {
             if ('unresolved' === value?.kind) lines.push(value.because);
         }
         if (undefined !== cell.link) {
-            lines.push(cell.link);
-            if (null !== this.linkAt(ref)) lines.push(this.readOnly() ? 'Click to follow the link' : 'Ctrl+click to follow the link');
+            // Where a link leads the card says, except in a file open for reading, where a click follows it.
+            const leads = this.linkAt(ref);
+            if (null === leads) lines.push(cell.link);
+            else if (this.readOnly()) lines.push(saidAddress(cell.link, leads), 'Click to follow the link');
         }
 
         return 0 === lines.length ? null : lines.join('\n');
@@ -3091,6 +3126,10 @@ export class SheetEditorDialogComponent {
             return;
         }
         this.trackCaret(event.target as HTMLInputElement | HTMLTextAreaElement);
+        // A finger has no Ctrl key and rests on nothing: its first tap shows the card, the second one edits.
+        if (this.lastTap?.ref !== ref) return;
+        const linked = this.linkedCellOf(event.target);
+        if (null !== linked) this.linkCard()?.show(linked);
     }
 
     protected follow(target: LinkTarget): void {
@@ -5335,6 +5374,9 @@ export class SheetEditorDialogComponent {
             this.closeOptions();
         }
     }
+
+    protected readonly menuOpen = computed(() =>
+        null !== this.contextRef() || null !== this.headMenu() || null !== this.openOptionsRef() || null !== this.openFilterColumn());
 
     protected openContextMenu(ref: string, event: MouseEvent): void {
         event.preventDefault();

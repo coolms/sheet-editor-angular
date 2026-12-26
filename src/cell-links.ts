@@ -30,6 +30,46 @@ export function cleanLink(typed: string): string {
     return typed.replace(/[\x00-\x1F\x7F]/g, '').trim();
 }
 
+/** A letter or a digit of any language that is seen: not a sign that is not drawn, or that turns round the text after it. */
+const SEEN = /^(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]$/u;
+
+/**
+ * Where a link leads, for a person to read before it is opened. A web address is said as the browser opens it, not as
+ * the file writes it: a host with one Cyrillic letter in it looks like another, and its `xn--` name does not. After the
+ * host what stands for letters and digits is written as them, and everything else stays in its `%` form. A mail address
+ * has no `xn--` name, so there the `%` form is the only sign and stays whole.
+ *
+ * One thing is opened and not said: a name and a password before the host. The name reads like a host of its own, and
+ * a password is not for the screen.
+ */
+export function saidAddress(link: string, target: LinkTarget): string {
+    if ('web' !== target.kind) return link;
+    if (!/^https?:/.test(target.address)) return target.address;
+    const url = new URL(target.address);
+    url.username = url.password = '';
+    const upToHost = url.origin.length;
+
+    return url.href.slice(0, upToHost) + url.href.slice(upToHost).replace(/(?:%[\dA-F]{2})+/gi, coded => {
+        try {
+            return [...decodeURIComponent(coded)].map(one => one > '\x7F' && SEEN.test(one) ? one
+                : [...new TextEncoder().encode(one)].map(byte => '%' + byte.toString(16).toUpperCase().padStart(2, '0')).join('')).join('');
+        } catch {
+            return coded;
+        }
+    });
+}
+
+/** A host longer than this may not end within the lines a card has for the address. */
+const LONG_HOST = 60;
+
+/** The host of a web address that is so long that its end, which says whose it is, may be out of sight; null for any other link. */
+export function hostToSay(target: LinkTarget): string | null {
+    if ('web' !== target.kind) return null;
+    const { host } = new URL(target.address);
+
+    return host.length > LONG_HOST ? host : null;
+}
+
 /** Why a cell cannot be linked to this (a {@link cleanLink}), or null when it can. */
 export function linkProblem(doc: SheetDocumentDto | null, here: string, link: string): string | null {
     if (!linkMayLead(link)) return `Scheme "${linkScheme(link)}:" is not allowed`;
