@@ -11,6 +11,9 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **Links and separately formatted pieces of text count with the cells of a save**, one each, as the server counts them: a workbook
+  with too many of them together says so when it opens and before a save, in the server's words. It was let through, and the save
+  failed. Goes with a server that counts them too: an older one still takes what is refused here.
 - **A workbook the server failed to open is no longer called unreadable**: with a fault of the server or no connection the editor
   says so, and that the file is unchanged. Only a file the server refuses is one that could not be read. In the dialog
   either is said in a line over the grid with Reload beside it; it stood at the foot of the grid alone, and on a phone nowhere.

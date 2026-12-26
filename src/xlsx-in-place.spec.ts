@@ -6,6 +6,7 @@ import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
 import { ConfirmDialogService, NativeDialogService, ToastService } from '@coolms/ui-angular';
+import type { SheetCellDto } from './sheet-document.model';
 import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
 import { isAboutSize, tooLargeToSave } from './workbook-size';
 import { isEditedAsXlsx, xlsxContentUrl, xlsxLossLines, XLSX_MIME } from './xlsx-content';
@@ -79,6 +80,22 @@ describe('The sheet editor edits an .xlsx in place', () => {
             expect(tooLargeToSave(doc, { bytes: null, cells: 1300 })).toBeNull();
             expect(tooLargeToSave(doc, { bytes: null, cells: 1299 })).toBe('This workbook is too large to save here: it has 1,300 cells, '
                 + 'and a save takes at most 1,299. Divide it into smaller workbooks.');
+        });
+
+        it('counts a link and each separately formatted piece of a text with the cells', () => {
+            const link = 'https://example.test/', runs = [{ text: 'one ', bold: true }, { text: 'two' }];
+            const kinds: [SheetCellDto, number][] = [
+                [{ value: 'one two', background: '#FFEE00' }, 0], [{ value: 'one two', link }, 1], [{ value: 'one two', link: '#S1!A1' }, 1], [{ value: 'one two', link: '' }, 0],
+                [{ value: 'one two', runs }, 2], [{ value: 'one two', runs: runs.slice(1) }, 1], [{ value: 'one two', runs: [] }, 0], [{ value: 'one two', link, runs }, 3],
+            ];
+            for (const [cell, beside] of kinds) {
+                const doc = { version: 1, sheets: { S1: { cells: { ...cells(1200), B1: cell } }, S2: { cells: cells(3) } } };
+                const all = 1204 + beside, said = JSON.stringify(cell);
+                expect(tooLargeToSave(doc, { bytes: null, cells: all }), said).toBeNull();
+                expect(tooLargeToSave(doc, { bytes: null, cells: all - 1 }), said).toBe('This workbook is too large to save here: '
+                    + (beside > 0 ? `its cells, links and separately formatted pieces of text come to 1,${all - 1000}` : 'it has 1,204 cells')
+                    + `, and a save takes at most 1,${all - 1001}. Divide it into smaller workbooks.`);
+            }
         });
 
         it('counts the bytes of what is sent, not its characters', () => {
