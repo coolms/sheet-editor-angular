@@ -168,6 +168,11 @@ interface PointTarget {
     readonly anchor: string | null;
 }
 
+/** The reference a click put into a formula, and the text it stands in. */
+interface PointedTarget extends PointTarget {
+    readonly text: string;
+}
+
 /** The four arrows, as the directions they mean. */
 const ARROWS: Readonly<Record<string, Step | undefined>> = {
     ArrowUp: 'up',
@@ -211,6 +216,19 @@ interface EditedCell {
     readonly to: number;
     /** What the cell held once that was stored. */
     readonly held: string;
+    /** The reference the last click put into it. */
+    readonly pointed: PointedTarget | null;
+    /** The step that stored it; null when nothing had to be stored. */
+    readonly step: SheetStep | null;
+    /** The forms a date is typed in there. */
+    readonly begun: BegunIn | null;
+}
+
+/** The cell an edit began in, with the person's formats as they were then. */
+interface BegunIn {
+    readonly ref: string;
+    readonly date: string;
+    readonly time: '12h' | '24h';
 }
 
 /** One step of the history: the workbook, and where its rows, columns and sheets stood when it was opened. */
@@ -247,6 +265,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
         '(keydown.f11)': 'onFullScreenKey($event)',
         '(keydown.control.f)': 'onFindShortcut($event)',
         '(keydown.meta.f)': 'onFindShortcut($event)',
+        '(window:resize)': 'measureGrown()',
     },
     template: `
         <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()" [class.sheet-editor--editing]="editingNow()"
@@ -910,6 +929,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                        [attr.aria-label]="'Selected cell ' + activeRef()"
                        [readOnly]="readOnly()"
                        (keydown)="onAwayKey($any($event))"
+                       (blur)="editingText.set('')"
                        (beforeinput)="onAwayTyping($event)"
                        (compositionstart)="onAwayTyping($event)" />
                 @if (loading()) {
@@ -1392,6 +1412,10 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                 }
             </div>
 
+            @if (hiddenRowCount() > 0) {
+                <div class="sheet-editor__narrow-line" data-test="rows-hidden">{{ rowsHiddenLine() }}</div>
+            }
+
             <div class="sheet-editor__footer">
                 <cms-editor-statusbar [zoom]="zoom()" [range]="zoomRange" [mode]="editingNow() ? 'Edit' : 'Ready'" (zoomChange)="zoomTo($event)">
                     <app-sheet-tabs cmsStatusStart
@@ -1400,7 +1424,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                     (chosen)="selectSheet($event)" (asked)="onSheetCommand($event)" (shown)="unhideSheet($event)" />
                     <div cmsStatusEnd class="sheet-editor__state">
                         @if (hiddenRowCount() > 0) {
-                            <span class="sheet-editor__tool-note">{{ hiddenRowCount() }} row(s) hidden while editing, not saved</span>
+                            <span class="sheet-editor__tool-note">{{ rowsHiddenLine() }}</span>
                         }
                         @if (dirty()) {
                             <span class="sheet-editor__dirty">unsaved changes</span>
@@ -1476,9 +1500,11 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
         .sheet-editor__actions { display: flex; align-items: center; gap: 8px; }
         .sheet-editor__dirty { color: var(--cms-warning-text); font-size: .75rem; }
         .sheet-editor__status { color: var(--cms-text-muted); }
-        /* On a phone the bottom bar is the sheets', the mode's and the zoom's. */
+        .sheet-editor__narrow-line { display: none; flex-shrink: 0; padding: 4px 16px; font-size: .8125rem; color: var(--cms-text-muted); }
+        /* On a phone the bottom bar is the sheets', the mode's and the zoom's. What is not saved is said over it. */
         @container sheet-editor (max-width: 640px) {
             .sheet-editor__where, .sheet-editor__state { display: none; }
+            .sheet-editor__narrow-line { display: block; }
         }
         .sheet-editor__note { padding: 16px; color: var(--cms-text-muted); }
 
@@ -2917,8 +2943,22 @@ export class SheetEditorDialogComponent {
         const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
         const raw = cellToInput(cell);
 
-        return cell?.formula !== undefined ? raw : editForm(raw, this.shownIn(cell?.numberFormat));
+        return cell?.formula !== undefined ? raw : editForm(raw, this.typedIn(ref, cell?.numberFormat));
     }
+
+    /**
+     * The code a cell is typed in: as {@link shownIn}, but a cell being edited stays in the form its edit began in. The
+     * person's format can be told while a date is being typed: what was typed would be gone, or its day read as the month.
+     */
+    private typedIn(ref: string, code: string | undefined): string | undefined {
+        const begun = this.begunIn;
+
+        return (this.editing || this.comingBack) && ref === begun?.ref && followsThePerson(code) ? codeFor(code, begun.date, begun.time) : this.shownIn(code);
+    }
+
+    private begunIn: BegunIn | null = null;
+    /** The edited cell is being brought back into view. */
+    private comingBack = false;
 
     /** The person's own date format and clock, asked for only by a sheet that has a cell shown in them. */
     private calendar?: UserCalendarPreferencesService;
@@ -3315,6 +3355,7 @@ export class SheetEditorDialogComponent {
             const { value, selectionStart, selectionEnd } = input;
             const before = this.doc();
             this.edit(ref, value);
+            if (before !== this.doc()) this.typedStep = this.baseline;
             const stored = this.editTextFor(ref);
             // Nothing new to store means nothing is drawn anew, and the cell would go on showing what was typed.
             if (stored !== value && before === this.doc()) input.value = stored;
@@ -3341,11 +3382,14 @@ export class SheetEditorDialogComponent {
         // Told twice, the second time may find the cell showing what was stored.
         const typed = ref === this.leftAs?.ref && stored === this.leftAs.stored
             ? this.leftAs : { value, from: selectionStart ?? value.length, to: selectionEnd ?? value.length };
-        this.leftEdited = { ref, sheet: this.activeSheet(), changed, value: typed.value, from: typed.from, to: typed.to, held: this.heldIn(ref) };
+        this.leftEdited = { ref, sheet: this.activeSheet(), changed, value: typed.value, from: typed.from, to: typed.to, held: this.heldIn(ref), pointed: this.pointed,
+            step: this.typedStep, begun: this.begunIn };
     }
 
     /** The cell last left while it was being edited, as it was then: its text and the caret in it. */
     private leftEdited: EditedCell | null = null;
+    /** The step that stored what was typed since the editing began. */
+    private typedStep: SheetStep | null = null;
     /** The same, while that cell is scrolled out of what is drawn and nothing else was done: it is still being edited. */
     private editedAway: EditedCell | null = null;
 
@@ -3376,7 +3420,7 @@ export class SheetEditorDialogComponent {
         const next = { ...sheet, cells: { ...sheet.cells } };
         const formatAt = (at: string, name = this.activeSheet()): string | undefined =>
             Object.hasOwn(sheets, name) ? cellIn(sheets[name], at)?.numberFormat : undefined;
-        putCell(next.cells, sheet, ref, inputToCell(raw, cellIn(sheet, ref), this.shownIn, formatAt));
+        putCell(next.cells, sheet, ref, inputToCell(raw, cellIn(sheet, ref), code => this.typedIn(ref, code), formatAt));
         // Leaving a cell tells of it twice, and what is stored need not read as it was typed.
         if (sameCell(sheet.cells[ref] ?? {}, next.cells[ref] ?? {})) return;
         unfitRows(next, [parseRef(ref)?.row ?? 0]);
@@ -3693,6 +3737,11 @@ export class SheetEditorDialogComponent {
      */
     private get editing(): boolean { return this.editingNow(); }
     private set editing(on: boolean) {
+        if (on && !this.editing) {
+            this.begunIn = undefined === this.calendar
+                ? null : { ref: this.activeRef(), date: this.calendar.dateFormat(), time: this.calendar.timeFormat() };
+            this.typedStep = null;
+        }
         this.editingNow.set(on);
         if (on) return;
         this.changed = false;
@@ -3705,16 +3754,18 @@ export class SheetEditorDialogComponent {
 
     /**
      * Editing starts in the cell that has the focus. After a drag, a shift-click or a press on a header the selection
-     * is elsewhere and this cell is drawn by its result: the selection closes onto it, and it shows what it stores.
-     * A cell that is being edited already keeps what was typed.
+     * is elsewhere and this cell is drawn by its result: the selection closes onto it, and it shows what it stores. So
+     * does a cell the selection has just come to and the page has not drawn anew: its result would be stored over its
+     * formula. A cell that is being edited already keeps what was typed.
      */
     private editHere(ref: string, input: HTMLInputElement | HTMLTextAreaElement): void {
         if (this.editing) return;
-        if (ref !== this.activeRef()) {
-            input.value = this.editTextFor(ref);
+        const stored = this.editTextFor(ref), elsewhere = ref !== this.activeRef();
+        if (elsewhere || input.value !== stored) {
+            input.value = stored;
             input.setSelectionRange(input.value.length, input.value.length);
-            this.focusCell(ref, input);
         }
+        if (elsewhere) this.focusCell(ref, input);
         this.editing = true;
         this.trackCaret(input);
     }
@@ -3727,6 +3778,12 @@ export class SheetEditorDialogComponent {
     protected onTypeOver(ref: string, event: Event): void {
         if (this.editing || this.readOnly()) return;
         const typed = 'beforeinput' === event.type ? (event as InputEvent) : null;
+        // A text dragged into a cell the selection has left: that cell is edited, else what is dropped belongs to none.
+        if ('insertFromDrop' === typed?.inputType && ref !== this.activeRef()) {
+            this.editHere(ref, event.target as HTMLInputElement | HTMLTextAreaElement);
+
+            return;
+        }
         if (null !== typed && 'insertText' !== typed.inputType) return;
 
         const to = this.typingRef(ref);
@@ -3816,12 +3873,13 @@ export class SheetEditorDialogComponent {
 
     /**
      * Whether the cell with the cursor was being edited when it was scrolled away. Not where it holds something else by
-     * now, as when Undo took the text back. A change of its look alone does not end the editing.
+     * now, as when Undo took the text back. A change of its look alone does not end the editing. A workbook that can only be
+     * read, as in a page after a save, is not edited on: what was typed is stored, and stays.
      */
     private isEditedAway(): boolean {
         const left = this.editedAway;
 
-        return null !== left && left.ref === this.activeRef() && left.sheet === this.activeSheet() && left.held === this.heldIn(left.ref);
+        return null !== left && !this.readOnly() && left.ref === this.activeRef() && left.sheet === this.activeSheet() && left.held === this.heldIn(left.ref);
     }
 
     /** What the cell holds, whatever format it is shown in. */
@@ -3836,21 +3894,55 @@ export class SheetEditorDialogComponent {
     private goOnEditing(): HTMLInputElement | HTMLTextAreaElement | null {
         const left = this.editedAway;
         if (null === left) return null;
-        if (null === this.inputFor(left.ref)) {
-            this.scrollToCell(left.ref);
-            this.changes.detectChanges();
-        }
-        const input = this.inputFor(left.ref);
+        this.begunIn = left.begun;
+        this.comingBack = true;
+        const input = this.drawnAgain(left);
+        this.comingBack = false;
         if (null === input) return null;
         input.focus({ preventScroll: true });
         this.focusCell(left.ref, input);
         input.value = left.value;
         input.setSelectionRange(left.from, left.to);
         this.editing = true;
+        this.begunIn = left.begun;
         this.changed = left.changed;
+        this.pointed = left.pointed;
         this.trackCaret(input);
 
         return input;
+    }
+
+    /**
+     * The cell on the page again, with what it held before this edit and in the form the edit began in. Drawn at once: a
+     * later drawing that finds either of them changed would put what the cell holds in the place of what is typed.
+     */
+    private drawnAgain(left: EditedCell): HTMLInputElement | HTMLTextAreaElement | null {
+        if (null === this.inputFor(left.ref)) {
+            this.scrollToCell(left.ref);
+            this.changes.detectChanges();
+        }
+        if (null === this.inputFor(left.ref)) return null;
+        this.takeBack(left);
+        this.changes.detectChanges();
+
+        return this.inputFor(left.ref);
+    }
+
+    /**
+     * Takes back what the scroll stored of a cell that is still being edited, unless something else was done since. The
+     * whole edit is one step then, and the cell takes its number format from the formula as it ends, not from a part of it.
+     */
+    private takeBack(left: EditedCell): boolean {
+        if (null === left.step || left.step !== this.baseline) return false;
+        const before = this.undoStack.pop();
+        if (undefined === before) return false;
+        this.doc.set(before.doc);
+        this.baseline = before;
+        // A save may have written the step meanwhile: what is on screen now is not what the file has.
+        this.dirty.set(true);
+        this.tellHistory();
+
+        return true;
     }
 
     /** A key while the cell with the cursor is off the page: what the same key does in the cell, which comes into view. */
@@ -3912,6 +4004,8 @@ export class SheetEditorDialogComponent {
 
     /** A header was pressed while nothing on the page had the keys: what is typed next is for the grid. */
     private takeKeys(): void {
+        // The outlines of a formula that was being edited out of sight go with it.
+        if (null !== this.editedAway) this.dismissHelper();
         this.editedAway = null;
         const focused = document.activeElement;
         if (null === focused || focused === document.body) this.keysBox()?.nativeElement.focus({ preventScroll: true });
@@ -4630,14 +4724,14 @@ export class SheetEditorDialogComponent {
     }
 
     /** The live text of the cell being edited, or empty when nothing is. */
-    private readonly editingText = signal('');
+    protected readonly editingText = signal('');
 
     /**
      * The reference the last click put into the formula: where it stands, the
      * text it stands in, and the cell the click was on, from which Shift and a
      * click or a drag grow it into a range. Gone as soon as something is typed.
      */
-    private pointed: (PointTarget & { readonly text: string }) | null = null;
+    private pointed: PointedTarget | null = null;
 
     /**
      * Where a click on another cell would write its reference, or null when a
@@ -4655,20 +4749,34 @@ export class SheetEditorDialogComponent {
      * pointed at again makes the same text, and can still grow into a range.
      */
     private pointTarget(): PointTarget | null {
+        const away = this.formulaAway();
+        if (null !== away) return this.targetIn(away.value, away.from, away.to, away.changed, away.pointed);
+
         const input = this.editingInput;
         // Left for a box of the toolbar, the cell is stored: only the one that has the focus is written into.
         if (undefined === input || !this.editing || input !== document.activeElement) return null;
 
         const start = input.selectionStart ?? input.value.length;
-        const end = input.selectionEnd ?? start;
-        const last = this.pointed;
-        if (null !== last && last.text === input.value && start >= last.from && end <= last.to) return last;
 
-        const span = pointInsertAt(input.value, start);
+        return this.targetIn(input.value, start, input.selectionEnd ?? start, this.changed, this.pointed);
+    }
+
+    private targetIn(text: string, start: number, end: number, changed: boolean, last: PointedTarget | null): PointTarget | null {
+        if (null !== last && last.text === text && start >= last.from && end <= last.to) return last;
+
+        const span = pointInsertAt(text, start);
         if (null === span) return null;
-        const chosen = this.changed && start === span.from && end === span.to;
+        const chosen = changed && start === span.from && end === span.to;
 
         return span.from === span.to || chosen ? { ...span, anchor: null } : null;
+    }
+
+    /**
+     * The cell being edited while it is scrolled out of what is drawn. Only while the grid has the keys: left for a box of
+     * the toolbar it is stored, as one in view is.
+     */
+    private formulaAway(): EditedCell | null {
+        return this.isEditedAway() && this.keysBox()?.nativeElement === document.activeElement ? this.editedAway : null;
     }
 
     /**
@@ -4682,24 +4790,41 @@ export class SheetEditorDialogComponent {
      * Grown, the reference becomes the range from the cell first clicked. After
      * a colon it is the far end of a range the author began by typing, and only
      * that end moves: `=SUM(A1:` and a drag from B5 to C7 is `=SUM(A1:C7`.
+     *
+     * A cell scrolled away has no input. Its text is stored since then, half written, so each reference is stored with it,
+     * in the place of what was stored before: a save at this moment has what the author pointed at. The view stays, as in
+     * Excel; the next key brings the cell back.
      */
     private insertReference(ref: string, target: PointTarget, grow: boolean): void {
+        const away = this.formulaAway();
         const input = this.editingInput;
-        if (undefined === input) return;
+        if (null === away && undefined === input) return;
 
-        const before = input.value.slice(0, target.from);
+        const text = away?.value ?? input?.value ?? '';
+        const before = text.slice(0, target.from);
         const anchor = (grow ? target.anchor : null) ?? ref;
         const alone = anchor === ref || before.trimEnd().endsWith(':');
         const written = alone ? ref : (rangeBetween(anchor, ref) ?? ref);
-        input.value = before + written + input.value.slice(target.to);
+        const value = before + written + text.slice(target.to);
         const caret = target.from + written.length;
+        const pointed = { from: target.from, to: caret, text: value, anchor };
+        this.editingText.set(value);
+        if (null !== away) {
+            this.takeBack(away);
+            const before = this.baseline;
+            this.edit(away.ref, value);
+            const step = before === this.baseline ? null : this.baseline;
+            this.editedAway = { ...away, changed: true, value, from: caret, to: caret, held: this.heldIn(away.ref), pointed, step };
+
+            return;
+        }
+        if (undefined === input) return;
+        input.value = value;
         input.setSelectionRange(caret, caret);
         input.focus();
         this.editing = true;
         this.changed = true;
-        this.pointed = { from: target.from, to: caret, text: input.value, anchor };
-
-        this.editingText.set(input.value);
+        this.pointed = pointed;
         this.trackCaret(input);
     }
 
@@ -5042,6 +5167,13 @@ export class SheetEditorDialogComponent {
      * gives `=1+MAX(`, not a formula thrown away.
      */
     protected insertFunction(fn: FormulaFunction): void {
+        // Scrolled out of what is drawn, the cell comes back first: the function is to be seen, and goes into its text.
+        if (this.isEditedAway()) this.goOnEditing();
+        else if ('' !== this.activeRef() && null === this.activeInput()) {
+            this.scrollToCell(this.activeRef());
+            this.changes.detectChanges();
+        }
+
         // `activeRef` first and `editingInput` only as a fallback: the signal is
         // the authoritative selection, while the remembered element is a DOM
         // node the grid may since have recycled onto another cell as it
@@ -5972,8 +6104,8 @@ export class SheetEditorDialogComponent {
 
     /**
      * The rows not shown: those the file hides, and those the filter does. No command over a selection of cells writes to them,
-     * but for a merge, which keeps its first cell alone: a file does not say which of them the filter of a table hides, and
-     * nobody would see it.
+     * and a merge, which keeps its first cell alone, is refused over a value in them: a file does not say which of them the
+     * filter of a table hides, and nobody would see it.
      */
     private readonly hiddenRows = computed<ReadonlySet<number>>(() => {
         const own = hiddenRowsOf(this.doc()?.sheets[this.activeSheet()]);
@@ -6247,6 +6379,12 @@ export class SheetEditorDialogComponent {
     /** How many rows the filter is hiding, for the toolbar's own hint. */
     protected hiddenRowCount(): number {
         return this.filteredRows().size;
+    }
+
+    protected rowsHiddenLine(): string {
+        const rows = this.hiddenRowCount();
+
+        return `${rows} ${1 === rows ? 'row' : 'rows'} hidden while editing, not saved`;
     }
 
     /** The columns whose headers carry a button, for the filter menu's lookup. */
@@ -6557,6 +6695,11 @@ export class SheetEditorDialogComponent {
         if (null !== existing) {
             next = withoutMerge(sheet, existing);
         } else if (null !== range) {
+            if (this.hidesAValue(sheet, range)) {
+                this.toast.error('A hidden row or column here holds a value, and merging would delete it. Show it, or clear the filter, first.', 'Not merged');
+
+                return;
+            }
             next = withMerge(sheet, range);
         } else {
             return;
@@ -6566,6 +6709,22 @@ export class SheetEditorDialogComponent {
 
         this.putSheet(next);
         this.anchorRef.set(this.activeRef());
+    }
+
+    /** Whether a merge of the range would delete a value nobody sees: any but its first cell's. */
+    private hidesAValue(sheet: SheetDto, range: string): boolean {
+        const box = parseRange(range);
+        if (null === box) return false;
+        const rows = this.hiddenRows(), columns = this.hiddenColumns();
+
+        return Object.entries(sheet.cells).some(([ref, cell]) => {
+            const at = parseRef(ref);
+            if (null === at || (undefined === cell.formula && '' === (cell.value ?? ''))) return false;
+            const column = columnToIndex(at.column);
+            if (at.row < box.top || at.row > box.bottom || column < box.left || column > box.right) return false;
+
+            return (at.row !== box.top || column !== box.left) && (rows.has(at.row) || columns.has(column));
+        });
     }
 
     /** The column the width control acts on -- taken from the focused cell. */
@@ -7021,14 +7180,22 @@ export class SheetEditorDialogComponent {
      * size first; reading `clientHeight` in the same tick as the class change
      * returns the size it had a moment ago.
      */
-    private measureViewport(): void {
+    private measureViewport(atLeast = { height: 0, width: 0 }): void {
         requestAnimationFrame(() => {
             const body = this.host.nativeElement.querySelector('.sheet-editor__body');
             if (body instanceof HTMLElement) {
-                this.viewportHeightPx.set(body.clientHeight);
-                this.viewportWidthPx.set(body.clientWidth);
+                this.viewportHeightPx.set(Math.max(body.clientHeight, atLeast.height));
+                this.viewportWidthPx.set(Math.max(body.clientWidth, atLeast.width));
             }
         });
+    }
+
+    /**
+     * The window has another size. A smaller one takes nothing off the page: on a phone it is the keyboard coming up, and the
+     * cell it came up for may stand below the new edge. The next scroll measures both ways.
+     */
+    protected measureGrown(): void {
+        this.measureViewport({ height: this.viewportHeightPx(), width: this.viewportWidthPx() });
     }
 
     private contentUrl(): string | undefined {
