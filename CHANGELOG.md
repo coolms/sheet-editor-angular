@@ -13,6 +13,18 @@ predate this file would be a worse record than not having them.
 
 - **The conditions of a filter stay when two or more of its headers are typed anew, or one is emptied**: a save says that
   no column of the sheet moved. The server went by the headers and left out the conditions of those columns, unsaid.
+- **A click on a cell goes into an open formula also after scrolling far**: with the formula's own cell out of sight, the
+  click left the formula and selected the cell. It puts the reference in now, Shift and a click or a drag make it a range,
+  also from a cell clicked before the scroll, and the view stays where it is. The next key brings the formula back.
+  A text scrolled away while it is typed is one step for Undo, whatever is added to it, and a formula takes its number
+  format as it ends: it kept the one of its first part. A function chosen from the list brings the cell back, too.
+- **Merging cells deletes no value nobody sees**: over a value in a hidden row or column it is refused, and says why.
+- **The grid fills a window that grew**: the new room was blank until something was scrolled.
+- **A phone says that a filter hides rows and that it is not saved**, in a line over the bottom bar. Only a wide screen did.
+- **A date being typed stays as typed** when the person's date format is told late: it was put back, or its day could be
+  read as the month.
+- **F2 begins with what the cell stores**, also at once after the cursor came to it: its result could be stored over its
+  formula. A text dragged into a cell after a press on a header is kept.
 - **A double click in a cell puts the caret where the pointer was**, also in a text at the right or in the middle, on a
   sheet that is enlarged or made smaller, and on every line of a cell. It stood at the end, before or behind the place, or
   on the first line. Since a cell is drawn with the characters it has, it stood too far to the right in any longer text.
@@ -25,8 +37,7 @@ predate this file would be a worse record than not having them.
 - **The mark of a hidden row or column** stays when the sheet is scrolled.
 - **A hidden row is left alone**: a delete, a cut, a paste and Replace all changed the rows a filter hides, unseen, and a
   copy took them along. They keep what they hold now, a copy and a search hold what is seen, and a paste goes past them.
-  It is so for a row hidden by hand too: a file does not say which rows the filter of a table hides. A merge still keeps
-  its first cell alone, hidden rows or not.
+  It is so for a row hidden by hand too: a file does not say which rows the filter of a table hides.
 - **A cell is drawn with the characters it has**: the page's font drew an x between digits as a multiplication sign
   (`14x2.5`, `M11x1,5x90`) and `->` as an arrow. Only the drawing did: the file kept the letter. The lists that open over
   the sheet are drawn so too, and a phone is asked to put no curly quotes, long dashes or capitals into a cell by itself.
