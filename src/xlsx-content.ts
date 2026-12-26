@@ -82,6 +82,8 @@ export interface XlsxSaved {
     readonly unlinkedFormulas?: number;
     /** How many conditional formats and rules for what may be typed are not in the file, since Excel could not read them. Absent, none. */
     readonly droppedRules?: number;
+    /** How many conditions and sort orders of filters are not in the file; null where they could not be read, as the pictures. Absent, none. */
+    readonly droppedFilters?: number | null;
 }
 
 /** What a person is told of the pictures a save or a copy left behind; null when there are none. */
@@ -119,6 +121,15 @@ function droppedLinksLine(dropped: number, where: 'file' | 'copy'): string | nul
         : `${dropped} links are not in the ${where}: they lead to files or to addresses a workbook may not name. The rest of their cells was saved.`;
 }
 
+/** What a person is told of the conditions of filters a save or a copy left out; null when there are none, or with the line of the pictures. */
+function droppedFiltersLine(dropped: number | null | undefined, where: 'file' | 'copy'): string | null {
+    if (undefined === dropped || null === dropped || 0 === dropped) return null;
+
+    return 1 === dropped
+        ? `One condition or sort order of a filter is not in the ${where}: it could not be told which column it belongs to.`
+        : `${dropped} conditions or sort orders of filters are not in the ${where}: it could not be told which columns they belong to.`;
+}
+
 /** What a person is told of a save or a copy that did not keep everything, a line for each thing. */
 export function savedLines(res: XlsxSaved | null, where: 'file' | 'copy'): readonly string[] {
     const loose = res?.unlinkedFormulas ?? 0;
@@ -129,6 +140,7 @@ export function savedLines(res: XlsxSaved | null, where: 'file' | 'copy'): reado
         0 === loose ? null : `${1 === loose ? 'One formula or name leads' : `${loose} formulas or names lead`} to a workbook this file has no `
             + 'link to, or to another program. Such a formula is saved as text, and such a name is left out.',
         droppedRulesLine(res?.droppedRules, where),
+        droppedFiltersLine(res?.droppedFilters, where),
     ].filter(line => null !== line);
 }
 

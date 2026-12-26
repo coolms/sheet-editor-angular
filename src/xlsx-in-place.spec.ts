@@ -6,6 +6,7 @@ import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
 import { ConfirmDialogService, NativeDialogService, ToastService } from '@coolms/ui-angular';
+import type { SheetCellDto } from './sheet-document.model';
 import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
 import { isAboutSize, tooLargeToSave } from './workbook-size';
 import { isEditedAsXlsx, xlsxContentUrl, xlsxLossLines, XLSX_MIME } from './xlsx-content';
@@ -81,6 +82,22 @@ describe('The sheet editor edits an .xlsx in place', () => {
                 + 'and a save takes at most 1,299. Divide it into smaller workbooks.');
         });
 
+        it('counts a link and each separately formatted piece of a text with the cells', () => {
+            const link = 'https://example.test/', runs = [{ text: 'one ', bold: true }, { text: 'two' }];
+            const kinds: [SheetCellDto, number][] = [
+                [{ value: 'one two', background: '#FFEE00' }, 0], [{ value: 'one two', link }, 1], [{ value: 'one two', link: '#S1!A1' }, 1], [{ value: 'one two', link: '' }, 0],
+                [{ value: 'one two', runs }, 2], [{ value: 'one two', runs: runs.slice(1) }, 1], [{ value: 'one two', runs: [] }, 0], [{ value: 'one two', link, runs }, 3],
+            ];
+            for (const [cell, beside] of kinds) {
+                const doc = { version: 1, sheets: { S1: { cells: { ...cells(1200), B1: cell } }, S2: { cells: cells(3) } } };
+                const all = 1204 + beside, said = JSON.stringify(cell);
+                expect(tooLargeToSave(doc, { bytes: null, cells: all }), said).toBeNull();
+                expect(tooLargeToSave(doc, { bytes: null, cells: all - 1 }), said).toBe('This workbook is too large to save here: '
+                    + (beside > 0 ? `its cells, links and separately formatted pieces of text come to 1,${all - 1000}` : 'it has 1,204 cells')
+                    + `, and a save takes at most 1,${all - 1001}. Divide it into smaller workbooks.`);
+            }
+        });
+
         it('counts the bytes of what is sent, not its characters', () => {
             for (const value of ['n', '\u043f\u0440\u0438\u0432\u0435\u0442', '\u4e2d\u6587', '\u{1f600}', '"\n']) {
                 const doc = book(cells(50, value.repeat(20)));
@@ -106,6 +123,8 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
     describe('in the dialog', () => {
         const READ = '/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget.xlsx';
+        const COULD_NOT_BE_READ = 'This spreadsheet could not be read, so it cannot be edited here.';
+        const NOT_OPENED = 'This file was not opened because of a problem with the server or the connection. The file is unchanged. Try again.';
         let httpMock: HttpTestingController;
         let copyName: string | null;
 
@@ -162,6 +181,29 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
         const lossBlock = (fixture: ReturnType<typeof open>): HTMLElement | null =>
             fixture.nativeElement.querySelector('[data-test="xlsx-losses"]');
+
+        it('one that did not open says over the grid whether the file or the server is at fault, and is read again', () => {
+            const said = (fixture: ReturnType<typeof open>): string | undefined =>
+                fixture.nativeElement.querySelector('[data-test="sheet-unread"] span')?.textContent;
+            for (const [status, line] of [
+                [422, COULD_NOT_BE_READ], [403, COULD_NOT_BE_READ], [401, NOT_OPENED], [408, NOT_OPENED], [429, NOT_OPENED], [500, NOT_OPENED], [503, NOT_OPENED], [0, NOT_OPENED],
+            ] as const) {
+                const fixture = open();
+                const read = httpMock.expectOne(READ);
+                if (status === 0) read.error(new ProgressEvent('error'));
+                else read.flush({ title: 'x' }, { status, statusText: 'x' });
+                fixture.detectChanges();
+                expect(said(fixture), String(status)).toBe(line);
+
+                click(fixture, 'Reload');
+                expect(said(fixture), 'on its way').toBeUndefined();
+                httpMock.expectOne(READ).flush({ sheet: sheet('opening balance'), contentHash: 'v1', source: 'part', losses: [] });
+                fixture.detectChanges();
+                expect(said(fixture), 'read').toBeUndefined();
+                expect((fixture.nativeElement.querySelector('input[aria-label="A1"]') as HTMLInputElement).value).toBe('opening balance');
+                fixture.destroy();
+            }
+        });
 
         it('reads the grid at the xlsx endpoint, says what it cannot carry, and saves the grid there naming the version read', () => {
             const fixture = open();

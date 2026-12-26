@@ -3119,6 +3119,55 @@ describe('SheetEditorDialogComponent', () => {
         expect(title('A6'), 'leads nowhere, and is not hidden').toBe('javascript:alert(1)');
     });
 
+    it('shows a hand over a link where a click follows it: with Ctrl or Cmd held, and not in a cell that is typed in', async () => {
+        const fixture = opened(LINKED);
+        await settled(fixture);
+        const cursor = (ref: string): string => getComputedStyle(cellInput(fixture, ref)!).cursor;
+        const key = (type: 'keydown' | 'keyup', over: KeyboardEventInit): boolean => document.body.dispatchEvent(new KeyboardEvent(type, { bubbles: true, ...over }));
+        expect(cursor('A1')).not.toBe('pointer');
+
+        for (const [name, held] of [['Control', { ctrlKey: true }], ['Meta', { metaKey: true }]] as const) {
+            key('keydown', { key: name, ...held });
+            expect(['A1', 'A2', 'A6', 'B1'].map(cursor), name).toEqual(['pointer', 'pointer', cursor('B1'), cursor('B1')]);
+            expect(cursor('B1'), 'no link').not.toBe('pointer');
+            key('keyup', { key: name });
+            expect(cursor('A1')).not.toBe('pointer');
+        }
+        key('keydown', { key: 'Control', ctrlKey: true });
+        window.dispatchEvent(new FocusEvent('blur'));
+        expect(cursor('A1'), 'let go in another window').not.toBe('pointer');
+        cellInput(fixture, 'A1')!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, ctrlKey: true }));
+        expect(cursor('A1'), 'held before the page had the keys').toBe('pointer');
+        key('keyup', { key: 'Control' });
+
+        const box = cellInput(fixture, 'B1')!;
+        box.focus();
+        box.value = 'x';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        key('keydown', { key: 'Control', ctrlKey: true });
+        expect(cursor('A1'), 'a click there ends the typing and follows nothing').not.toBe('pointer');
+        key('keyup', { key: 'Control' });
+    });
+
+    it('follows a link by a plain click in a file open for reading, once, with a hand over it', async () => {
+        const open = vi.spyOn(window, 'open').mockReturnValue(null);
+        const fixture = opened(LINKED);
+        (fixture.componentInstance as unknown as { readOnlyReason: { set(reason: string | null): void } }).readOnlyReason.set('Open for reading.');
+        await settled(fixture);
+        expect(['A1', 'A6', 'B1'].map(ref => getComputedStyle(cellInput(fixture, ref)!).cursor === 'pointer')).toEqual([true, false, false]);
+        expect(cellInput(fixture, 'A1')!.closest('td')!.title).toBe('https://example.test/a\nClick to follow the link');
+
+        const click = (over: MouseEventInit): boolean => cellInput(fixture, 'A1')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...over }));
+        click({ detail: 1 });
+        click({ detail: 2 });
+        click({ detail: 1, shiftKey: true });
+        expect(open.mock.calls).toEqual([['https://example.test/a', '_blank', 'noopener,noreferrer']]);
+        await follow(fixture, 'A6', false);
+        expect(open, 'an address none may open').toHaveBeenCalledTimes(1);
+        await follow(fixture, 'A2', false);
+        expect([sheetShown(fixture), activeRef(fixture)]).toEqual(['Data', 'Z900']);
+    });
+
     it('goes to the place a link names, however far, and gives it the keys', async () => {
         const fixture = opened(LINKED);
 
@@ -4096,6 +4145,30 @@ describe('SheetEditorDialogComponent', () => {
         const menu = document.querySelector<HTMLElement>('[data-test="cms-toolbar-row-menu"]')!;
         expect(menu.querySelector('button[aria-label="Find and replace"]')).not.toBeNull();
         expect([gridAt(), more.getBoundingClientRect().left], 'nothing moves for it').toEqual([before, place]);
+    });
+
+    it('says why a link was refused where it was typed, when its box stands in the menu', async () => {
+        const { fixture, settled } = await atWidth(480);
+        const root: HTMLElement = fixture.nativeElement;
+        const seen = (within: ParentNode): string[] => Array.from(within.querySelectorAll<HTMLElement>('[data-test="link-refused-here"]'))
+            .filter((one) => one.getClientRects().length > 0).map((one) => one.textContent!.trim());
+        cellInput(fixture, 'B2')!.focus();
+        await settled();
+        root.querySelector<HTMLElement>('[data-test="cms-toolbar-row-more"]')!.click();
+        await settled();
+        const menu = document.querySelector<HTMLElement>('[data-test="cms-toolbar-row-menu"]')!;
+        const box = menu.querySelector<HTMLInputElement>('[data-test="cell-link"]')!;
+        const type = async (text: string): Promise<void> => {
+            box.value = text;
+            box.dispatchEvent(new Event('change'));
+            await settled();
+        };
+        expect(seen(document)).toEqual([]);
+        await type('example.test');
+        expect(seen(menu)).toEqual(['Start the address with https://, or with # for a cell or a name in this workbook.']);
+        expect(seen(root), 'the row keeps its width').toEqual([]);
+        await type('https://example.test/a');
+        expect(seen(document)).toEqual([]);
     });
 
     it('rules cells from the palette of a narrow window, which stands on the menu it was opened in', async () => {

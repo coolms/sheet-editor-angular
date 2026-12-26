@@ -11,6 +11,17 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **Links and separately formatted pieces of text count with the cells of a save**, one each, as the server counts them: a workbook
+  with too many of them together says so when it opens and before a save, in the server's words. It was let through, and the save
+  failed. Goes with a server that counts them too: an older one still takes what is refused here.
+- **A workbook the server failed to open is no longer called unreadable**: with a fault of the server or no connection the editor
+  says so, and that the file is unchanged. Only a file the server refuses is one that could not be read. In the dialog
+  either is said in a line over the grid with Reload beside it; it stood at the foot of the grid alone, and on a phone nowhere.
+- **On a phone the reason of a refused link can be read where it was typed**: it stands under its box in the menu of the
+  toolbar, which covers the line over the grid.
+- **The cursor over a link is a hand where a click follows it**: while Ctrl or Cmd is held, and at any time in a workbook open
+  for reading, where a plain click follows a link now.
+- **A save says how many conditions or sort orders of filters it left out**, above the grid.
 - **The conditions of a filter stay when two or more of its headers are typed anew, or one is emptied**: a save says that
   no column of the sheet moved. The server went by the headers and left out the conditions of those columns, unsaid.
 - **A click on a cell goes into an open formula also after scrolling far**: with the formula's own cell out of sight, the
