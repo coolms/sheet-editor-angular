@@ -106,6 +106,8 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
     describe('in the dialog', () => {
         const READ = '/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget.xlsx';
+        const COULD_NOT_BE_READ = 'This spreadsheet could not be read, so it cannot be edited here.';
+        const NOT_OPENED = 'This file was not opened because of a problem with the server or the connection. The file is unchanged. Try again.';
         let httpMock: HttpTestingController;
         let copyName: string | null;
 
@@ -162,6 +164,29 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
         const lossBlock = (fixture: ReturnType<typeof open>): HTMLElement | null =>
             fixture.nativeElement.querySelector('[data-test="xlsx-losses"]');
+
+        it('one that did not open says over the grid whether the file or the server is at fault, and is read again', () => {
+            const said = (fixture: ReturnType<typeof open>): string | undefined =>
+                fixture.nativeElement.querySelector('[data-test="sheet-unread"] span')?.textContent;
+            for (const [status, line] of [
+                [422, COULD_NOT_BE_READ], [403, COULD_NOT_BE_READ], [401, NOT_OPENED], [408, NOT_OPENED], [429, NOT_OPENED], [500, NOT_OPENED], [503, NOT_OPENED], [0, NOT_OPENED],
+            ] as const) {
+                const fixture = open();
+                const read = httpMock.expectOne(READ);
+                if (status === 0) read.error(new ProgressEvent('error'));
+                else read.flush({ title: 'x' }, { status, statusText: 'x' });
+                fixture.detectChanges();
+                expect(said(fixture), String(status)).toBe(line);
+
+                click(fixture, 'Reload');
+                expect(said(fixture), 'on its way').toBeUndefined();
+                httpMock.expectOne(READ).flush({ sheet: sheet('opening balance'), contentHash: 'v1', source: 'part', losses: [] });
+                fixture.detectChanges();
+                expect(said(fixture), 'read').toBeUndefined();
+                expect((fixture.nativeElement.querySelector('input[aria-label="A1"]') as HTMLInputElement).value).toBe('opening balance');
+                fixture.destroy();
+            }
+        });
 
         it('reads the grid at the xlsx endpoint, says what it cannot carry, and saves the grid there naming the version read', () => {
             const fixture = open();

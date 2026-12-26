@@ -11,7 +11,7 @@ import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowCom
 import { drawPinchOf } from './grid-pinch';
 import { followPagePinch, type PinchCame } from '@coolms/ui-client';
 import { Store } from '@ngxs/store';
-import { AppConfigState, FloatingMenus, refusalWords } from '@coolms/core-angular';
+import { AppConfigState, FloatingMenus, isRefusal, refusalWords } from '@coolms/core-angular';
 import { choiceKey, countsWithoutFiltered, rowsChosenAway, withoutChoices, withRowsFiltered, type FilterChoices } from './filter-choices';
 import { countsTheSame, sameRowsAway } from './formula/counted';
 import { evaluateSheet, sheetValues, withoutOldResults, withResultsKnown } from './formula/evaluate';
@@ -243,6 +243,13 @@ const DRAG_BEGINS_PX = 2;
 const WIDEST_COLUMN = 255;
 /** The most a number with no format of its own shows, as in Excel: a column is never fitted to more. */
 const GENERAL_CHARACTERS = 11;
+
+/** What a workbook says that the server would not read, and one that did not come for no fault of its own. */
+const COULD_NOT_BE_READ = 'This spreadsheet could not be read, so it cannot be edited here.';
+const NOT_OPENED = 'This file was not opened because of a problem with the server or the connection. The file is unchanged. Try again.';
+
+/** Whether an answer is about the file itself: not one that the person is signed out, or that the server was too slow or too busy. */
+const refusesTheFile = (err: unknown): boolean => isRefusal(err) && ![401, 408, 429].includes((err as HttpErrorResponse).status);
 
 /** What a filter's list calls a cell: its text, or what its formula gives. */
 function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<string, CellValue>): string {
@@ -599,7 +606,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                         </span>
                     </ng-template>
                     <ng-template cmsToolbarEntry="link">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                        <span class="sheet-editor__tools sheet-editor__link-tool" (mousedown)="storeTyped()">
                             <input class="cms-input cms-input-sm sheet-editor__link"
                                    autocorrect="off" autocapitalize="off" spellcheck="false"
                                    type="text"
@@ -611,6 +618,9 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                    [attr.aria-invalid]="linkRefused() === null ? null : true"
                                    [value]="linkRefused()?.typed ?? activeStyle('link')"
                                    (change)="applyLink($any($event.target))" />
+                            @if (linkRefused(); as refused) {
+                                <span class="sheet-editor__link-why" data-test="link-refused-here">{{ refused.why }}.</span>
+                            }
                         </span>
                     </ng-template>
                     <ng-template cmsToolbarEntry="form">
@@ -853,6 +863,17 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                 <div class="sheet-editor__notice" role="alert" data-test="link-refused">
                     <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
                     <span>This link was not set. {{ refused.why }}.</span>
+                </div>
+            }
+
+            <!-- Drawn in a page, the page says it. -->
+            @if (unreadable() && !loading() && !editorHost) {
+                <div class="sheet-editor__notice" role="alert" data-test="sheet-unread">
+                    <i class="bi bi-exclamation-triangle"></i>
+                    <span>{{ unreadWhy() }}</span>
+                    <span class="sheet-editor__notice-actions">
+                        <button class="cms-btn cms-btn-sm" type="button" (click)="reload()">Reload</button>
+                    </span>
                 </div>
             }
 
@@ -1700,6 +1721,14 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
         /* Wide enough for a short URL or a token, narrow enough to leave
            the toolbar's buttons on one line. */
         .sheet-editor__link { width: 160px; }
+        /* Why a link was refused, once more under its box: on a phone the menu the box stands in covers the line over the
+           grid. The menu is drawn outside this element; in the row the line can be seen and the box says nothing more. */
+        .sheet-editor__link-tool { flex-wrap: wrap; }
+        .sheet-editor__link-why {
+            flex-basis: 100%; max-width: 18rem; padding: 4px 8px; border-radius: var(--cms-radius-control);
+            background: var(--cms-warning-light); color: var(--cms-warning-text); font-size: .8125rem;
+        }
+        :host .sheet-editor__link-why { display: none; }
 
         .sheet-editor__input--wrap {
             padding-top: 0; resize: none; overflow: hidden;
@@ -2006,6 +2035,9 @@ export class SheetEditorDialogComponent {
      * grid invites a save that overwrites their document with nothing.
      */
     protected readonly unreadable = signal(false);
+    /** Unread because the server or the connection failed, which says nothing about the file; false where the file itself was refused. */
+    private readonly unanswered = signal(false);
+    protected readonly unreadWhy = computed(() => this.unanswered() ? NOT_OPENED : COULD_NOT_BE_READ);
 
     /**
      * What an `.xlsx` read afresh holds that the grid cannot carry (kept in the file, or dropped on save), as lines a
@@ -2805,11 +2837,7 @@ export class SheetEditorDialogComponent {
         Array.from({ length: this.extent().cols }, (_, i) => indexToColumn(i + 1)));
 
     protected readonly statusText = computed(() => {
-        if (this.unreadable()) {
-            return this.inPlace()
-                ? 'This spreadsheet could not be read, so it cannot be saved over.'
-                : 'This file is not a readable .dsheet — saving would replace it.';
-        }
+        if (this.unreadable()) return 'Not opened';
         const { rows, cols } = this.extent();
 
         return `${rows} × ${cols}${this.endMode() ? ' · End mode' : ''}`;
@@ -6982,7 +7010,7 @@ export class SheetEditorDialogComponent {
             told = true;
             untracked(() => {
                 if (unreadable) {
-                    host.refused('This spreadsheet could not be read, so it cannot be edited here.');
+                    host.refused(this.unreadWhy());
                 } else if (why !== null) {
                     host.refused(why);
                 } else if (notice === 'unversioned') {
@@ -7142,10 +7170,11 @@ export class SheetEditorDialogComponent {
                     this.notice.set(contentHash ? null : 'unversioned');
                     this.apply(content);
                 },
-                error: () => {
+                error: (err: unknown) => {
+                    this.unanswered.set(!refusesTheFile(err));
                     this.loading.set(false);
                     this.unreadable.set(true);
-                    this.toast.error('Could not read this template.');
+                    this.toast.error(refusalWords(err), 'Could not open the spreadsheet');
                 },
             });
     }
@@ -7169,6 +7198,7 @@ export class SheetEditorDialogComponent {
                 },
                 // Never an empty grid a Save could write over the real workbook: unread, there is nothing to edit.
                 error: (err: unknown) => {
+                    this.unanswered.set(!refusesTheFile(err));
                     this.loading.set(false);
                     this.unreadable.set(true);
                     this.toast.error(refusalWords(err), 'Could not open the spreadsheet');
@@ -7184,6 +7214,7 @@ export class SheetEditorDialogComponent {
         const names = sheetNamesOf(doc);
         this.activeSheet.set(shownSheetsOf(doc)[0] ?? names[0] ?? '');
         this.unreadable.set(!ok);
+        this.unanswered.set(false);
         this.loading.set(false);
 
         this.measureViewport();

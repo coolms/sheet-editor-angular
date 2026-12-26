@@ -11,6 +11,11 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A workbook the server failed to open is no longer called unreadable**: with a fault of the server or no connection the editor
+  says so, and that the file is unchanged. Only a file the server refuses is one that could not be read. In the dialog
+  either is said in a line over the grid with Reload beside it; it stood at the foot of the grid alone, and on a phone nowhere.
+- **On a phone the reason of a refused link can be read where it was typed**: it stands under its box in the menu of the
+  toolbar, which covers the line over the grid.
 - **The cursor over a link is a hand where a click follows it**: while Ctrl or Cmd is held, and at any time in a workbook open
   for reading, where a plain click follows a link now.
 - **A save says how many conditions or sort orders of filters it left out**, above the grid.

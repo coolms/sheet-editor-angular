@@ -4147,6 +4147,30 @@ describe('SheetEditorDialogComponent', () => {
         expect([gridAt(), more.getBoundingClientRect().left], 'nothing moves for it').toEqual([before, place]);
     });
 
+    it('says why a link was refused where it was typed, when its box stands in the menu', async () => {
+        const { fixture, settled } = await atWidth(480);
+        const root: HTMLElement = fixture.nativeElement;
+        const seen = (within: ParentNode): string[] => Array.from(within.querySelectorAll<HTMLElement>('[data-test="link-refused-here"]'))
+            .filter((one) => one.getClientRects().length > 0).map((one) => one.textContent!.trim());
+        cellInput(fixture, 'B2')!.focus();
+        await settled();
+        root.querySelector<HTMLElement>('[data-test="cms-toolbar-row-more"]')!.click();
+        await settled();
+        const menu = document.querySelector<HTMLElement>('[data-test="cms-toolbar-row-menu"]')!;
+        const box = menu.querySelector<HTMLInputElement>('[data-test="cell-link"]')!;
+        const type = async (text: string): Promise<void> => {
+            box.value = text;
+            box.dispatchEvent(new Event('change'));
+            await settled();
+        };
+        expect(seen(document)).toEqual([]);
+        await type('example.test');
+        expect(seen(menu)).toEqual(['Start the address with https://, or with # for a cell or a name in this workbook.']);
+        expect(seen(root), 'the row keeps its width').toEqual([]);
+        await type('https://example.test/a');
+        expect(seen(document)).toEqual([]);
+    });
+
     it('rules cells from the palette of a narrow window, which stands on the menu it was opened in', async () => {
         const { fixture, settled } = await atWidth(480);
         cellInput(fixture, 'B2')!.focus();

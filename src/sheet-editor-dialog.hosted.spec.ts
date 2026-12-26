@@ -37,11 +37,13 @@ describe('SheetEditorDialogComponent -- drawn in a host page', () => {
     });
     afterEach(() => http.verify());
 
-    function open(read: { content: string; contentHash: string | null } | 'unreadable' = { content: JSON.stringify(DOC), contentHash: 'v1' }): ComponentFixture<SheetEditorDialogComponent> {
+    function open(read: { content: string; contentHash: string | null } | 'unreadable' | 'fault' | 'offline' = { content: JSON.stringify(DOC), contentHash: 'v1' }): ComponentFixture<SheetEditorDialogComponent> {
         const fixture = TestBed.createComponent(SheetEditorDialogComponent);
         fixture.detectChanges();
         const req = http.expectOne(CONTENT_URL);
-        if (read === 'unreadable') req.flush(null, { status: 500, statusText: 'Error' });
+        if (read === 'unreadable') req.flush(null, { status: 422, statusText: 'Unprocessable' });
+        else if (read === 'fault') req.flush(null, { status: 500, statusText: 'Error' });
+        else if (read === 'offline') req.error(new ProgressEvent('error'));
         else req.flush(read);
         fixture.detectChanges();
         return fixture;
@@ -169,6 +171,18 @@ describe('SheetEditorDialogComponent -- drawn in a host page', () => {
         open('unreadable');
         expect(host.refused).toHaveBeenCalledWith('This spreadsheet could not be read, so it cannot be edited here.');
         expect(host.register).not.toHaveBeenCalled();
+    });
+
+    it('a workbook the server or the connection failed to bring is not called unreadable', () => {
+        for (const why of ['fault', 'offline'] as const) {
+            host.refused.mockClear();
+            const f = open(why);
+            const said = 'This file was not opened because of a problem with the server or the connection. The file is unchanged. Try again.';
+            expect(host.refused, why).toHaveBeenCalledExactlyOnceWith(said);
+            expect((f.nativeElement as HTMLElement).querySelector('[data-test="sheet-unread"]'), 'the page says it').toBeNull();
+            expect(host.register, why).not.toHaveBeenCalled();
+            f.destroy();
+        }
     });
 
     it('an unversioned read is refused, not offered a save', () => {
