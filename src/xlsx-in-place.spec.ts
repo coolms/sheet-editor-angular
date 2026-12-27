@@ -7,7 +7,7 @@ import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
 import {
-    ConfirmDialogService, EDITOR_HOST, HostedSaveRefused, NativeDialogService, ToastService, type HostedEditor, type HostedFileAddress,
+    ConfirmDialogService, EDITOR_HOST, HostedSaveRefused, NativeDialogService, ToastService, UserCalendarPreferencesService, type HostedEditor, type HostedFileAddress,
 } from '@coolms/ui-angular';
 import type { SheetCellDto } from './sheet-document.model';
 import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
@@ -139,6 +139,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
                     { provide: DIALOG_DATA, useValue: { node: { path, name: 'Budget.xlsx', mimeType: XLSX_MIME } } },
                     { provide: EDITOR_HOST, useValue: host },
                     { provide: UserPreferencesService, useValue: { getPageState: () => null, setPageState: (): void => {} } },
+                    { provide: UserCalendarPreferencesService, useValue: { dateFormat: signal('yyyy-MM-dd'), timeFormat: signal('24h'), numberFormat: signal('comma-point'), ensureLoaded: () => of(null) } },
                 ],
             });
             httpMock = TestBed.inject(HttpTestingController);

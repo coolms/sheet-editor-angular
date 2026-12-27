@@ -10,14 +10,16 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, HostedSaveRefused, fileWithChanges } from '@coolms/ui-angular';
 import { drawPinchOf } from './grid-pinch';
-import { followPagePinch, type PinchCame } from '@coolms/ui-client';
+import { followPagePinch, type PinchCame, SIDE_PANEL_RANGE } from '@coolms/ui-client';
 import { Store } from '@ngxs/store';
-import { AppConfigState, FloatingMenus, isRefusal, refusalWords } from '@coolms/core-angular';
+import { AppConfigState, CmsSidePanelComponent, CmsSidePanelPictureDirective, FloatingMenus, isRefusal, refusalWords, SidePanelKeeper } from '@coolms/core-angular';
+import type { SidePanelEntry, SidePanelRange, SidePanelState } from '@coolms/ui-client';
 import { choiceKey, countsWithoutFiltered, rowsChosenAway, withoutChoices, withRowsFiltered, type FilterChoices } from './filter-choices';
 import { countsTheSame, sameRowsAway } from './formula/counted';
 import { evaluateSheet, sheetValues, withoutOldResults, withResultsKnown } from './formula/evaluate';
 import { displayValue, type CellValue } from './formula/values';
 import { functionsByCategory, type FormulaFunction } from './formula/functions';
+import type { FunctionCategory } from './formula/function-kit';
 import {
     definedNamesOf, nameProblem, scopedRange, withDefinedName, withoutDefinedName,
 } from './defined-names';
@@ -263,11 +265,43 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
     return undefined === value || 'unresolved' === value.kind ? cellToInput(cell) : displayValue(value);
 }
 
+/** A function as the side panel lists it. */
+interface OfferedFunction extends SidePanelEntry {
+    readonly icon: string;
+    /** Its name, parted where a second line may begin in the narrow column: COUNT and BLANK. */
+    readonly parts: readonly string[];
+    readonly fn: FormulaFunction;
+}
+
+const CATEGORY_ICONS: Readonly<Record<FunctionCategory, string>> = {
+    Math: 'bi-calculator', Statistical: 'bi-bar-chart', Financial: 'bi-cash-coin', Logical: 'bi-signpost-split',
+    Text: 'bi-fonts', Date: 'bi-calendar3', Lookup: 'bi-search', Info: 'bi-info-circle',
+};
+
+/** With icons only a function is its name, small and whole: many share their first letters. */
+const FUNCTIONS_RANGE: SidePanelRange = { ...SIDE_PANEL_RANGE, icons: 88 };
+
+/** A name in two parts where another function begins or ends it, as evenly as such names allow; or whole. */
+function partsOf(name: string, names: readonly string[]): readonly string[] {
+    const places = names.filter(one => one.length > 2 && one.length < name.length)
+        .flatMap(one => [...(name.startsWith(one) ? [one.length] : []), ...(name.endsWith(one) ? [name.length - one.length] : [])])
+        .sort((a, b) => Math.max(a, name.length - a) - Math.max(b, name.length - b));
+
+    return places.length ? [name.slice(0, places[0]), name.slice(places[0])] : [name];
+}
+
+const FUNCTION_NAMES: readonly string[] = functionsByCategory().flatMap(({ functions }) => functions.map(fn => fn.name));
+
+/** Every function that is calculated here, under its category, by name there: AVERAGE before AVERAGEIFS, in the list and in a search. */
+const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flatMap(({ category, functions }) =>
+    [...functions].sort((one, other) => (one.name < other.name ? -1 : 1)).map(fn => ({ id: fn.name, name: fn.name, says: fn.summary, hint: fn.signature, group: category, icon: CATEGORY_ICONS[category],
+        parts: partsOf(fn.name, FUNCTION_NAMES), fn })));
+
 @Component({
     selector: 'app-sheet-editor',
     standalone: true,
     imports: [CmsLoaderComponent, NgStyle, NgTemplateOutlet, CdkConnectedOverlay, CdkScrollable, CmsToolbarRowComponent, CmsToolbarEntryDirective,
-        CmsEditorStatusbarComponent, SheetToolMenuComponent, SheetTabsComponent, SheetLinkCardComponent],
+        CmsEditorStatusbarComponent, CmsSidePanelComponent, CmsSidePanelPictureDirective, SheetToolMenuComponent, SheetTabsComponent, SheetLinkCardComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     // On the HOST, not the document: the shortcut belongs to this dialog while
     // it holds focus, and a document listener would keep firing after it
@@ -526,37 +560,11 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                     </ng-template>
                     <ng-template cmsToolbarEntry="functions">
                         <span class="sheet-editor__tools">
-                            <app-sheet-tool-menu label="Functions" tip="Insert a function" [off]="!activeRef()" (closed)="functionQuery.set('')">
+                            <button class="cms-btn cms-btn-sm" type="button" title="Functions" aria-label="Functions"
+                                    [class.cms-btn-primary]="sidePanel().open" [attr.aria-pressed]="sidePanel().open"
+                                    (click)="side.toggle($event)">
                                 <span class="sheet-editor__sigma" aria-hidden="true">&#931;</span>
-                                <ng-template let-close>
-                                    <div class="sheet-editor__function-menu">
-                                        <input class="cms-input sheet-editor__function-search"
-                                               type="search"
-                                               autocomplete="off"
-                                               placeholder="Search functions"
-                                               aria-label="Search functions"
-                                               [value]="functionQuery()"
-                                               (input)="functionQuery.set($any($event.target).value)" />
-                                        <div class="sheet-editor__function-list">
-                                            @for (shelf of functionShelves(); track shelf.category) {
-                                                <div class="sheet-editor__function-shelf">{{ shelf.category }}</div>
-                                                @for (fn of shelf.functions; track fn.name) {
-                                                    <button class="sheet-editor__option sheet-editor__function"
-                                                            type="button"
-                                                            [title]="fn.signature"
-                                                            (click)="close(); insertFunction(fn)">
-                                                        <span class="sheet-editor__function-name">{{ fn.name }}</span>
-                                                        <span class="sheet-editor__function-summary">{{ fn.summary }}</span>
-                                                    </button>
-                                                }
-                                            }
-                                            @if (functionShelves().length === 0) {
-                                                <div class="sheet-editor__function-empty">No function matches “{{ functionQuery() }}”.</div>
-                                            }
-                                        </div>
-                                    </div>
-                                </ng-template>
-                            </app-sheet-tool-menu>
+                            </button>
                         </span>
                     </ng-template>
                     <ng-template cmsToolbarEntry="middle">
@@ -938,6 +946,15 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                 </div>
             }
 
+            <!-- The functions, beside the grid: a press puts one into the cell. In a file open for reading there is nowhere to put it. -->
+            <cms-side-panel #side class="sheet-editor__middle" title="Functions" searchLabel="Search functions" noneLabel="No function matches"
+                            [entries]="functions" [searchable]="true" [range]="functionsRange"
+                            [state]="readOnly() ? { open: false, mode: sidePanel().mode, width: sidePanel().width } : sidePanel()"
+                            (stateChange)="keepSidePanel($event)" (picked)="insertFunction($event.fn)" (left)="backToCell()">
+            <ng-template cmsSidePanelPicture let-one let-mode="mode">
+                @if (mode === 'icons') { <span class="sheet-editor__function-name">@for (part of one.parts; track $index) { <wbr>{{ part }}}</span> }
+                @else { <i [class]="'bi ' + one.icon"></i> }
+            </ng-template>
             <!-- Any mousedown in the grid dismisses an open filter menu. The
                  menu itself stops propagation, so a click INSIDE it survives —
                  the same guard the formula helper uses one cell over. -->
@@ -1440,6 +1457,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                     }
                 }
             </div>
+            </cms-side-panel>
 
             @if (hiddenRowCount() > 0) {
                 <div class="sheet-editor__narrow-line" data-test="rows-hidden">{{ rowsHiddenLine() }}</div>
@@ -1553,6 +1571,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
 
         /* min-height:0 lets the flex item shrink so the grid scrolls inside it
            rather than pushing the dialog taller than the viewport. */
+        .sheet-editor__middle { flex: 1 1 0; height: auto; min-height: 0; }
         .sheet-editor__body { flex: 1; overflow: auto; min-height: 0; touch-action: pan-x pan-y; }
 
         /* table-layout:fixed is what makes a stored column width BINDING. Under
@@ -1956,23 +1975,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
         /* The one glyph every spreadsheet uses for this, and one no icon set
            has: a literal sigma beats a calculator that means something else. */
         .sheet-editor__sigma { font-weight: 700; font-size: 1.05em; line-height: 1; }
-        .sheet-editor__function-menu { display: flex; flex-direction: column; gap: 6px; width: min(320px, 80vw); }
-        .sheet-editor__function-search { width: 100%; }
-        /* Bounded, because the catalogue does not fit on a screen and a menu
-           that runs off the bottom is the bug the context menu already had. */
-        .sheet-editor__function-list { max-height: 320px; overflow-y: auto; }
-        .sheet-editor__function-shelf {
-            padding: 6px 8px 2px; font-size: .75rem; font-weight: 600;
-            text-transform: uppercase; letter-spacing: .04em;
-            color: var(--cms-text-muted);
-        }
-        .sheet-editor__function {
-            display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
-            text-align: left; white-space: normal;
-        }
-        .sheet-editor__function-name { font-weight: 600; font-family: var(--cms-font-mono, monospace); }
-        .sheet-editor__function-summary { font-size: .75rem; color: var(--cms-text-muted); }
-        .sheet-editor__function-empty { padding: 8px; font-size: .8125rem; color: var(--cms-text-muted); }
+        .sheet-editor__function-name { font-size: .625rem; font-weight: 600; line-height: 1.2; text-align: center; overflow-wrap: anywhere; }
     `],
 })
 export class SheetEditorDialogComponent {
@@ -5232,37 +5235,28 @@ export class SheetEditorDialogComponent {
         return width;
     }
 
-    // ---- Function catalogue ----------------------------------------------
+    // ---- Functions in the side panel -------------------------------------
     //
     // Type-ahead only serves an author who already knows the name. Nobody
     // discovers SUMIF by typing SUMIF, which is why a browsable list is a
     // different feature and not a nicer version of the same one.
 
-    /** Not kept when the list closes: opened again still filtered, it reads as a list of five functions. */
-    protected readonly functionQuery = signal('');
+    protected readonly functions = FUNCTIONS_OFFERED;
+    protected readonly functionsRange = FUNCTIONS_RANGE;
+    private readonly keeper = inject(SidePanelKeeper);
+    protected readonly sidePanel = signal<SidePanelState>(this.keeper.read('sheet', 'list'));
 
-    /**
-     * The catalogue, shelved, and narrowed by the search box.
-     *
-     * Matches on the NAME and on the summary both: an author looking for
-     * "average" finds AVERAGE, and one looking for "condition" finds the whole
-     * IF family without knowing a single one of their names -- which is the
-     * entire point of a list you can browse.
-     */
-    protected readonly functionShelves = computed(() => {
-        const query = this.functionQuery().trim().toLowerCase();
-        const shelves = functionsByCategory();
-        if ('' === query) return shelves;
+    protected keepSidePanel(state: SidePanelState): void {
+        this.sidePanel.set(state);
+        this.keeper.keep('sheet', state);
+    }
 
-        return shelves
-            .map(shelf => ({
-                category: shelf.category,
-                functions: shelf.functions.filter(fn =>
-                    fn.name.toLowerCase().includes(query)
-                    || fn.summary.toLowerCase().includes(query)),
-            }))
-            .filter(shelf => shelf.functions.length > 0);
-    });
+    /** From the panel the keys go back to the cell the cursor is on, drawn first when it was scrolled away. */
+    protected backToCell(): void {
+        this.scrollToCell(this.activeRef());
+        this.changes.detectChanges();
+        this.controlFor(this.activeRef())?.focus({ preventScroll: true });
+    }
 
     /**
      * Put a chosen function into the cell, with the caret between its brackets.
@@ -5277,6 +5271,11 @@ export class SheetEditorDialogComponent {
      * gives `=1+MAX(`, not a formula thrown away.
      */
     protected insertFunction(fn: FormulaFunction): void {
+        // A sheet nobody has pressed into yet has no cell chosen: the first one drawn takes it.
+        if ('' === this.activeRef()) {
+            this.bodyBox()?.nativeElement.querySelector<HTMLElement>('.sheet-editor__input')?.focus({ preventScroll: true });
+            this.changes.detectChanges();
+        }
         // Scrolled out of what is drawn, the cell comes back first: the function is to be seen, and goes into its text.
         if (this.isEditedAway()) this.goOnEditing();
         else if ('' !== this.activeRef() && null === this.activeInput()) {
