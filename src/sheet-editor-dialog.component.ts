@@ -3522,13 +3522,22 @@ export class SheetEditorDialogComponent {
         this.putSheet(next);
     }
 
+    /**
+     * The cursor into the first cell of a sheet that stands at its beginning, and the sheet stays there. The browser
+     * brings the caret into view with the focus, and the caret stands after the last letter: on a phone a long title
+     * would take the first columns out of sight.
+     */
+    private toFirstCell(): void {
+        this.inputFor(this.firstShownCell())?.focus({ preventScroll: true });
+    }
+
     protected selectSheet(name: string): void {
         // The cell in work is left while its own sheet is on screen. Left later, when the grid takes it off the page, it
         // would give its text to the same cell of the sheet shown next.
         const left = document.activeElement;
         if (left instanceof HTMLElement && this.bodyBox()?.nativeElement.contains(left)) {
             left.blur();
-            requestAnimationFrame(() => this.inputFor(this.firstShownCell())?.focus());
+            requestAnimationFrame(() => this.toFirstCell());
         }
 
         this.activeSheet.set(name);
@@ -7261,7 +7270,7 @@ export class SheetEditorDialogComponent {
 
         this.measureViewport();
         // The sheet opens on its first cell, ready for the keyboard, not on the sheet select.
-        if (ok) requestAnimationFrame(() => this.inputFor(this.firstShownCell())?.focus());
+        if (ok) requestAnimationFrame(() => this.toFirstCell());
 
         if (!ok) {
             this.toast.error(this.inPlace() ? 'This spreadsheet could not be read.' : 'This file is not a readable .dsheet.');

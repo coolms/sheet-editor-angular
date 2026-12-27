@@ -3491,6 +3491,25 @@ describe('SheetEditorDialogComponent', () => {
         expect(before.left, 'beside column A').toBeGreaterThanOrEqual(held.getBoundingClientRect().right - 1);
     });
 
+    it('stays at the beginning of a sheet whose title is longer than the screen, just opened and on another sheet', async () => {
+        const long = { cells: { A1: { value: 'A title that is longer than a phone is wide, so that it ends out of sight on the right' }, A2: { value: 'Jan' } }, merges: ['A1:J1'] };
+        const { fixture, settled } = await atWidth(390, { version: 1, sheets: { First: long, Second: long } });
+        const body: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body'), title = (): HTMLInputElement => cellInput(fixture, 'A1')!;
+        expect(document.activeElement, 'the cursor is in the title').toBe(title());
+        expect(title().selectionEnd, 'and the caret after its last letter').toBe(title().value.length);
+        expect(body.scrollLeft, 'opened').toBe(0);
+
+        fixture.componentInstance['selectSheet']('Second');
+        await settled();
+        expect(document.activeElement, 'the cursor is in the title of the other sheet').toBe(title());
+        expect(body.scrollLeft, 'another sheet').toBe(0);
+
+        // The control: this is what the browser does by itself.
+        title().blur();
+        title().focus();
+        expect(body.scrollLeft, 'a plain focus moves the sheet').toBeGreaterThan(20);
+    });
+
     it('opens a sheet at its start, though its title is wider than the screen', async () => {
         const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'Title' }, A2: { value: 'Jan' } }, merges: ['A1:H1'] } } });
         (fixture.nativeElement.querySelector('.sheet-editor') as HTMLElement).style.width = '390px';
