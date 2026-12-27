@@ -4777,6 +4777,24 @@ describe('SheetEditorDialogComponent', () => {
         expect(document.querySelector('[data-test="cms-side-panel"] [role=status]')?.textContent).toBe('No function matches');
     });
 
+    it('draws its tools by the one look of the toolbar row, and says which are pressed', async () => {
+        const { fixture } = await atWidth(EVERY_TOOL);
+        const row: HTMLElement = fixture.nativeElement.querySelector('cms-toolbar-row');
+        const buttons = [...row.querySelectorAll('button:not(.cms-toolbar-row__more)')], fields = [...row.querySelectorAll('input, select')];
+        expect(buttons.length).toBeGreaterThan(15);
+        expect(buttons.filter(one => !one.classList.contains('cms-tool')).map(one => one.outerHTML.slice(0, 80))).toEqual([]);
+        expect(fields.length).toBeGreaterThan(6);
+        expect(fields.filter(one => !one.matches('.cms-tool-field, .cms-tool-colour')).map(one => one.outerHTML.slice(0, 80))).toEqual([]);
+
+        const bold = (): string | null => row.querySelector('button[title="Bold"]')!.getAttribute('aria-pressed');
+        cellInput(fixture, 'C3')!.focus();
+        fixture.detectChanges();
+        expect(bold()).toBe('false');
+        row.querySelector<HTMLButtonElement>('button[title="Bold"]')!.click();
+        fixture.detectChanges();
+        expect(bold()).toBe('true');
+    });
+
     it('starts a formula in an empty cell, with the caret between the brackets', () => {
         const fixture = makeFixture();
         respondWith(SHEET);

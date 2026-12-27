@@ -13,6 +13,10 @@ predate this file would be a worse record than not having them.
 
 - **A sheet opens at its beginning on a phone also when its title is longer than the screen**: the browser brought the end of the
   title into view and the first columns were out of sight, in a workbook just opened and on another of its sheets.
+- **The toolbar looks as the text editor's does**: flat buttons without a frame, a pressed one marked by its own colour, fields
+  and colours of one height, on the same ground, and a finger's size on a phone and in the "..." menu. The look is the toolbar
+  row's of `@coolms/core-angular` (`cms-tool`), one for every editor. Bold, italic, wrap and the alignments say to a screen
+  reader whether they are pressed.
 - **The functions stand in a panel beside the sheet**, in place of the toolbar's menu: under their categories, each with what it
   does, found by a search, as tiles, a list or icons only. A press puts one at the caret and the panel stays open, so the next one
   goes inside it. The panel is `cms-side-panel` of `@coolms/core-angular`, the one every editor uses; how it was left is kept for

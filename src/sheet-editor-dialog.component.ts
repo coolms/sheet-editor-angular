@@ -353,7 +353,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                 <cms-toolbar-row class="sheet-editor__row" label="Format">
                     <ng-template cmsToolbarEntry="history">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     type="button"
                                     title="Undo (Ctrl+Z)"
                                     aria-label="Undo"
@@ -361,7 +361,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                     (click)="undo()">
                                 <i class="bi bi-arrow-counterclockwise"></i>
                             </button>
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     type="button"
                                     title="Redo (Ctrl+Y)"
                                     aria-label="Redo"
@@ -377,7 +377,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                 <!-- Per-OPTION selection, like the number format and for the same
                                      reason: a [value] binding resolves before @for has
                                      attached the options and silently falls back to ''. -->
-                                <select class="cms-input sheet-editor__font" title="Font" aria-label="Font"
+                                <select class="cms-tool-field sheet-editor__font" title="Font" aria-label="Font"
                                         [disabled]="!activeRef()"
                                         (change)="applyFamily($any($event.target).value)">
                                     @for (family of familiesOffered(); track family) {
@@ -385,7 +385,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                     }
                                 </select>
                             </label>
-                            <input class="cms-input sheet-editor__size"
+                            <input class="cms-tool-field sheet-editor__size"
                                    type="number" min="1" max="409" step="0.5"
                                    aria-label="Font size in points"
                                    [disabled]="!activeRef()"
@@ -395,16 +395,16 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                     </ng-template>
                     <ng-template cmsToolbarEntry="text">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     title="Bold"
-                                    [class.cms-btn-primary]="activeBold()"
+                                    [attr.aria-pressed]="activeBold()"
                                     [disabled]="!activeRef()"
                                     (click)="toggleBold()">
                                 <i class="bi bi-type-bold"></i>
                             </button>
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     title="Italic"
-                                    [class.cms-btn-primary]="activeItalic()"
+                                    [attr.aria-pressed]="activeItalic()"
                                     [disabled]="!activeRef()"
                                     (click)="toggleItalic()">
                                 <i class="bi bi-type-italic"></i>
@@ -415,7 +415,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
                             <label class="sheet-editor__tool" title="Text colour">
                                 <i class="bi bi-fonts"></i>
-                                <input class="sheet-editor__swatch"
+                                <input class="cms-tool-colour"
                                        type="color"
                                        aria-label="Text colour"
                                        [disabled]="!activeRef()"
@@ -424,7 +424,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                             </label>
                             <label class="sheet-editor__tool" title="Fill colour">
                                 <i class="bi bi-paint-bucket"></i>
-                                <input class="sheet-editor__swatch"
+                                <input class="cms-tool-colour"
                                        type="color"
                                        aria-label="Fill colour"
                                        [class.sheet-editor__swatch--none]="activeStyle('background') === ''"
@@ -432,7 +432,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                        [value]="activeStyle('background') || '#ffffff'"
                                        (change)="applyStyle('background', $any($event.target).value)" />
                             </label>
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     title="Clear colours"
                                     [disabled]="!activeRef()"
                                     (click)="clearColours()">
@@ -443,17 +443,17 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                     <ng-template cmsToolbarEntry="align">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
                             @for (option of alignments; track option.value) {
-                                <button class="cms-btn cms-btn-sm"
+                                <button class="cms-tool"
                                         [title]="option.label"
-                                        [class.cms-btn-primary]="activeStyle('align') === option.value"
+                                        [attr.aria-pressed]="activeStyle('align') === option.value"
                                         [disabled]="!activeRef()"
                                         (click)="applyStyle('align', option.value)">
                                     <i class="bi" [class]="option.icon"></i>
                                 </button>
                             }
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     title="Wrap text"
-                                    [class.cms-btn-primary]="activeWrap()"
+                                    [attr.aria-pressed]="activeWrap()"
                                     [disabled]="!activeRef()"
                                     (click)="toggleWrap()">
                                 <i class="bi bi-text-wrap"></i>
@@ -469,7 +469,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                      finds no match and resets to '' — which showed a
                                      hand-written currency code as "General" and would have
                                      overwritten it on the next toolbar use. -->
-                                <select class="cms-input sheet-editor__format"
+                                <select class="cms-tool-field sheet-editor__format"
                                         aria-label="Number format"
                                         title="Text (&#64;) keeps a value from becoming a number."
                                         [disabled]="!activeRef()"
@@ -500,12 +500,11 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                              which is the half a select could not show. -->
                                         <div class="sheet-editor__border-row">
                                             @for (shape of borderShapes; track shape.value) {
-                                                <button class="cms-btn cms-btn-sm"
+                                                <button class="cms-tool"
                                                         type="button"
                                                         [title]="shape.label"
                                                         [attr.aria-label]="shape.label"
                                                         [attr.aria-pressed]="borderState().preset === shape.value"
-                                                        [class.cms-btn-primary]="borderState().preset === shape.value"
                                                         (click)="applyBorders(shape.value)">
                                                     <i [class]="'bi ' + shape.icon"></i>
                                                 </button>
@@ -513,12 +512,11 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                         </div>
                                         <div class="sheet-editor__border-row">
                                             @for (side of borderSides; track side.value) {
-                                                <button class="cms-btn cms-btn-sm"
+                                                <button class="cms-tool"
                                                         type="button"
                                                         [title]="side.label"
                                                         [attr.aria-label]="side.label"
                                                         [attr.aria-pressed]="borderState().preset === side.value"
-                                                        [class.cms-btn-primary]="borderState().preset === side.value"
                                                         (click)="applyBorders(side.value)">
                                                     <i [class]="'bi ' + side.icon"></i>
                                                 </button>
@@ -529,7 +527,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                             <!-- Per-OPTION selection, not [value] on the
                                                  select: the same lesson the Format control
                                                  records one screen up. -->
-                                            <select class="cms-input sheet-editor__insert"
+                                            <select class="cms-tool-field sheet-editor__insert"
                                                     aria-label="Border line"
                                                     (change)="borderStyle.set($any($event.target).value)">
                                                 @for (line of borderLines; track line.value) {
@@ -540,7 +538,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                         </label>
                                         <label class="sheet-editor__tool">
                                             Colour
-                                            <input class="sheet-editor__swatch"
+                                            <input class="cms-tool-colour"
                                                    type="color"
                                                    aria-label="Border colour"
                                                    [value]="borderColour()"
@@ -548,8 +546,8 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                         </label>
                                 </ng-template>
                             </app-sheet-tool-menu>
-                            <button class="cms-btn cms-btn-sm"
-                                    [class.cms-btn-primary]="mergeAtActive()"
+                            <button class="cms-tool cms-tool--words"
+                                    [class.cms-tool--on]="mergeAtActive()"
                                     [disabled]="!canMerge() && !mergeAtActive()"
                                     [title]="mergeAtActive() ? 'Unmerge ' + mergeAtActive() : 'Merge ' + (selectionRange() ?? '')"
                                     (click)="toggleMerge()">
@@ -560,8 +558,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                     </ng-template>
                     <ng-template cmsToolbarEntry="functions">
                         <span class="sheet-editor__tools">
-                            <button class="cms-btn cms-btn-sm" type="button" title="Functions" aria-label="Functions"
-                                    [class.cms-btn-primary]="sidePanel().open" [attr.aria-pressed]="sidePanel().open"
+                            <button class="cms-tool" type="button" title="Functions" aria-label="Functions" [attr.aria-pressed]="sidePanel().open"
                                     (click)="side.toggle($event)">
                                 <span class="sheet-editor__sigma" aria-hidden="true">&#931;</span>
                             </button>
@@ -570,9 +567,9 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                     <ng-template cmsToolbarEntry="middle">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
                             @for (option of verticalAlignments; track option.value) {
-                                <button class="cms-btn cms-btn-sm"
+                                <button class="cms-tool"
                                         [title]="option.label"
-                                        [class.cms-btn-primary]="activeStyle('valign') === option.value"
+                                        [attr.aria-pressed]="activeStyle('valign') === option.value"
                                         [disabled]="!activeRef()"
                                         (click)="applyStyle('valign', option.value)">
                                     <i class="bi" [class]="option.icon"></i>
@@ -582,8 +579,8 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                     </ng-template>
                     <ng-template cmsToolbarEntry="data">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-btn cms-btn-sm"
-                                    [class.cms-btn-primary]="activeFilter()"
+                            <button class="cms-tool cms-tool--words"
+                                    [class.cms-tool--on]="activeFilter()"
                                     [disabled]="!canFilter()"
                                     [title]="activeFilter()
                                         ? 'Remove the filter on ' + activeFilter()
@@ -592,9 +589,9 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                 <i class="bi" [class.bi-funnel]="!activeFilter()" [class.bi-funnel-fill]="activeFilter()"></i>
                                 {{ activeFilter() ? 'Remove filter' : 'Filter' }}
                             </button>
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool cms-tool--words"
                                     type="button"
-                                    [class.cms-btn-primary]="isFrozen()"
+                                    [class.cms-tool--on]="isFrozen()"
                                     [disabled]="!activeRef() && !isFrozen()"
                                     [title]="isFrozen()
                                         ? 'Unfreeze the panes'
@@ -607,11 +604,11 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                     </ng-template>
                     <ng-template cmsToolbarEntry="find">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     type="button"
                                     title="Find and replace (Ctrl+F)"
                                     aria-label="Find and replace"
-                                    [class.cms-btn-primary]="findOpen()"
+                                    [attr.aria-pressed]="findOpen()"
                                     (click)="toggleFind()">
                                 <i class="bi bi-search"></i>
                             </button>
@@ -619,7 +616,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                     </ng-template>
                     <ng-template cmsToolbarEntry="link">
                         <span class="sheet-editor__tools sheet-editor__link-tool" (mousedown)="storeTyped()">
-                            <input class="cms-input cms-input-sm sheet-editor__link"
+                            <input class="cms-tool-field sheet-editor__link"
                                    autocorrect="off" autocapitalize="off" spellcheck="false"
                                    type="text"
                                    [title]="linkRefused()?.why ?? linkHint"
@@ -641,7 +638,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                 <!-- Resets to '' after every choice, so it reads "Form
                                      element" rather than showing a stale pick as if it
                                      were the cell's current state. -->
-                                <select class="cms-input sheet-editor__insert"
+                                <select class="cms-tool-field sheet-editor__insert"
                                         aria-label="Insert form element"
                                         [disabled]="!activeRef()"
                                         (change)="insertControl($any($event.target).value); $any($event.target).value = ''">
@@ -657,17 +654,17 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                     </ng-template>
                     <ng-template cmsToolbarEntry="rules">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     type="button"
                                     title="Colour cells by what is in them"
                                     aria-label="Conditional formatting"
-                                    [class.cms-btn-primary]="rulesOpen()"
+                                    [attr.aria-pressed]="rulesOpen()"
                                     [disabled]="!activeRef()"
                                     (click)="toggleRules()">
                                 <i class="bi bi-palette"></i>
                             </button>
-                            <button class="cms-btn cms-btn-sm"
-                                    [class.cms-btn-primary]="namesOpen()"
+                            <button class="cms-tool cms-tool--words"
+                                    [attr.aria-pressed]="namesOpen()"
                                     [title]="'Name ' + (selectionRange() ?? activeRef())
                                         + ' so a total can refer to it by name and follow it when rows are generated'"
                                     (click)="toggleNames()">
@@ -684,7 +681,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                      select above: this is a plain number input with no
                                      dynamically-added children, so nothing can attach after
                                      the binding is applied. -->
-                                <input class="cms-input sheet-editor__width"
+                                <input class="cms-tool-field sheet-editor__width"
                                        type="number" min="1" step="0.5"
                                        placeholder="auto"
                                        [attr.aria-label]="'Width of column ' + (activeColumn() || '—')"
@@ -728,13 +725,13 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                         }
                         <label class="sheet-editor__find-option">
                             Fill
-                            <input class="sheet-editor__swatch" type="color" aria-label="Rule fill"
+                            <input class="cms-tool-colour" type="color" aria-label="Rule fill"
                                    [value]="ruleBackground()"
                                    (change)="ruleBackground.set($any($event.target).value)" />
                         </label>
                         <label class="sheet-editor__find-option">
                             Text
-                            <input class="sheet-editor__swatch" type="color" aria-label="Rule text colour"
+                            <input class="cms-tool-colour" type="color" aria-label="Rule text colour"
                                    [value]="ruleColor()"
                                    (change)="ruleColor.set($any($event.target).value)" />
                         </label>
@@ -1557,7 +1554,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
 
         .sheet-editor__toolbar:not([hidden]) {
             display: flex; align-items: center; gap: 8px; flex-shrink: 0; min-width: 0;
-            padding: 2px 8px 2px 16px; border-bottom: 1px solid var(--cms-border); font-size: .8125rem;
+            padding: 0 8px; border-bottom: 1px solid var(--cms-border); background: var(--cms-bg); font-size: .8125rem;
         }
         .sheet-editor__row { flex: 1 1 auto; min-width: 0; }
         .sheet-editor__tools { display: flex; align-items: center; gap: 4px; }
@@ -1566,8 +1563,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
             font-family: 'Courier New', monospace;
         }
         .sheet-editor__tool { display: flex; align-items: center; gap: 6px; }
-        .sheet-editor__format { width: auto; padding: 2px 6px; font-size: .8125rem; }
-        .sheet-editor__width { width: 5.5rem; padding: 2px 6px; font-size: .8125rem; }
+        .sheet-editor__width { width: 5.5rem; }
 
         /* min-height:0 lets the flex item shrink so the grid scrolls inside it
            rather than pushing the dialog taller than the viewport. */
@@ -1675,17 +1671,8 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
             top: auto; left: 0; right: 0; bottom: -3px;
             width: auto; height: 6px; cursor: row-resize;
         }
-        .sheet-editor__font { width: auto; padding: 2px 6px; font-size: .8125rem; }
-        .sheet-editor__size { width: 4.5rem; padding: 2px 6px; font-size: .8125rem; }
-        /* A colour input paints its own chrome in every browser; strip it back
-           to the swatch so the toolbar reads as one row of controls. */
-        .sheet-editor__swatch {
-            width: 1.75rem; height: 1.5rem; padding: 0;
-            border: 1px solid var(--cms-border); border-radius: var(--cms-radius-sm);
-            background: none; cursor: pointer;
-        }
-        .sheet-editor__swatch::-webkit-color-swatch-wrapper { padding: 2px; }
-        .sheet-editor__swatch::-webkit-color-swatch { border: 0; border-radius: 2px; }
+        .sheet-editor__font { max-width: 8rem; }
+        .sheet-editor__size { width: 3.75rem; }
         /* A colour box cannot say "none" and would show white. */
         .sheet-editor__swatch--none::-webkit-color-swatch { opacity: 0; }
         .sheet-editor__swatch--none::-moz-color-swatch { opacity: 0; }
@@ -1882,7 +1869,6 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
         .sheet-editor__checkbox {
             position: absolute; inset: 0; margin: auto; width: 15px; height: 15px; cursor: pointer;
         }
-        .sheet-editor__insert { width: auto; padding: 2px 6px; font-size: .8125rem; }
         /* Rendered in the overlay layer and placed by it against the cell, so
            it carries no position of its own. */
         .sheet-editor__context {
@@ -1971,7 +1957,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
         .sheet-editor__border-row { display: flex; gap: 4px; }
         /* Square, because here the GLYPH is the label -- buttons sized to their
            text would be the list of words this replaced. */
-        .sheet-editor__border-row .cms-btn { width: 32px; padding: 2px 0; text-align: center; }
+        .sheet-editor__border-row .cms-tool { width: 32px; height: 32px; }
         /* The one glyph every spreadsheet uses for this, and one no icon set
            has: a literal sigma beats a calculator that means something else. */
         .sheet-editor__sigma { font-weight: 700; font-size: 1.05em; line-height: 1; }

@@ -19,9 +19,9 @@ import { FLOATING_BELOW_THEN_ABOVE } from '@coolms/ui-angular';
     imports: [NgTemplateOutlet, CdkConnectedOverlay, CdkOverlayOrigin],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-        <button #button type="button" class="cms-btn cms-btn-sm" cdkOverlayOrigin #anchor="cdkOverlayOrigin"
+        <button #button type="button" class="cms-tool cms-tool--words" cdkOverlayOrigin #anchor="cdkOverlayOrigin"
                 [title]="tip() || label()" [attr.aria-label]="label()" aria-haspopup="true" [attr.aria-expanded]="open()"
-                [class.cms-btn-primary]="open()" [disabled]="off()" (click)="toggle($event)">
+                [disabled]="off()" (click)="toggle($event)">
             <ng-content />
             <i class="bi bi-caret-down-fill" aria-hidden="true"></i>
         </button>
