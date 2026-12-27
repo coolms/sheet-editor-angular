@@ -8,16 +8,18 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
-import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, HostedSaveRefused } from '@coolms/ui-angular';
+import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, HostedSaveRefused, fileWithChanges } from '@coolms/ui-angular';
 import { drawPinchOf } from './grid-pinch';
-import { followPagePinch, type PinchCame } from '@coolms/ui-client';
+import { followPagePinch, type PinchCame, SIDE_PANEL_RANGE } from '@coolms/ui-client';
 import { Store } from '@ngxs/store';
-import { AppConfigState, FloatingMenus, isRefusal, refusalWords } from '@coolms/core-angular';
+import { AppConfigState, CmsSidePanelComponent, CmsSidePanelPictureDirective, FloatingMenus, isRefusal, refusalWords, SidePanelKeeper } from '@coolms/core-angular';
+import type { SidePanelEntry, SidePanelRange, SidePanelState } from '@coolms/ui-client';
 import { choiceKey, countsWithoutFiltered, rowsChosenAway, withoutChoices, withRowsFiltered, type FilterChoices } from './filter-choices';
 import { countsTheSame, sameRowsAway } from './formula/counted';
 import { evaluateSheet, sheetValues, withoutOldResults, withResultsKnown } from './formula/evaluate';
 import { displayValue, type CellValue } from './formula/values';
 import { functionsByCategory, type FormulaFunction } from './formula/functions';
+import type { FunctionCategory } from './formula/function-kit';
 import {
     definedNamesOf, nameProblem, scopedRange, withDefinedName, withoutDefinedName,
 } from './defined-names';
@@ -263,11 +265,43 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
     return undefined === value || 'unresolved' === value.kind ? cellToInput(cell) : displayValue(value);
 }
 
+/** A function as the side panel lists it. */
+interface OfferedFunction extends SidePanelEntry {
+    readonly icon: string;
+    /** Its name, parted where a second line may begin in the narrow column: COUNT and BLANK. */
+    readonly parts: readonly string[];
+    readonly fn: FormulaFunction;
+}
+
+const CATEGORY_ICONS: Readonly<Record<FunctionCategory, string>> = {
+    Math: 'bi-calculator', Statistical: 'bi-bar-chart', Financial: 'bi-cash-coin', Logical: 'bi-signpost-split',
+    Text: 'bi-fonts', Date: 'bi-calendar3', Lookup: 'bi-search', Info: 'bi-info-circle',
+};
+
+/** With icons only a function is its name, small and whole: many share their first letters. */
+const FUNCTIONS_RANGE: SidePanelRange = { ...SIDE_PANEL_RANGE, icons: 88 };
+
+/** A name in two parts where another function begins or ends it, as evenly as such names allow; or whole. */
+function partsOf(name: string, names: readonly string[]): readonly string[] {
+    const places = names.filter(one => one.length > 2 && one.length < name.length)
+        .flatMap(one => [...(name.startsWith(one) ? [one.length] : []), ...(name.endsWith(one) ? [name.length - one.length] : [])])
+        .sort((a, b) => Math.max(a, name.length - a) - Math.max(b, name.length - b));
+
+    return places.length ? [name.slice(0, places[0]), name.slice(places[0])] : [name];
+}
+
+const FUNCTION_NAMES: readonly string[] = functionsByCategory().flatMap(({ functions }) => functions.map(fn => fn.name));
+
+/** Every function that is calculated here, under its category, by name there: AVERAGE before AVERAGEIFS, in the list and in a search. */
+const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flatMap(({ category, functions }) =>
+    [...functions].sort((one, other) => (one.name < other.name ? -1 : 1)).map(fn => ({ id: fn.name, name: fn.name, says: fn.summary, hint: fn.signature, group: category, icon: CATEGORY_ICONS[category],
+        parts: partsOf(fn.name, FUNCTION_NAMES), fn })));
+
 @Component({
     selector: 'app-sheet-editor',
     standalone: true,
     imports: [CmsLoaderComponent, NgStyle, NgTemplateOutlet, CdkConnectedOverlay, CdkScrollable, CmsToolbarRowComponent, CmsToolbarEntryDirective,
-        CmsEditorStatusbarComponent, SheetToolMenuComponent, SheetTabsComponent, SheetLinkCardComponent],
+        CmsEditorStatusbarComponent, CmsSidePanelComponent, CmsSidePanelPictureDirective, SheetToolMenuComponent, SheetTabsComponent, SheetLinkCardComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     // On the HOST, not the document: the shortcut belongs to this dialog while
     // it holds focus, and a document listener would keep firing after it
@@ -319,7 +353,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                 <cms-toolbar-row class="sheet-editor__row" label="Format">
                     <ng-template cmsToolbarEntry="history">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     type="button"
                                     title="Undo (Ctrl+Z)"
                                     aria-label="Undo"
@@ -327,7 +361,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                     (click)="undo()">
                                 <i class="bi bi-arrow-counterclockwise"></i>
                             </button>
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     type="button"
                                     title="Redo (Ctrl+Y)"
                                     aria-label="Redo"
@@ -343,7 +377,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                 <!-- Per-OPTION selection, like the number format and for the same
                                      reason: a [value] binding resolves before @for has
                                      attached the options and silently falls back to ''. -->
-                                <select class="cms-input sheet-editor__font" title="Font" aria-label="Font"
+                                <select class="cms-tool-field sheet-editor__font" title="Font" aria-label="Font"
                                         [disabled]="!activeRef()"
                                         (change)="applyFamily($any($event.target).value)">
                                     @for (family of familiesOffered(); track family) {
@@ -351,7 +385,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                     }
                                 </select>
                             </label>
-                            <input class="cms-input sheet-editor__size"
+                            <input class="cms-tool-field sheet-editor__size"
                                    type="number" min="1" max="409" step="0.5"
                                    aria-label="Font size in points"
                                    [disabled]="!activeRef()"
@@ -361,16 +395,16 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                     </ng-template>
                     <ng-template cmsToolbarEntry="text">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     title="Bold"
-                                    [class.cms-btn-primary]="activeBold()"
+                                    [attr.aria-pressed]="activeBold()"
                                     [disabled]="!activeRef()"
                                     (click)="toggleBold()">
                                 <i class="bi bi-type-bold"></i>
                             </button>
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     title="Italic"
-                                    [class.cms-btn-primary]="activeItalic()"
+                                    [attr.aria-pressed]="activeItalic()"
                                     [disabled]="!activeRef()"
                                     (click)="toggleItalic()">
                                 <i class="bi bi-type-italic"></i>
@@ -381,7 +415,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
                             <label class="sheet-editor__tool" title="Text colour">
                                 <i class="bi bi-fonts"></i>
-                                <input class="sheet-editor__swatch"
+                                <input class="cms-tool-colour"
                                        type="color"
                                        aria-label="Text colour"
                                        [disabled]="!activeRef()"
@@ -390,7 +424,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                             </label>
                             <label class="sheet-editor__tool" title="Fill colour">
                                 <i class="bi bi-paint-bucket"></i>
-                                <input class="sheet-editor__swatch"
+                                <input class="cms-tool-colour"
                                        type="color"
                                        aria-label="Fill colour"
                                        [class.sheet-editor__swatch--none]="activeStyle('background') === ''"
@@ -398,7 +432,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                        [value]="activeStyle('background') || '#ffffff'"
                                        (change)="applyStyle('background', $any($event.target).value)" />
                             </label>
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     title="Clear colours"
                                     [disabled]="!activeRef()"
                                     (click)="clearColours()">
@@ -409,17 +443,17 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                     <ng-template cmsToolbarEntry="align">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
                             @for (option of alignments; track option.value) {
-                                <button class="cms-btn cms-btn-sm"
+                                <button class="cms-tool"
                                         [title]="option.label"
-                                        [class.cms-btn-primary]="activeStyle('align') === option.value"
+                                        [attr.aria-pressed]="activeStyle('align') === option.value"
                                         [disabled]="!activeRef()"
                                         (click)="applyStyle('align', option.value)">
                                     <i class="bi" [class]="option.icon"></i>
                                 </button>
                             }
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     title="Wrap text"
-                                    [class.cms-btn-primary]="activeWrap()"
+                                    [attr.aria-pressed]="activeWrap()"
                                     [disabled]="!activeRef()"
                                     (click)="toggleWrap()">
                                 <i class="bi bi-text-wrap"></i>
@@ -435,7 +469,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                      finds no match and resets to '' — which showed a
                                      hand-written currency code as "General" and would have
                                      overwritten it on the next toolbar use. -->
-                                <select class="cms-input sheet-editor__format"
+                                <select class="cms-tool-field sheet-editor__format"
                                         aria-label="Number format"
                                         title="Text (&#64;) keeps a value from becoming a number."
                                         [disabled]="!activeRef()"
@@ -466,12 +500,11 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                              which is the half a select could not show. -->
                                         <div class="sheet-editor__border-row">
                                             @for (shape of borderShapes; track shape.value) {
-                                                <button class="cms-btn cms-btn-sm"
+                                                <button class="cms-tool"
                                                         type="button"
                                                         [title]="shape.label"
                                                         [attr.aria-label]="shape.label"
                                                         [attr.aria-pressed]="borderState().preset === shape.value"
-                                                        [class.cms-btn-primary]="borderState().preset === shape.value"
                                                         (click)="applyBorders(shape.value)">
                                                     <i [class]="'bi ' + shape.icon"></i>
                                                 </button>
@@ -479,12 +512,11 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                         </div>
                                         <div class="sheet-editor__border-row">
                                             @for (side of borderSides; track side.value) {
-                                                <button class="cms-btn cms-btn-sm"
+                                                <button class="cms-tool"
                                                         type="button"
                                                         [title]="side.label"
                                                         [attr.aria-label]="side.label"
                                                         [attr.aria-pressed]="borderState().preset === side.value"
-                                                        [class.cms-btn-primary]="borderState().preset === side.value"
                                                         (click)="applyBorders(side.value)">
                                                     <i [class]="'bi ' + side.icon"></i>
                                                 </button>
@@ -495,7 +527,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                             <!-- Per-OPTION selection, not [value] on the
                                                  select: the same lesson the Format control
                                                  records one screen up. -->
-                                            <select class="cms-input sheet-editor__insert"
+                                            <select class="cms-tool-field sheet-editor__insert"
                                                     aria-label="Border line"
                                                     (change)="borderStyle.set($any($event.target).value)">
                                                 @for (line of borderLines; track line.value) {
@@ -506,7 +538,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                         </label>
                                         <label class="sheet-editor__tool">
                                             Colour
-                                            <input class="sheet-editor__swatch"
+                                            <input class="cms-tool-colour"
                                                    type="color"
                                                    aria-label="Border colour"
                                                    [value]="borderColour()"
@@ -514,8 +546,8 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                         </label>
                                 </ng-template>
                             </app-sheet-tool-menu>
-                            <button class="cms-btn cms-btn-sm"
-                                    [class.cms-btn-primary]="mergeAtActive()"
+                            <button class="cms-tool cms-tool--words"
+                                    [class.cms-tool--on]="mergeAtActive()"
                                     [disabled]="!canMerge() && !mergeAtActive()"
                                     [title]="mergeAtActive() ? 'Unmerge ' + mergeAtActive() : 'Merge ' + (selectionRange() ?? '')"
                                     (click)="toggleMerge()">
@@ -526,45 +558,18 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                     </ng-template>
                     <ng-template cmsToolbarEntry="functions">
                         <span class="sheet-editor__tools">
-                            <app-sheet-tool-menu label="Functions" tip="Insert a function" [off]="!activeRef()" (closed)="functionQuery.set('')">
+                            <button class="cms-tool" type="button" title="Functions" aria-label="Functions" [attr.aria-pressed]="sidePanel().open"
+                                    (click)="side.toggle($event)">
                                 <span class="sheet-editor__sigma" aria-hidden="true">&#931;</span>
-                                <ng-template let-close>
-                                    <div class="sheet-editor__function-menu">
-                                        <input class="cms-input sheet-editor__function-search"
-                                               type="search"
-                                               autocomplete="off"
-                                               placeholder="Search functions"
-                                               aria-label="Search functions"
-                                               [value]="functionQuery()"
-                                               (input)="functionQuery.set($any($event.target).value)" />
-                                        <div class="sheet-editor__function-list">
-                                            @for (shelf of functionShelves(); track shelf.category) {
-                                                <div class="sheet-editor__function-shelf">{{ shelf.category }}</div>
-                                                @for (fn of shelf.functions; track fn.name) {
-                                                    <button class="sheet-editor__option sheet-editor__function"
-                                                            type="button"
-                                                            [title]="fn.signature"
-                                                            (click)="close(); insertFunction(fn)">
-                                                        <span class="sheet-editor__function-name">{{ fn.name }}</span>
-                                                        <span class="sheet-editor__function-summary">{{ fn.summary }}</span>
-                                                    </button>
-                                                }
-                                            }
-                                            @if (functionShelves().length === 0) {
-                                                <div class="sheet-editor__function-empty">No function matches “{{ functionQuery() }}”.</div>
-                                            }
-                                        </div>
-                                    </div>
-                                </ng-template>
-                            </app-sheet-tool-menu>
+                            </button>
                         </span>
                     </ng-template>
                     <ng-template cmsToolbarEntry="middle">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
                             @for (option of verticalAlignments; track option.value) {
-                                <button class="cms-btn cms-btn-sm"
+                                <button class="cms-tool"
                                         [title]="option.label"
-                                        [class.cms-btn-primary]="activeStyle('valign') === option.value"
+                                        [attr.aria-pressed]="activeStyle('valign') === option.value"
                                         [disabled]="!activeRef()"
                                         (click)="applyStyle('valign', option.value)">
                                     <i class="bi" [class]="option.icon"></i>
@@ -574,8 +579,8 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                     </ng-template>
                     <ng-template cmsToolbarEntry="data">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-btn cms-btn-sm"
-                                    [class.cms-btn-primary]="activeFilter()"
+                            <button class="cms-tool cms-tool--words"
+                                    [class.cms-tool--on]="activeFilter()"
                                     [disabled]="!canFilter()"
                                     [title]="activeFilter()
                                         ? 'Remove the filter on ' + activeFilter()
@@ -584,9 +589,9 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                 <i class="bi" [class.bi-funnel]="!activeFilter()" [class.bi-funnel-fill]="activeFilter()"></i>
                                 {{ activeFilter() ? 'Remove filter' : 'Filter' }}
                             </button>
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool cms-tool--words"
                                     type="button"
-                                    [class.cms-btn-primary]="isFrozen()"
+                                    [class.cms-tool--on]="isFrozen()"
                                     [disabled]="!activeRef() && !isFrozen()"
                                     [title]="isFrozen()
                                         ? 'Unfreeze the panes'
@@ -599,11 +604,11 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                     </ng-template>
                     <ng-template cmsToolbarEntry="find">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     type="button"
                                     title="Find and replace (Ctrl+F)"
                                     aria-label="Find and replace"
-                                    [class.cms-btn-primary]="findOpen()"
+                                    [attr.aria-pressed]="findOpen()"
                                     (click)="toggleFind()">
                                 <i class="bi bi-search"></i>
                             </button>
@@ -611,7 +616,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                     </ng-template>
                     <ng-template cmsToolbarEntry="link">
                         <span class="sheet-editor__tools sheet-editor__link-tool" (mousedown)="storeTyped()">
-                            <input class="cms-input cms-input-sm sheet-editor__link"
+                            <input class="cms-tool-field sheet-editor__link"
                                    autocorrect="off" autocapitalize="off" spellcheck="false"
                                    type="text"
                                    [title]="linkRefused()?.why ?? linkHint"
@@ -633,7 +638,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                 <!-- Resets to '' after every choice, so it reads "Form
                                      element" rather than showing a stale pick as if it
                                      were the cell's current state. -->
-                                <select class="cms-input sheet-editor__insert"
+                                <select class="cms-tool-field sheet-editor__insert"
                                         aria-label="Insert form element"
                                         [disabled]="!activeRef()"
                                         (change)="insertControl($any($event.target).value); $any($event.target).value = ''">
@@ -649,17 +654,17 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                     </ng-template>
                     <ng-template cmsToolbarEntry="rules">
                         <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-btn cms-btn-sm"
+                            <button class="cms-tool"
                                     type="button"
                                     title="Colour cells by what is in them"
                                     aria-label="Conditional formatting"
-                                    [class.cms-btn-primary]="rulesOpen()"
+                                    [attr.aria-pressed]="rulesOpen()"
                                     [disabled]="!activeRef()"
                                     (click)="toggleRules()">
                                 <i class="bi bi-palette"></i>
                             </button>
-                            <button class="cms-btn cms-btn-sm"
-                                    [class.cms-btn-primary]="namesOpen()"
+                            <button class="cms-tool cms-tool--words"
+                                    [attr.aria-pressed]="namesOpen()"
                                     [title]="'Name ' + (selectionRange() ?? activeRef())
                                         + ' so a total can refer to it by name and follow it when rows are generated'"
                                     (click)="toggleNames()">
@@ -676,7 +681,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                                      select above: this is a plain number input with no
                                      dynamically-added children, so nothing can attach after
                                      the binding is applied. -->
-                                <input class="cms-input sheet-editor__width"
+                                <input class="cms-tool-field sheet-editor__width"
                                        type="number" min="1" step="0.5"
                                        placeholder="auto"
                                        [attr.aria-label]="'Width of column ' + (activeColumn() || '—')"
@@ -720,13 +725,13 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                         }
                         <label class="sheet-editor__find-option">
                             Fill
-                            <input class="sheet-editor__swatch" type="color" aria-label="Rule fill"
+                            <input class="cms-tool-colour" type="color" aria-label="Rule fill"
                                    [value]="ruleBackground()"
                                    (change)="ruleBackground.set($any($event.target).value)" />
                         </label>
                         <label class="sheet-editor__find-option">
                             Text
-                            <input class="sheet-editor__swatch" type="color" aria-label="Rule text colour"
+                            <input class="cms-tool-colour" type="color" aria-label="Rule text colour"
                                    [value]="ruleColor()"
                                    (change)="ruleColor.set($any($event.target).value)" />
                         </label>
@@ -881,7 +886,8 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                 </div>
             }
 
-            @if (notice(); as n) {
+            <!-- Of a file with an address of its own the page says it, and what is left to do: no copy can be laid beside it. -->
+            @if (address === null && notice(); as n) {
                 <div class="sheet-editor__notice" role="alert">
                     <i class="bi bi-exclamation-triangle"></i>
                     <span>
@@ -937,6 +943,15 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                 </div>
             }
 
+            <!-- The functions, beside the grid: a press puts one into the cell. In a file open for reading there is nowhere to put it. -->
+            <cms-side-panel #side class="sheet-editor__middle" title="Functions" searchLabel="Search functions" noneLabel="No function matches"
+                            [entries]="functions" [searchable]="true" [range]="functionsRange"
+                            [state]="readOnly() ? { open: false, mode: sidePanel().mode, width: sidePanel().width } : sidePanel()"
+                            (stateChange)="keepSidePanel($event)" (picked)="insertFunction($event.fn)" (left)="backToCell()">
+            <ng-template cmsSidePanelPicture let-one let-mode="mode">
+                @if (mode === 'icons') { <span class="sheet-editor__function-name">@for (part of one.parts; track $index) { <wbr>{{ part }}}</span> }
+                @else { <i [class]="'bi ' + one.icon"></i> }
+            </ng-template>
             <!-- Any mousedown in the grid dismisses an open filter menu. The
                  menu itself stops propagation, so a click INSIDE it survives —
                  the same guard the formula helper uses one cell over. -->
@@ -1439,6 +1454,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                     }
                 }
             </div>
+            </cms-side-panel>
 
             @if (hiddenRowCount() > 0) {
                 <div class="sheet-editor__narrow-line" data-test="rows-hidden">{{ rowsHiddenLine() }}</div>
@@ -1538,7 +1554,7 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
 
         .sheet-editor__toolbar:not([hidden]) {
             display: flex; align-items: center; gap: 8px; flex-shrink: 0; min-width: 0;
-            padding: 2px 8px 2px 16px; border-bottom: 1px solid var(--cms-border); font-size: .8125rem;
+            padding: 0 8px; border-bottom: 1px solid var(--cms-border); background: var(--cms-bg); font-size: .8125rem;
         }
         .sheet-editor__row { flex: 1 1 auto; min-width: 0; }
         .sheet-editor__tools { display: flex; align-items: center; gap: 4px; }
@@ -1547,11 +1563,11 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
             font-family: 'Courier New', monospace;
         }
         .sheet-editor__tool { display: flex; align-items: center; gap: 6px; }
-        .sheet-editor__format { width: auto; padding: 2px 6px; font-size: .8125rem; }
-        .sheet-editor__width { width: 5.5rem; padding: 2px 6px; font-size: .8125rem; }
+        .sheet-editor__width { width: 5.5rem; }
 
         /* min-height:0 lets the flex item shrink so the grid scrolls inside it
            rather than pushing the dialog taller than the viewport. */
+        .sheet-editor__middle { flex: 1 1 0; height: auto; min-height: 0; }
         .sheet-editor__body { flex: 1; overflow: auto; min-height: 0; touch-action: pan-x pan-y; }
 
         /* table-layout:fixed is what makes a stored column width BINDING. Under
@@ -1655,17 +1671,8 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
             top: auto; left: 0; right: 0; bottom: -3px;
             width: auto; height: 6px; cursor: row-resize;
         }
-        .sheet-editor__font { width: auto; padding: 2px 6px; font-size: .8125rem; }
-        .sheet-editor__size { width: 4.5rem; padding: 2px 6px; font-size: .8125rem; }
-        /* A colour input paints its own chrome in every browser; strip it back
-           to the swatch so the toolbar reads as one row of controls. */
-        .sheet-editor__swatch {
-            width: 1.75rem; height: 1.5rem; padding: 0;
-            border: 1px solid var(--cms-border); border-radius: var(--cms-radius-sm);
-            background: none; cursor: pointer;
-        }
-        .sheet-editor__swatch::-webkit-color-swatch-wrapper { padding: 2px; }
-        .sheet-editor__swatch::-webkit-color-swatch { border: 0; border-radius: 2px; }
+        .sheet-editor__font { max-width: 8rem; }
+        .sheet-editor__size { width: 3.75rem; }
         /* A colour box cannot say "none" and would show white. */
         .sheet-editor__swatch--none::-webkit-color-swatch { opacity: 0; }
         .sheet-editor__swatch--none::-moz-color-swatch { opacity: 0; }
@@ -1862,7 +1869,6 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
         .sheet-editor__checkbox {
             position: absolute; inset: 0; margin: auto; width: 15px; height: 15px; cursor: pointer;
         }
-        .sheet-editor__insert { width: auto; padding: 2px 6px; font-size: .8125rem; }
         /* Rendered in the overlay layer and placed by it against the cell, so
            it carries no position of its own. */
         .sheet-editor__context {
@@ -1951,33 +1957,22 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
         .sheet-editor__border-row { display: flex; gap: 4px; }
         /* Square, because here the GLYPH is the label -- buttons sized to their
            text would be the list of words this replaced. */
-        .sheet-editor__border-row .cms-btn { width: 32px; padding: 2px 0; text-align: center; }
+        .sheet-editor__border-row .cms-tool { width: 32px; height: 32px; }
         /* The one glyph every spreadsheet uses for this, and one no icon set
            has: a literal sigma beats a calculator that means something else. */
         .sheet-editor__sigma { font-weight: 700; font-size: 1.05em; line-height: 1; }
-        .sheet-editor__function-menu { display: flex; flex-direction: column; gap: 6px; width: min(320px, 80vw); }
-        .sheet-editor__function-search { width: 100%; }
-        /* Bounded, because the catalogue does not fit on a screen and a menu
-           that runs off the bottom is the bug the context menu already had. */
-        .sheet-editor__function-list { max-height: 320px; overflow-y: auto; }
-        .sheet-editor__function-shelf {
-            padding: 6px 8px 2px; font-size: .75rem; font-weight: 600;
-            text-transform: uppercase; letter-spacing: .04em;
-            color: var(--cms-text-muted);
-        }
-        .sheet-editor__function {
-            display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
-            text-align: left; white-space: normal;
-        }
-        .sheet-editor__function-name { font-weight: 600; font-family: var(--cms-font-mono, monospace); }
-        .sheet-editor__function-summary { font-size: .75rem; color: var(--cms-text-muted); }
-        .sheet-editor__function-empty { padding: 8px; font-size: .8125rem; color: var(--cms-text-muted); }
+        .sheet-editor__function-name { font-size: .625rem; font-weight: 600; line-height: 1.2; text-align: center; overflow-wrap: anywhere; }
     `],
 })
 export class SheetEditorDialogComponent {
     private readonly dialogRef  = inject(DialogRef, { optional: true });
     /** The page this editor is drawn in, in place of its dialog; null when it is its own dialog. */
     protected readonly editorHost = inject(EDITOR_HOST, { optional: true });
+    /**
+     * Where the page says this workbook is read and saved, when it has no path among the person's own files (one somebody
+     * shared): then nothing here goes by the path, and nothing is offered that needs a place beside it.
+     */
+    protected readonly address = this.editorHost?.address ?? null;
     /** Read only: nothing the person does changes the document. Hosted, the host's mode says; as a dialog, never. */
     protected readonly readOnly = computed(() => (this.editorHost?.readOnly() ?? false) || this.readOnlyReason() !== null);
     /** Why the server opens this workbook read only, or null. */
@@ -5226,37 +5221,28 @@ export class SheetEditorDialogComponent {
         return width;
     }
 
-    // ---- Function catalogue ----------------------------------------------
+    // ---- Functions in the side panel -------------------------------------
     //
     // Type-ahead only serves an author who already knows the name. Nobody
     // discovers SUMIF by typing SUMIF, which is why a browsable list is a
     // different feature and not a nicer version of the same one.
 
-    /** Not kept when the list closes: opened again still filtered, it reads as a list of five functions. */
-    protected readonly functionQuery = signal('');
+    protected readonly functions = FUNCTIONS_OFFERED;
+    protected readonly functionsRange = FUNCTIONS_RANGE;
+    private readonly keeper = inject(SidePanelKeeper);
+    protected readonly sidePanel = signal<SidePanelState>(this.keeper.read('sheet', 'list'));
 
-    /**
-     * The catalogue, shelved, and narrowed by the search box.
-     *
-     * Matches on the NAME and on the summary both: an author looking for
-     * "average" finds AVERAGE, and one looking for "condition" finds the whole
-     * IF family without knowing a single one of their names -- which is the
-     * entire point of a list you can browse.
-     */
-    protected readonly functionShelves = computed(() => {
-        const query = this.functionQuery().trim().toLowerCase();
-        const shelves = functionsByCategory();
-        if ('' === query) return shelves;
+    protected keepSidePanel(state: SidePanelState): void {
+        this.sidePanel.set(state);
+        this.keeper.keep('sheet', state);
+    }
 
-        return shelves
-            .map(shelf => ({
-                category: shelf.category,
-                functions: shelf.functions.filter(fn =>
-                    fn.name.toLowerCase().includes(query)
-                    || fn.summary.toLowerCase().includes(query)),
-            }))
-            .filter(shelf => shelf.functions.length > 0);
-    });
+    /** From the panel the keys go back to the cell the cursor is on, drawn first when it was scrolled away. */
+    protected backToCell(): void {
+        this.scrollToCell(this.activeRef());
+        this.changes.detectChanges();
+        this.controlFor(this.activeRef())?.focus({ preventScroll: true });
+    }
 
     /**
      * Put a chosen function into the cell, with the caret between its brackets.
@@ -5271,6 +5257,11 @@ export class SheetEditorDialogComponent {
      * gives `=1+MAX(`, not a formula thrown away.
      */
     protected insertFunction(fn: FormulaFunction): void {
+        // A sheet nobody has pressed into yet has no cell chosen: the first one drawn takes it.
+        if ('' === this.activeRef()) {
+            this.bodyBox()?.nativeElement.querySelector<HTMLElement>('.sheet-editor__input')?.focus({ preventScroll: true });
+            this.changes.detectChanges();
+        }
         // Scrolled out of what is drawn, the cell comes back first: the function is to be seen, and goes into its text.
         if (this.isEditedAway()) this.goOnEditing();
         else if ('' !== this.activeRef() && null === this.activeInput()) {
@@ -7025,7 +7016,7 @@ export class SheetEditorDialogComponent {
      */
     async saveOver(version: string): Promise<string> {
         const doc = this.doc();
-        const url = this.inPlace() ? xlsxContentUrl(this.target().path) : this.contentUrl();
+        const url = this.address?.save ?? (this.inPlace() ? xlsxContentUrl(this.target().path) : this.contentUrl());
         if (!doc || !url) throw new HostedSaveRefused(0, null);
         const large = this.measure();
         if (large !== null) throw new HostedSaveRefused(413, large);
@@ -7041,6 +7032,16 @@ export class SheetEditorDialogComponent {
             const status = err instanceof HttpErrorResponse ? err.status : 0;
             throw new HostedSaveRefused(status, status === 412 || status === 404 ? null : refusalWords(err));
         }
+    }
+
+    /** Hosted, of a file with an address of its own: the workbook as opened at `version` with the changes made here, as a file. */
+    private async withChanges(version: string): Promise<Blob> {
+        const doc = this.doc();
+        if (doc === null || this.address === null) throw new HostedSaveRefused(0, null);
+        const large = this.measure();
+        if (large !== null) throw new HostedSaveRefused(413, large);
+
+        return fileWithChanges(this.http, this.address, version, this.toSave(doc).body);
     }
 
     /**
@@ -7070,6 +7071,7 @@ export class SheetEditorDialogComponent {
                     host.register({
                         save: version => this.saveOver(version),
                         text: () => { const doc = this.doc(); return doc ? serialiseSheetDocument(doc) : ''; },
+                        ...(this.address === null ? {} : { withChanges: (version: string) => this.withChanges(version) }),
                     });
                 }
             });
@@ -7189,12 +7191,12 @@ export class SheetEditorDialogComponent {
 
     /** Whether the file now edited is an Office spreadsheet, read and written through the xlsx endpoints. */
     protected inPlace(): boolean {
-        return isEditedAsXlsx(this.target().path);
+        return this.address !== null || isEditedAsXlsx(this.target().path);
     }
 
     /** The file now edited, by name: the dialog's title, never the full path with a home folder's id in it. */
     protected fileName(): string {
-        return this.target().path.split('/').pop() ?? this.node.name;
+        return this.address !== null ? this.node.name : this.target().path.split('/').pop() ?? this.node.name;
     }
 
     private load(): void {
@@ -7232,7 +7234,7 @@ export class SheetEditorDialogComponent {
 
     /** An Office spreadsheet's grid, its version, and what the grid cannot carry, from one read. */
     private loadInPlace(): void {
-        this.http.get<XlsxRead>(xlsxContentUrl(this.target().path))
+        this.http.get<XlsxRead>(this.address?.open ?? xlsxContentUrl(this.target().path))
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
                 next: (read) => {

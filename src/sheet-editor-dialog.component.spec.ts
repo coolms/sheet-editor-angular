@@ -284,10 +284,10 @@ describe('SheetEditorDialogComponent', () => {
                 expect(others).toEqual([]);
                 expect(document.querySelectorAll('[role="listbox"] .sheet-editor__option').length, 'the list is open').toBe(2);
                 expect(drawn(document, '[role="listbox"] .sheet-editor__option')).toEqual(['none']);
-                // Without a chosen cell there is nowhere to insert a function, and its button is off.
+                // Without a chosen cell there is no edge to rule, and its button is off.
                 cellInput(fixture, 'A1')!.focus();
                 fixture.detectChanges();
-                for (const [name, within] of [['Functions', '.sheet-tool-menu input'], ['Sheet actions', '.sheet-tabs__menu button']]) {
+                for (const [name, within] of [['Borders', '.sheet-tool-menu button'], ['Sheet actions', '.sheet-tabs__menu button']]) {
                     fixture.nativeElement.querySelector(`button[aria-label="${name}"]`).click();
                     fixture.detectChanges();
                     expect(drawn(document, within), name).toEqual(['none']);
@@ -4447,7 +4447,7 @@ describe('SheetEditorDialogComponent', () => {
         expect(said()).toBe('Search functions');
         key('Escape');
         await settled();
-        expect([document.querySelector('.sheet-tool-menu'), document.activeElement]).toEqual([null, functions]);
+        expect(said(), 'back in the cell the cursor is on').toBe(activeRef(fixture));
     });
 
     it('leaves the focus in the cell when the mouse opens a menu', async () => {
@@ -4672,12 +4672,25 @@ describe('SheetEditorDialogComponent', () => {
 
     /** One entry in the open list, by the name it shows. */
     function functionEntry(fixture: ReturnType<typeof makeFixture>, name: string): HTMLButtonElement | null {
-        const entries: HTMLButtonElement[] = Array.from(
-            document.querySelectorAll('.sheet-editor__function'));
-
-        return entries.find(e => e.querySelector('.sheet-editor__function-name')?.textContent?.trim() === name)
-            ?? null;
+        return fixture.nativeElement.querySelector(`[data-test="cms-side-panel"] [data-entry="${name}"]`);
     }
+
+    it('with icons only every function is its whole name, parted where another one begins or ends it', () => {
+        prefs.reset();
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+        openFunctions(fixture, 'C3');
+        const icons = fixture.nativeElement.querySelector('[data-test="cms-side-panel-icons"]') as HTMLButtonElement;
+        icons.click();
+        fixture.detectChanges();
+        const drawn = [...fixture.nativeElement.querySelectorAll('[data-test="cms-side-panel"] [data-entry]')] as HTMLElement[];
+        expect(drawn.length).toBeGreaterThan(50);
+        expect(drawn.map(one => one.textContent!.trim())).toEqual(drawn.map(one => one.dataset['entry']));
+        const parts = (name: string): string[] =>
+            [...functionEntry(fixture, name)!.querySelector('.sheet-editor__function-name')!.childNodes].filter(one => one.nodeType === Node.TEXT_NODE).map(one => one.textContent!.trim()).filter(Boolean);
+        expect([parts('COUNTBLANK'), parts('COUNTIFS'), parts('NETWORKDAYS'), parts('SUM')]).toEqual([['COUNT', 'BLANK'], ['COUNT', 'IFS'], ['NETWORK', 'DAYS'], ['SUM']]);
+    });
 
     /** Focus a cell and open the catalogue over it -- see {@link openBorders}. */
     function openFunctions(fixture: ReturnType<typeof makeFixture>, ref: string): void {
@@ -4700,7 +4713,7 @@ describe('SheetEditorDialogComponent', () => {
         openFunctions(fixture, 'B2');
 
         const shelves: HTMLElement[] = Array.from(
-            document.querySelectorAll('.sheet-editor__function-shelf'));
+            document.querySelectorAll('.cms-side-panel__heading'));
         expect(shelves.map(s => s.textContent!.trim())).toContain('Lookup');
         expect(functionEntry(fixture, 'SUMIF')).not.toBeNull();
         expect(functionEntry(fixture, 'VLOOKUP')).not.toBeNull();
@@ -4732,6 +4745,24 @@ describe('SheetEditorDialogComponent', () => {
         expect(functionEntry(fixture, 'VLOOKUP')).not.toBeNull();
     });
 
+    it('offers the shortest name first of those that begin alike, so a press takes the one that was meant', () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+
+        openFunctions(fixture, 'B2');
+        const search: HTMLInputElement = document.querySelector('input[aria-label="Search functions"]')!;
+        const found = (typed: string): (string | undefined)[] => {
+            search.value = typed;
+            search.dispatchEvent(new Event('input'));
+            fixture.detectChanges();
+
+            return [...document.querySelectorAll<HTMLElement>('[data-test="cms-side-panel"] [data-entry]')].slice(0, 3).map(one => one.dataset['entry']);
+        };
+        expect(found('aver')).toEqual(['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS']);
+        expect(found('sumi').slice(0, 2)).toEqual(['SUMIF', 'SUMIFS']);
+    });
+
     it('says so when nothing matches, rather than showing an empty list', () => {
         const fixture = makeFixture();
         respondWith(SHEET);
@@ -4743,7 +4774,25 @@ describe('SheetEditorDialogComponent', () => {
         search.dispatchEvent(new Event('input'));
         fixture.detectChanges();
 
-        expect(document.querySelector('.sheet-editor__function-empty')).not.toBeNull();
+        expect(document.querySelector('[data-test="cms-side-panel"] [role=status]')?.textContent).toBe('No function matches');
+    });
+
+    it('draws its tools by the one look of the toolbar row, and says which are pressed', async () => {
+        const { fixture } = await atWidth(EVERY_TOOL);
+        const row: HTMLElement = fixture.nativeElement.querySelector('cms-toolbar-row');
+        const buttons = [...row.querySelectorAll('button:not(.cms-toolbar-row__more)')], fields = [...row.querySelectorAll('input, select')];
+        expect(buttons.length).toBeGreaterThan(15);
+        expect(buttons.filter(one => !one.classList.contains('cms-tool')).map(one => one.outerHTML.slice(0, 80))).toEqual([]);
+        expect(fields.length).toBeGreaterThan(6);
+        expect(fields.filter(one => !one.matches('.cms-tool-field, .cms-tool-colour')).map(one => one.outerHTML.slice(0, 80))).toEqual([]);
+
+        const bold = (): string | null => row.querySelector('button[title="Bold"]')!.getAttribute('aria-pressed');
+        cellInput(fixture, 'C3')!.focus();
+        fixture.detectChanges();
+        expect(bold()).toBe('false');
+        row.querySelector<HTMLButtonElement>('button[title="Bold"]')!.click();
+        fixture.detectChanges();
+        expect(bold()).toBe('true');
     });
 
     it('starts a formula in an empty cell, with the caret between the brackets', () => {
@@ -4788,27 +4837,34 @@ describe('SheetEditorDialogComponent', () => {
     });
 
     /** Opening the list leaves the cell, and a formula left is a formula finished: its brackets are closed. */
-    it('goes on inside the brackets that were open, and in the middle of a formula, when the list was opened over it', () => {
-        for (const [typed, caret, expected] of [
-            ['=SUM(A1,', 8, '=SUM(A1,MAX('], ['=SUM(A1;', 8, '=SUM(A1;MAX('], ['=SUM(,A1', 5, '=SUM(MAX(,A1'],
-        ] as const) {
-            const fixture = makeFixture();
-            respondWith(SHEET);
-            fixture.detectChanges();
-            const input = typeFormula(fixture, 'C3', typed);
-            input.setSelectionRange(caret, caret);
-            // Whatever of the toolbar is pressed takes the focus; in a narrow window this button waits behind the "..." button.
-            input.blur();
-            functionsButton(fixture).click();
-            fixture.detectChanges();
-            expect(input.value, `${typed} while the list is open`).not.toBe(typed);
-            functionEntry(fixture, 'MAX')!.click();
-            fixture.detectChanges();
-            expect(input.value, typed).toBe(expected);
-            expect(input.selectionStart, typed).toBe(caret + 4);
-            fixture.destroy();
-        }
-    });
+    it.each([['with the mouse', 1], ['by a key, which gives the keys to the search', 0]] as const)(
+        'goes on inside the brackets that were open, and in the middle of a formula, when the list was opened over it %s', async (_, detail) => {
+            for (const [typed, caret, expected] of [
+                ['=SUM(A1,', 8, '=SUM(A1,MAX('], ['=SUM(A1;', 8, '=SUM(A1;MAX('], ['=SUM(,A1', 5, '=SUM(MAX(,A1'],
+            ] as const) {
+                // The round before left the list open, and so it would still be.
+                prefs.reset();
+                const fixture = makeFixture();
+                respondWith(SHEET);
+                // The first cell takes the keys a frame after the sheet is there.
+                await settled(fixture);
+                const input = typeFormula(fixture, 'C3', typed);
+                input.setSelectionRange(caret, caret);
+                // Whatever of the toolbar is pressed takes the focus; in a narrow window this button waits behind the "..." button.
+                input.blur();
+                functionsButton(fixture).dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
+                // As in a page: what the panel does once it is drawn is done before a person can press an entry.
+                await settled(fixture);
+                expect(document.activeElement === fixture.nativeElement.querySelector('[data-test="cms-side-panel-search"]'), `${typed}: the search has the keys`).toBe(0 === detail);
+                expect(input.value, `${typed} while the list is open`).not.toBe(typed);
+                functionEntry(fixture, 'MAX')!.click();
+                await settled(fixture);
+                expect(document.activeElement, `${typed}: the keys are in the cell`).toBe(input);
+                expect(input.value, typed).toBe(expected);
+                expect(input.selectionStart, typed).toBe(caret + 4);
+                fixture.destroy();
+            }
+        });
 
     it('puts the function at the caret once the cell was gone back to', () => {
         const fixture = makeFixture();
@@ -4846,21 +4902,79 @@ describe('SheetEditorDialogComponent', () => {
         expect(cellInput(fixture, 'B2')!.value).toBe('=SUM(');
     });
 
-    it('closes on Escape without closing the editor', () => {
+    it('goes back to a title longer than the screen and leaves the sheet where it stands', async () => {
+        const { fixture } = await atWidth(390, { version: 1, sheets: { S: { cells: { A1: { value: 'A title that is longer than a phone is wide, so that it ends out of sight on the right' } }, merges: ['A1:J1'] } } });
+        const title = cellInput(fixture, 'A1')!;
+        title.blur();
+        fixture.componentInstance['backToCell']();
+        expect(document.activeElement).toBe(title);
+        expect(fixture.nativeElement.querySelector('.sheet-editor__body').scrollLeft).toBe(0);
+    });
+
+    it('goes back to the cell on Escape also when it was scrolled far away, and the sheet comes back with it', async () => {
+        const { fixture, settled } = await atWidth(EVERY_TOOL);
+        openFunctions(fixture, 'A1');
+        await settled();
+        const body: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
+        body.style.flex = 'none';
+        body.style.height = '300px';
+        body.scrollTop = 10_000;
+        body.dispatchEvent(new Event('scroll'));
+        await settled();
+        expect(cellInput(fixture, 'A1'), 'the control: far away it is not drawn').toBeNull();
+
+        const entry = functionEntry(fixture, 'SUM')!;
+        entry.focus();
+        entry.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(cellInput(fixture, 'A1'), 'drawn again').not.toBeNull();
+        expect(document.activeElement, 'the keys are in the cell').toBe(cellInput(fixture, 'A1'));
+        expect(body.scrollTop).toBe(0);
+    });
+
+    it('goes back to the cell on Escape, the list left open, without closing the editor', () => {
         const fixture = makeFixture();
         respondWith(SHEET);
         fixture.detectChanges();
 
         openFunctions(fixture, 'B2');
-        const menu: HTMLElement = document.querySelector('.sheet-editor__function-menu')!;
+        const entry = functionEntry(fixture, 'SUM')!;
+        entry.focus();
         const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-        menu.dispatchEvent(escape);
+        entry.dispatchEvent(escape);
         fixture.detectChanges();
 
-        expect(document.querySelector('.sheet-editor__function-menu')).toBeNull();
-        expect(escape.defaultPrevented, 'or the CDK dialog takes it and the whole editor closes')
-            
-            .toBe(true);
+        expect(document.activeElement).toBe(cellInput(fixture, 'B2'));
+        expect(functionEntry(fixture, 'SUM')).not.toBeNull();
+        expect(escape.defaultPrevented, 'or the CDK dialog takes it and the whole editor closes').toBe(true);
+    });
+
+    /** The list stays beside the grid, so a second function goes inside the first one without opening it again. */
+    it('stays open after a function was put in, and puts the next one where the caret is', () => {
+        const fixture = makeFixture();
+        respondWith(SHEET);
+        fixture.detectChanges();
+
+        openFunctions(fixture, 'C3');
+        for (const name of ['SUM', 'MAX']) {
+            const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+            functionEntry(fixture, name)!.dispatchEvent(press);
+            expect(press.defaultPrevented, 'the cell keeps its caret').toBe(true);
+            functionEntry(fixture, name)!.click();
+            fixture.detectChanges();
+        }
+        expect(cellInput(fixture, 'C3')!.value).toBe('=SUM(MAX(');
+    });
+
+    it('puts a function into the first cell of a sheet nobody has pressed into yet', () => {
+        const fixture = makeFixture();
+        respondWith({ version: 1, sheets: { S: { cells: {} } } });
+        fixture.detectChanges();
+        functionsButton(fixture).click();
+        fixture.detectChanges();
+        functionEntry(fixture, 'NA')!.click();
+        fixture.detectChanges();
+
+        expect([activeRef(fixture), cellInput(fixture, 'A1')!.value]).toEqual(['A1', '=NA()']);
     });
 
     // ---- Number formats ----------------------------------------------------
@@ -6182,19 +6296,19 @@ describe('SheetEditorDialogComponent', () => {
 
         it('brings the cell back for a function chosen from the list', async () => {
             const choose = (fixture: ReturnType<typeof makeFixture>): void => {
-                functionsButton(fixture).focus();
-                functionsButton(fixture).click();
-                fixture.detectChanges();
                 functionEntry(fixture, 'MAX')!.click();
                 fixture.detectChanges();
             };
             const open = await editedAway('=B3+C1', 4);
+            functionsButton(open).focus();
+            functionsButton(open).click();
+            open.detectChanges();
             choose(open);
             expect(cellInput(open, 'B2')?.value, 'at the caret').toBe('=B3+MAX(C1');
 
             const selected = await away();
             choose(selected);
-            expect(cellInput(selected, 'B2')?.value, 'one that is only selected').toBe('=MAX(');
+            expect(cellInput(selected, 'B2')?.value, 'one that is only selected, the list open as it was left').toBe('=MAX(');
         });
 
         it('drops the outlines of the formula when a header is pressed', async () => {

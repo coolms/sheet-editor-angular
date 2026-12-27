@@ -80,7 +80,8 @@ function typedOutside(cell: HTMLElement): boolean {
             display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
         }
         button { flex: none; white-space: nowrap; }
-        @media (pointer: coarse) { button { min-height: var(--cms-touch-target-min); } }
+        /* By both its classes: the theme gives a small button its height by them, and a weaker rule would lose to it. */
+        @media (pointer: coarse) { .sheet-link-card .cms-btn.cms-btn-sm { min-height: var(--cms-touch-target-min); } }
     `],
 })
 export class SheetLinkCardComponent {
