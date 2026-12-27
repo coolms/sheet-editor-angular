@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, inject, input, NgZone, output, signal, untracked } from '@angular/core';
 import { CdkConnectedOverlay } from '@angular/cdk/overlay';
+import { FloatingMenus } from '@coolms/core-angular';
 import { FLOATING_BELOW_THEN_ABOVE } from '@coolms/ui-angular';
 import { hostToSay, saidAddress, type LinkTarget } from './cell-links';
 
@@ -15,12 +16,22 @@ const OPENS_MS = 400;
 /** And is this long away from both the cell and the card before it goes: long enough to get from one to the other. */
 const CLOSES_MS = 300;
 
+/** Whether the keys are in a field that is not a cell of this one's sheet. */
+function typedOutside(cell: HTMLElement): boolean {
+    const field = document.activeElement?.closest('input, select, textarea, [contenteditable="true"]') ?? null;
+
+    return field !== null && cell.closest('table')?.contains(field) !== true;
+}
+
 /**
  * The card under a cell with a link: the address, and a button that opens it. In a workbook that is edited a click selects
  * the cell, so this is where a person sees where the link leads, and how a phone, which has no Ctrl key, follows it.
  *
  * One card for the whole sheet. The sheet says what the mouse is over and what a finger pressed; whether a card is shown
  * is decided here. It takes no focus: the keys stay with the cell.
+ *
+ * It is the app's one floating menu while it is shown. The mouse brings none while something is typed in a field outside
+ * the sheet: that field may stand in a menu, which the card would close with what was typed.
  */
 @Component({
     selector: 'app-sheet-link-card',
@@ -90,6 +101,7 @@ export class SheetLinkCardComponent {
         return cell === null ? null : hostToSay(cell.target);
     });
     protected readonly positions = FLOATING_BELOW_THEN_ABOVE;
+    protected readonly floating = inject(FloatingMenus).track(() => this.cell() !== null, () => this.close());
 
     private readonly zone = inject(NgZone);
     private timer: ReturnType<typeof setTimeout> | null = null;
@@ -105,7 +117,7 @@ export class SheetLinkCardComponent {
     over(cell: LinkedCell | null): void {
         const shown = this.cell();
         if (cell !== null && cell.origin === shown?.origin) this.wait(null);
-        else if (cell !== null) this.wait(() => this.show(cell), OPENS_MS);
+        else if (cell !== null) this.wait(() => { if (!typedOutside(cell.origin)) this.show(cell); }, OPENS_MS);
         else if (shown !== null) this.wait(() => this.close(), CLOSES_MS);
         else this.wait(null);
     }
