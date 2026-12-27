@@ -13,6 +13,9 @@ predate this file would be a worse record than not having them.
 
 - **A sheet opens at its beginning on a phone also when its title is longer than the screen**: the browser brought the end of the
   title into view and the first columns were out of sight, in a workbook just opened and on another of its sheets.
+- **A workbook can be read and saved at an address its page names** (`EditorHost.address`), for a file somebody shared,
+  which has no path among the person's own. No copy is offered of one, since there is no place beside it; the page can
+  ask for the workbook with the changes made in it as a file.
 - **A small card under a cell with a link says where it leads and opens it**, in a new tab: where the mouse rests on the cell,
   and on a phone, which could not follow a link by a press at all, by a tap. It closes when a menu opens, and the mouse brings
   none while something is typed in a field outside the sheet.

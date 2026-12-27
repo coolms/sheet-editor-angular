@@ -8,7 +8,7 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
-import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, HostedSaveRefused } from '@coolms/ui-angular';
+import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, HostedSaveRefused, fileWithChanges } from '@coolms/ui-angular';
 import { drawPinchOf } from './grid-pinch';
 import { followPagePinch, type PinchCame } from '@coolms/ui-client';
 import { Store } from '@ngxs/store';
@@ -881,7 +881,8 @@ function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<
                 </div>
             }
 
-            @if (notice(); as n) {
+            <!-- Of a file with an address of its own the page says it, and what is left to do: no copy can be laid beside it. -->
+            @if (address === null && notice(); as n) {
                 <div class="sheet-editor__notice" role="alert">
                     <i class="bi bi-exclamation-triangle"></i>
                     <span>
@@ -1978,6 +1979,11 @@ export class SheetEditorDialogComponent {
     private readonly dialogRef  = inject(DialogRef, { optional: true });
     /** The page this editor is drawn in, in place of its dialog; null when it is its own dialog. */
     protected readonly editorHost = inject(EDITOR_HOST, { optional: true });
+    /**
+     * Where the page says this workbook is read and saved, when it has no path among the person's own files (one somebody
+     * shared): then nothing here goes by the path, and nothing is offered that needs a place beside it.
+     */
+    protected readonly address = this.editorHost?.address ?? null;
     /** Read only: nothing the person does changes the document. Hosted, the host's mode says; as a dialog, never. */
     protected readonly readOnly = computed(() => (this.editorHost?.readOnly() ?? false) || this.readOnlyReason() !== null);
     /** Why the server opens this workbook read only, or null. */
@@ -7025,7 +7031,7 @@ export class SheetEditorDialogComponent {
      */
     async saveOver(version: string): Promise<string> {
         const doc = this.doc();
-        const url = this.inPlace() ? xlsxContentUrl(this.target().path) : this.contentUrl();
+        const url = this.address?.save ?? (this.inPlace() ? xlsxContentUrl(this.target().path) : this.contentUrl());
         if (!doc || !url) throw new HostedSaveRefused(0, null);
         const large = this.measure();
         if (large !== null) throw new HostedSaveRefused(413, large);
@@ -7041,6 +7047,16 @@ export class SheetEditorDialogComponent {
             const status = err instanceof HttpErrorResponse ? err.status : 0;
             throw new HostedSaveRefused(status, status === 412 || status === 404 ? null : refusalWords(err));
         }
+    }
+
+    /** Hosted, of a file with an address of its own: the workbook as opened at `version` with the changes made here, as a file. */
+    private async withChanges(version: string): Promise<Blob> {
+        const doc = this.doc();
+        if (doc === null || this.address === null) throw new HostedSaveRefused(0, null);
+        const large = this.measure();
+        if (large !== null) throw new HostedSaveRefused(413, large);
+
+        return fileWithChanges(this.http, this.address, version, this.toSave(doc).body);
     }
 
     /**
@@ -7070,6 +7086,7 @@ export class SheetEditorDialogComponent {
                     host.register({
                         save: version => this.saveOver(version),
                         text: () => { const doc = this.doc(); return doc ? serialiseSheetDocument(doc) : ''; },
+                        ...(this.address === null ? {} : { withChanges: (version: string) => this.withChanges(version) }),
                     });
                 }
             });
@@ -7189,12 +7206,12 @@ export class SheetEditorDialogComponent {
 
     /** Whether the file now edited is an Office spreadsheet, read and written through the xlsx endpoints. */
     protected inPlace(): boolean {
-        return isEditedAsXlsx(this.target().path);
+        return this.address !== null || isEditedAsXlsx(this.target().path);
     }
 
     /** The file now edited, by name: the dialog's title, never the full path with a home folder's id in it. */
     protected fileName(): string {
-        return this.target().path.split('/').pop() ?? this.node.name;
+        return this.address !== null ? this.node.name : this.target().path.split('/').pop() ?? this.node.name;
     }
 
     private load(): void {
@@ -7232,7 +7249,7 @@ export class SheetEditorDialogComponent {
 
     /** An Office spreadsheet's grid, its version, and what the grid cannot carry, from one read. */
     private loadInPlace(): void {
-        this.http.get<XlsxRead>(xlsxContentUrl(this.target().path))
+        this.http.get<XlsxRead>(this.address?.open ?? xlsxContentUrl(this.target().path))
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
                 next: (read) => {

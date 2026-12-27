@@ -1,11 +1,14 @@
 import { vi } from 'vitest';
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
-import { ConfirmDialogService, NativeDialogService, ToastService } from '@coolms/ui-angular';
+import {
+    ConfirmDialogService, EDITOR_HOST, HostedSaveRefused, NativeDialogService, ToastService, type HostedEditor, type HostedFileAddress,
+} from '@coolms/ui-angular';
 import type { SheetCellDto } from './sheet-document.model';
 import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
 import { isAboutSize, tooLargeToSave } from './workbook-size';
@@ -118,6 +121,79 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
         it('says nothing where the read names no limit', () => {
             expect(tooLargeToSave(book(cells(700)), { bytes: null, cells: null })).toBeNull();
+        });
+    });
+
+    describe('in a page that names the addresses of the file', () => {
+        // As a file somebody shared: its id is all there is of a path, and its name tells what it is.
+        const ID = '/0192f0c1-7a5e-7c3d-9b1e-3f2a4d5c6b7a', AT = `/api/v1/document/xlsx/shared${ID}`;
+        const ADDRESS: HostedFileAddress = { open: AT, save: AT, withChanges: `${AT}?as=file` };
+        let httpMock: HttpTestingController;
+        let host: { readOnly: ReturnType<typeof signal<boolean>>; changed: ReturnType<typeof vi.fn>; refused: ReturnType<typeof vi.fn>; register: ReturnType<typeof vi.fn>; address?: HostedFileAddress };
+
+        function open(address: HostedFileAddress | undefined, path: string) {
+            host = { readOnly: signal(false), changed: vi.fn(), refused: vi.fn(), register: vi.fn(), ...(address ? { address } : {}) };
+            TestBed.configureTestingModule({
+                imports: [HttpClientTestingModule, SheetEditorDialogComponent, NgxsModule.forRoot([AppConfigState])],
+                providers: [
+                    { provide: DIALOG_DATA, useValue: { node: { path, name: 'Budget.xlsx', mimeType: XLSX_MIME } } },
+                    { provide: EDITOR_HOST, useValue: host },
+                    { provide: UserPreferencesService, useValue: { getPageState: () => null, setPageState: (): void => {} } },
+                ],
+            });
+            httpMock = TestBed.inject(HttpTestingController);
+            const fixture = TestBed.createComponent(SheetEditorDialogComponent);
+            fixture.detectChanges();
+
+            return fixture;
+        }
+
+        const READ = { sheet: { version: 1, sheets: { S: { cells: { A1: { value: 'a' } } } } }, contentHash: 'v1', source: 'package', losses: [] };
+        const given = (): HostedEditor => host.register.mock.calls[0]![0] as HostedEditor;
+
+        afterEach(() => httpMock.verify());
+
+        it('reads and saves it there, never by its path, and offers no copy', async () => {
+            const fixture = open(ADDRESS, ID);
+            httpMock.expectOne(r => r.method === 'GET' && r.url === AT).flush(READ);
+            fixture.detectChanges();
+            expect(host.refused).not.toHaveBeenCalled();
+            expect(given().copy).toBeUndefined();
+
+            const done = given().save('v1');
+            const save = httpMock.expectOne(r => r.method === 'PUT' && r.url === AT);
+            expect(save.request.headers.get('If-Match')).toBe('"v1"');
+            expect(save.request.body.sheet.sheets.S.cells.A1.value).toBe('a');
+            save.flush({ contentHash: 'v2' });
+            expect(await done).toBe('v2');
+        });
+
+        it('hands back the workbook with the changes as a file, over the version named, with the body of a save', async () => {
+            const fixture = open(ADDRESS, ID);
+            httpMock.expectOne(AT).flush(READ);
+            fixture.detectChanges();
+            const done = given().withChanges!('v1');
+            const asked = httpMock.expectOne(r => r.method === 'POST' && r.url === ADDRESS.withChanges);
+            expect(asked.request.headers.get('If-Match')).toBe('"v1"');
+            expect(asked.request.body.sheet.sheets.S.cells.A1.value).toBe('a');
+            asked.flush(new Blob(['PK']));
+            expect(await (await done).text()).toBe('PK');
+
+            const refused = given().withChanges!('v1').catch((err: unknown) => err);
+            httpMock.expectOne(ADDRESS.withChanges).flush(
+                new Blob([JSON.stringify({ type: '/errors/document/version-not-kept', detail: 'The version you opened is not kept any more.' })]),
+                { status: 410, statusText: 'Gone' },
+            );
+            const said = await refused as HostedSaveRefused;
+            expect(said).toBeInstanceOf(HostedSaveRefused);
+            expect([said.status, said.sentence]).toEqual([410, 'The version you opened is not kept any more.']);
+        });
+
+        it('the control: a page without addresses is asked by the path, and gets no such file', () => {
+            const fixture = open(undefined, '/docs/Budget.xlsx');
+            httpMock.expectOne('/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget.xlsx').flush(READ);
+            fixture.detectChanges();
+            expect(given().withChanges).toBeUndefined();
         });
     });
 
