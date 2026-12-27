@@ -3115,7 +3115,7 @@ describe('SheetEditorDialogComponent', () => {
         }
         expect(open).toHaveBeenCalledTimes(2);
         const title = (ref: string): string => cellInput(fixture, ref)!.closest('td')!.title;
-        expect(title('A9')).toBe('=1+1\nhttps://example.test/b\nCtrl+click to follow the link');
+        expect(title('A9'), 'where it leads the card says').toBe('=1+1');
         expect(title('A6'), 'leads nowhere, and is not hidden').toBe('javascript:alert(1)');
     });
 
@@ -3147,6 +3147,142 @@ describe('SheetEditorDialogComponent', () => {
         key('keydown', { key: 'Control', ctrlKey: true });
         expect(cursor('A1'), 'a click there ends the typing and follows nothing').not.toBe('pointer');
         key('keyup', { key: 'Control' });
+    });
+
+    describe('the card of a link', () => {
+        const card = (): HTMLElement | null => document.querySelector('[data-test="link-card"]');
+        const mouse = (target: Element, type: string, buttons = 0): boolean => target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse', buttons }));
+        const over = (target: Element): boolean => mouse(target, 'pointerover');
+        const rest = async (fixture: ReturnType<typeof makeFixture>, ms: number): Promise<void> => {
+            await new Promise(done => setTimeout(done, ms));
+            fixture.detectChanges();
+        };
+        const tap = (fixture: ReturnType<typeof makeFixture>, ref: string): void => {
+            const input = cellInput(fixture, ref)!;
+            input.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }));
+            input.focus();
+            input.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+            fixture.detectChanges();
+        };
+        const shown = async (): Promise<ReturnType<typeof makeFixture>> => {
+            const fixture = opened(LINKED);
+            await settled(fixture);
+            return fixture;
+        };
+
+        it('comes where the mouse rests on the cell, says the address, and opens it in a tab of its own', async () => {
+            const open = vi.spyOn(window, 'open').mockReturnValue(null);
+            const fixture = await shown();
+            over(cellInput(fixture, 'A1')!);
+            await rest(fixture, 100);
+            expect(card(), 'not on the way over the sheet').toBeNull();
+            await rest(fixture, 500);
+            expect(card()!.querySelector('[data-test="link-card-address"]')!.textContent).toBe('https://example.test/a');
+            expect(card()!.getBoundingClientRect().top).toBeGreaterThanOrEqual(cellInput(fixture, 'A1')!.getBoundingClientRect().bottom - 2);
+
+            card()!.querySelector<HTMLElement>('[data-test="link-card-open"]')!.click();
+            fixture.detectChanges();
+            expect(open.mock.calls).toEqual([['https://example.test/a', '_blank', 'noopener,noreferrer']]);
+            expect(card()).toBeNull();
+        });
+
+        it('stays on the way to it and goes once the mouse is away from both', async () => {
+            const fixture = await shown();
+            over(cellInput(fixture, 'A1')!);
+            await rest(fixture, 500);
+            over(cellInput(fixture, 'C1')!);
+            await rest(fixture, 100);
+            card()!.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }));
+            await rest(fixture, 500);
+            expect(card(), 'the mouse is on the card').not.toBeNull();
+            card()!.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
+            await rest(fixture, 500);
+            expect(card()).toBeNull();
+        });
+
+        it('says the address the button opens, not the one the file writes', async () => {
+            const open = vi.spyOn(window, 'open').mockReturnValue(null);
+            const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'web', link: 'https://ex\u0430mple.test/a' } } } } });
+            await settled(fixture);
+            over(cellInput(fixture, 'A1')!);
+            await rest(fixture, 500);
+            const said = card()!.querySelector('[data-test="link-card-address"]')!.textContent;
+            card()!.querySelector<HTMLElement>('[data-test="link-card-open"]')!.click();
+            expect([said, open.mock.calls[0]?.[0]]).toEqual(['https://xn--exmple-4nf.test/a', 'https://xn--exmple-4nf.test/a']);
+        });
+
+        it('shows a long host whole above the address, and opens the name before it without showing it', async () => {
+            const open = vi.spyOn(window, 'open').mockReturnValue(null);
+            const long = `example.test.${'a-long-name.'.repeat(9)}example.net`, link = `https://ann:word@${long}/x`;
+            const fixture = opened({ version: 1, sheets: { S: { cells: { A1: { value: 'web', link }, A2: { value: 'plain', link: 'https://example.test/a' } } } } });
+            await settled(fixture);
+            over(cellInput(fixture, 'A1')!);
+            await rest(fixture, 500);
+            const host = (): HTMLElement | null => card()!.querySelector<HTMLElement>('[data-test="link-card-host"]');
+            expect(host()!.textContent).toBe(long);
+            expect(card()!.textContent).not.toMatch(/ann|word/);
+            expect(host()!.getBoundingClientRect().bottom, 'it stands first')
+                .toBeLessThanOrEqual(card()!.querySelector('[data-test="link-card-address"]')!.getBoundingClientRect().top + 1);
+            card()!.querySelector<HTMLElement>('[data-test="link-card-open"]')!.click();
+            expect(open.mock.calls[0]?.[0]).toBe(link);
+            over(cellInput(fixture, 'A2')!);
+            await rest(fixture, 500);
+            expect([card()!.querySelector('[data-test="link-card-address"]')!.textContent, host()], 'the control').toEqual(['https://example.test/a', null]);
+        });
+
+        it('does not come while a button of the mouse is held, and comes once it is let go', async () => {
+            const fixture = await shown();
+            mouse(cellInput(fixture, 'C1')!, 'pointerdown', 1);
+            mouse(cellInput(fixture, 'A1')!, 'pointerover', 1);
+            await rest(fixture, 500);
+            expect(card(), 'cells are being marked').toBeNull();
+            mouse(cellInput(fixture, 'A1')!, 'pointerup');
+            await rest(fixture, 500);
+            expect(card()).not.toBeNull();
+        });
+
+        it('is shown by a tap, over a cell that stays selected, and gives way to the second tap, which edits', async () => {
+            const fixture = await shown();
+            tap(fixture, 'A2');
+            expect([card()?.textContent?.replace(/\s+/g, ' ').trim(), activeRef(fixture)]).toEqual(['Data!Z900 Go to', 'A2']);
+            tap(fixture, 'C1');
+            expect(card(), 'a cell with no link').toBeNull();
+            tap(fixture, 'A1');
+            expect(card()).not.toBeNull();
+            tap(fixture, 'A1');
+            await rest(fixture, 0);
+            expect([card(), fixture.nativeElement.querySelector('.sheet-editor--editing') !== null]).toEqual([null, true]);
+        });
+
+        it('is not there for an address none may open, in a file open for reading, under a menu, or after the sheet was left', async () => {
+            const fixture = await shown();
+            for (const ref of ['A6', 'A7']) {
+                over(cellInput(fixture, ref)!);
+                await rest(fixture, 500);
+                expect(card(), ref).toBeNull();
+            }
+            over(cellInput(fixture, 'A1')!);
+            await rest(fixture, 500);
+            expect(card(), 'the control').not.toBeNull();
+            rightClick(fixture, 'A1');
+            await rest(fixture, 0);
+            expect(card(), 'the menu has it too').toBeNull();
+            choose(fixture, 'Clear contents');
+            await settled(fixture);
+
+            over(cellInput(fixture, 'A2')!);
+            await rest(fixture, 500);
+            expect(card(), 'the control').not.toBeNull();
+            await follow(fixture, 'A2');
+            expect([sheetShown(fixture), card()]).toEqual(['Data', null]);
+
+            const read = opened(LINKED);
+            (read.componentInstance as unknown as { readOnlyReason: { set(reason: string | null): void } }).readOnlyReason.set('Open for reading.');
+            await settled(read);
+            over(cellInput(read, 'A1')!);
+            await rest(read, 500);
+            expect(card()).toBeNull();
+        });
     });
 
     it('follows a link by a plain click in a file open for reading, once, with a hand over it', async () => {
@@ -3353,6 +3489,25 @@ describe('SheetEditorDialogComponent', () => {
 
         const before = await to('D' + (row - 1));
         expect(before.left, 'beside column A').toBeGreaterThanOrEqual(held.getBoundingClientRect().right - 1);
+    });
+
+    it('stays at the beginning of a sheet whose title is longer than the screen, just opened and on another sheet', async () => {
+        const long = { cells: { A1: { value: 'A title that is longer than a phone is wide, so that it ends out of sight on the right' }, A2: { value: 'Jan' } }, merges: ['A1:J1'] };
+        const { fixture, settled } = await atWidth(390, { version: 1, sheets: { First: long, Second: long } });
+        const body: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body'), title = (): HTMLInputElement => cellInput(fixture, 'A1')!;
+        expect(document.activeElement, 'the cursor is in the title').toBe(title());
+        expect(title().selectionEnd, 'and the caret after its last letter').toBe(title().value.length);
+        expect(body.scrollLeft, 'opened').toBe(0);
+
+        fixture.componentInstance['selectSheet']('Second');
+        await settled();
+        expect(document.activeElement, 'the cursor is in the title of the other sheet').toBe(title());
+        expect(body.scrollLeft, 'another sheet').toBe(0);
+
+        // The control: this is what the browser does by itself.
+        title().blur();
+        title().focus();
+        expect(body.scrollLeft, 'a plain focus moves the sheet').toBeGreaterThan(20);
     });
 
     it('opens a sheet at its start, though its title is wider than the screen', async () => {
