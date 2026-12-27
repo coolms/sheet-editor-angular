@@ -5,7 +5,7 @@ import { TestBed } from '@angular/core/testing';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
-import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
+import { AppConfigState, FloatingMenus, UserPreferencesService } from '@coolms/core-angular';
 import { ConfirmDialogService, NativeDialogService, ToastService, UserCalendarPreferencesService } from '@coolms/ui-angular';
 import { SheetEditorDialogComponent, locationOf } from './sheet-editor-dialog.component';
 import { columnWidthFromPx, columnWidthToPx, gridExtent, indexToColumn, type SheetCellDto, type SheetDocumentDto, type SheetDto, withClearedRange } from './sheet-document.model';
@@ -3252,6 +3252,33 @@ describe('SheetEditorDialogComponent', () => {
             tap(fixture, 'A1');
             await rest(fixture, 0);
             expect([card(), fixture.nativeElement.querySelector('.sheet-editor--editing') !== null]).toEqual([null, true]);
+        });
+
+        it('is the one floating menu of the app, and does not come while a field outside the sheet has the keys', async () => {
+            const fixture = await shown(), menus = TestBed.inject(FloatingMenus);
+            let closed = 0;
+            const other = (): void => { closed += 1; };
+            menus.claim(other);
+            over(cellInput(fixture, 'A1')!);
+            await rest(fixture, 500);
+            expect([card() !== null, closed], 'the menu open before it closes').toEqual([true, 1]);
+            menus.claim(other);
+            await rest(fixture, 0);
+            expect([card(), closed], 'and it closes for the next').toEqual([null, 1]);
+
+            const field = document.body.appendChild(document.createElement('input'));
+            try {
+                field.focus();
+                over(cellInput(fixture, 'A1')!);
+                await rest(fixture, 500);
+                expect([card(), closed], 'a menu that is typed in stays').toEqual([null, 1]);
+            } finally {
+                field.remove();
+            }
+            cellInput(fixture, 'C1')!.focus();
+            over(cellInput(fixture, 'A1')!);
+            await rest(fixture, 500);
+            expect(card(), 'the keys are in the sheet').not.toBeNull();
         });
 
         it('is not there for an address none may open, in a file open for reading, under a menu, or after the sheet was left', async () => {
