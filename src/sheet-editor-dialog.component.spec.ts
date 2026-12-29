@@ -782,6 +782,20 @@ describe('SheetEditorDialogComponent', () => {
             expect(box(fixture, 'A5').getBoundingClientRect().width, 'Excel\'s own column').toBeCloseTo(64, 1);
         });
 
+        it('has the columns Excel has also where the file states no usual row height', () => {
+            const fixture = open({ cells: { A1: { value: 'x' } }, columnWidths: { B: 20 } }, { defaultFont: { family: 'Calibri', size: 11 } });
+            expect(heights(fixture, 1)).toEqual([20]);
+            expect(box(fixture, 'A1').getBoundingClientRect().width).toBeCloseTo(64, 1);
+            expect(box(fixture, 'B1').getBoundingClientRect().width, 'its own width').toBeGreaterThan(100);
+        });
+
+        it('shows as many digits of a number as the sheet\'s usual width has room for', () => {
+            const cells = { A1: { value: '12345678901' } }, more = { defaultFont: { family: 'Calibri', size: 11 } };
+            const digits = (sheet: Record<string, unknown>): string => cellInput(open(sheet, more), 'A1')!.value;
+            expect(digits({ cells, defaultColumnWidth: 20 })).toBe('12345678901');
+            expect(digits({ cells }), 'the usual column of Excel').toBe('1.23E+10');
+        });
+
         it('fits a row that states no height to what is in it, a merged cell aside', () => {
             const fixture = open({
                 cells: {

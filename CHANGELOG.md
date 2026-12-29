@@ -11,6 +11,8 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A workbook that does not state its usual row height has Excel's own column width** (64 pixels), as every other file has. Its
+  columns were drawn more than twice as wide.
 - **A sheet opens at its beginning on a phone also when its title is longer than the screen**: the browser brought the end of the
   title into view and the first columns were out of sight, in a workbook just opened and on another of its sheets.
 - **The toolbar looks as the text editor's does**: flat buttons without a frame, a pressed one marked by its own colour, fields

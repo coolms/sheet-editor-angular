@@ -2217,13 +2217,14 @@ export class SheetEditorDialogComponent {
 
     /**
      * The width of a column nothing is said about: the file's own, Excel's 64 pixels in a sheet that came from a file
-     * and states none, or the grid's.
+     * and states none, or the grid's. A file need not state its usual row height either; it always has a font.
      */
     private readonly usualColumnPx = computed(() => {
-        const sheet = this.doc()?.sheets[this.activeSheet()];
+        const doc = this.doc();
+        const sheet = doc?.sheets[this.activeSheet()];
         if (undefined !== sheet?.defaultColumnWidth) return columnWidthToPx(sheet.defaultColumnWidth);
 
-        return undefined === sheet?.defaultRowHeight
+        return undefined === sheet?.defaultRowHeight && undefined === doc?.defaultFont
             ? SheetEditorDialogComponent.DEFAULT_COL_PX
             : SheetEditorDialogComponent.WORKBOOK_COL_PX;
     });
@@ -3000,7 +3001,7 @@ export class SheetEditorDialogComponent {
         const sheet = this.doc()?.sheets[this.activeSheet()];
         const letters = /^[A-Z]+/.exec(ref)?.[0] ?? '';
         // A sheet written here is drawn wider than the workbook made of it, and the workbook is what counts.
-        const usual = undefined === sheet?.columnWidths?.[letters] && undefined === sheet?.defaultRowHeight;
+        const usual = undefined === sheet?.columnWidths?.[letters] && undefined === sheet?.defaultColumnWidth;
 
         return usual ? 8.43 : charactersIn(this.columnPx(letters));
     }
