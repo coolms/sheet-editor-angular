@@ -321,6 +321,75 @@ describe('The sheet editor edits an .xlsx in place', () => {
             httpMock.expectNone(r => r.method === 'PUT');
         });
 
+        describe('the sheet in front', () => {
+            const cells = (text: string) => ({ cells: { A1: { value: text } } });
+            const BOOK = { version: 1, sheets: { Costs: cells('c'), Rent: cells('r'), Kept: cells('k') }, sheetStates: { Kept: 'hidden' } };
+            const opened = (activeSheet?: string): ReturnType<typeof open> => {
+                const fixture = open();
+                httpMock.expectOne(READ).flush({ sheet: { ...BOOK, ...(undefined === activeSheet ? {} : { activeSheet }) }, contentHash: 'v1', source: 'part', losses: [] });
+                fixture.detectChanges();
+
+                return fixture;
+            };
+            const front = (fixture: ReturnType<typeof open>): string => fixture.nativeElement.querySelector('[role="tab"][aria-selected="true"]').textContent.trim();
+            const choose = (fixture: ReturnType<typeof open>, name: string): void => {
+                Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]')).find(tab => name === tab.textContent!.trim())!.click();
+                fixture.detectChanges();
+            };
+            const isChanged = (fixture: ReturnType<typeof open>): boolean => fixture.componentInstance['dirty']();
+            const sent = (fixture: ReturnType<typeof open>, makes: string): { activeSheet?: string } => {
+                click(fixture, 'Save');
+                const save = httpMock.expectOne(r => 'PUT' === r.method);
+                save.flush({ contentHash: makes });
+                fixture.detectChanges();
+
+                return save.request.body.sheet;
+            };
+
+            it('is the one the file names, and the first one shown where it names none that is there to be seen', () => {
+                for (const [named, seen] of [['Rent', 'Rent'], ['Costs', 'Costs'], [undefined, 'Costs'], ['Gone', 'Costs'], ['Kept', 'Costs']] as const) {
+                    const fixture = opened(named);
+                    expect(front(fixture), String(named)).toBe(seen);
+                    expect(isChanged(fixture), String(named)).toBe(false);
+                    fixture.destroy();
+                }
+            });
+
+            it('is named by a save, and choosing one is no change', () => {
+                const fixture = opened('Rent');
+                choose(fixture, 'Costs');
+                expect(isChanged(fixture)).toBe(false);
+                edit(fixture, 'mine');
+                expect(sent(fixture, 'v2').activeSheet).toBe('Costs');
+
+                choose(fixture, 'Rent');
+                expect(isChanged(fixture), 'saved, and only looked at since').toBe(false);
+                edit(fixture, 'mine too');
+                expect(sent(fixture, 'v3').activeSheet).toBe('Rent');
+            });
+
+            it('goes by its new name, and is in a copy', async () => {
+                const fixture = opened('Rent');
+                copyName = 'Lease';
+                fixture.nativeElement.querySelector('[role="tab"][aria-selected="true"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+                await new Promise(done => setTimeout(done));
+                fixture.detectChanges();
+                expect(front(fixture), 'the subject').toBe('Lease');
+                expect(sent(fixture, 'v2').activeSheet).toBe('Lease');
+
+                edit(fixture, 'mine');
+                click(fixture, 'Save');
+                httpMock.expectOne(r => 'PUT' === r.method).flush({}, { status: 412, statusText: 'no' });
+                fixture.detectChanges();
+                copyName = 'Budget (copy)';
+                fixture.componentInstance['saveAsCopy']();
+                await new Promise(done => setTimeout(done));
+                const copy = httpMock.expectOne(r => 'POST' === r.method);
+                expect(copy.request.body.sheet.activeSheet).toBe('Lease');
+                copy.flush({ contentHash: 'c1' });
+            });
+        });
+
         describe('too large to save', () => {
             const LINE = 'This workbook is too large to save here: it has 3 cells, and a save takes at most 2. Divide it into smaller workbooks.';
             const three = { version: 1, sheets: { S: { cells: { A1: { value: '1' }, A2: { value: '2' }, A3: { value: '3' } } } } };

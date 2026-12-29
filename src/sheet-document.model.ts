@@ -299,6 +299,11 @@ export interface SheetDocumentDto {
      * wherever the sheet stands.
      */
     sheetOrder?: string[];
+    /**
+     * The sheet the workbook opens on, here as in Excel; absent, the first one shown. Only in what is read and what is
+     * sent: the workbook in work does not hold it, since looking at another sheet is no change.
+     */
+    activeSheet?: string;
     /** Sheet name => how it is hidden; a sheet not named here is shown. */
     sheetStates?: Record<string, 'hidden' | 'veryHidden'>;
     /** The font of every cell that names none. */

@@ -13,6 +13,12 @@ predate this file would be a worse record than not having them.
 
 - **A workbook that does not state its usual row height has Excel's own column width** (64 pixels), as every other file has. Its
   columns were drawn more than twice as wide.
+- **A saved workbook opens on the sheet that was in front**, in Excel as here: a save names it (`activeSheet`), and a workbook
+  that names one opens on it. Looking at another sheet is no change: nothing is saved for it.
+- **Every sheet has a cell with the cursor, and comes back to where it was left**: a sheet chosen by its tab had none, so the
+  address, the formula and the tools stood empty until a cell was pressed. The first time it is the first cell shown.
+- **Zooming by the buttons or the list keeps the first row and column seen**: the view moved towards the middle of the window, so a
+  sheet at its beginning lost its first column with the first press. Ctrl with the wheel and two fingers keep the cell under them.
 - **A sheet opens at its beginning on a phone also when its title is longer than the screen**: the browser brought the end of the
   title into view and the first columns were out of sight, in a workbook just opened and on another of its sheets.
 - **The toolbar looks as the text editor's does**: flat buttons without a frame, a pressed one marked by its own colour, fields
