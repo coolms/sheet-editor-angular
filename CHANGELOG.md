@@ -11,6 +11,9 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A workbook whose save was refused can be saved as a copy from the page it is drawn in** (`HostedEditor.copy`): the edits on the
+  screen as a new file beside it, or in the folder the page names, with the pictures, charts and shapes of the version opened. The
+  page offered Reload alone, which gives the edits up.
 - **Text that runs over the empty cells beside it is seen whole in rows and columns held in place** as well, as in Excel: a title
   above a table was cut off at the end of its first cell once the rows were frozen.
 - **A workbook that states no usual sizes has Excel's own**: 64 pixels for a column and the row its font needs, a workbook made here

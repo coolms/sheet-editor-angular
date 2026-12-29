@@ -204,4 +204,62 @@ describe('SheetEditorDialogComponent -- drawn in a host page', () => {
             'This workbook is too large to save here: it has 2 cells, and a save takes at most 1. Divide it into smaller workbooks.'));
         http.expectNone(r => 'PUT' === r.method);
     });
+
+    const readXlsx = (path = '/docs/Budget.xlsx'): ComponentFixture<SheetEditorDialogComponent> => {
+        Object.assign((TestBed.inject(DIALOG_DATA) as { node: object }).node, { path, name: 'Budget.xlsx' });
+        const fixture = TestBed.createComponent(SheetEditorDialogComponent);
+        fixture.detectChanges();
+        http.expectOne(r => 'GET' === r.method).flush({
+            sheet: { version: 1, sheets: { S: { cells: { A1: { value: 'theirs' } }, origin: 's1' } } }, contentHash: 'v1', source: 'part', losses: [],
+        });
+        fixture.detectChanges();
+        return fixture;
+    };
+    const COPY = '/api/v1/document/xlsx/copy?path=%2Fdocs%2FMine.xlsx&from=%2Fdocs%2FBudget.xlsx';
+
+    it('makes a copy of what stands in the grid, over the version opened, and stays at its own file with the edits unsaved', async () => {
+        const fixture = readXlsx();
+        typeInto(fixture, 'A1', 'mine');
+        host.readOnly.set(true);
+        fixture.detectChanges();
+        const editor = registered(), done = editor.copy!('Mine');
+        expect(editor.copyNeedsOriginal, 'one is made of a file deleted meanwhile too').toBeUndefined();
+        const asked = http.expectOne(COPY);
+        expect([asked.request.method, asked.request.headers.get('If-Match')]).toEqual(['POST', '"v1"']);
+        expect(asked.request.body.sheet.sheets.S.cells.A1.value, 'the edits, and not what was read').toBe('mine');
+        expect(asked.request.body.sheet.sheets.S.was, 'a sheet of the version opened').toBeUndefined();
+        asked.flush({ path: '/docs/Mine.xlsx', contentHash: 'c1', droppedLinks: 0, unlinkedFormulas: 1 });
+        const copy = await done;
+        expect(copy.path).toBe('/docs/Mine.xlsx');
+        expect(copy.said).toEqual([expect.stringContaining('One formula or name leads to a workbook')]);
+
+        const saved = editor.save('v1');
+        const save = http.expectOne(r => r.method === 'PUT');
+        expect(save.request.url, 'still at the file it opened').toBe('/api/v1/document/xlsx/content?path=%2Fdocs%2FBudget.xlsx');
+        save.flush({ contentHash: 'v2' });
+        expect(await saved).toBe('v2');
+
+        const elsewhere = editor.copy!('Mine.xlsx', '/home/u');
+        http.expectOne('/api/v1/document/xlsx/copy?path=%2Fhome%2Fu%2FMine.xlsx&from=%2Fdocs%2FBudget.xlsx').flush({ contentHash: 'c2' });
+        expect(await elsewhere).toEqual({ path: '/home/u/Mine.xlsx', said: [] });
+    });
+
+    it('a refused copy says why, a missing folder as a sentence alone; refused for its sheets, the next is made of the sheets alone', async () => {
+        readXlsx();
+        const refused = async (type: string, status: number): Promise<[number, string | null]> => {
+            const answer = registered().copy!('Mine.xlsx').catch((err: unknown) => err);
+            http.expectOne(COPY).flush({ type, title: 'No', detail: 'The words of the server.' }, { status, statusText: 'No' });
+            const no = await answer as HostedSaveRefused;
+            expect(no).toBeInstanceOf(HostedSaveRefused);
+            return [no.status, no.sentence];
+        };
+        const said = 'The words of the server.';
+        expect(await refused('/errors/document/name-taken', 409)).toEqual([409, said]);
+        expect(await refused('/errors/document/folder-not-found', 404)).toEqual([0, said]);
+        expect(await refused('/errors/document/sheet-origin', 422)).toEqual([422, said]);
+        const again = registered().copy!('Mine.xlsx'), asked = http.expectOne(COPY);
+        expect(asked.request.body.sheet.sheets.S.was, 'a new sheet, with nothing of the version opened laid over it').toBeNull();
+        asked.flush({ path: '/docs/Mine.xlsx', contentHash: 'c1' });
+        expect((await again).path).toBe('/docs/Mine.xlsx');
+    });
 });

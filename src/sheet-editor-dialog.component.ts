@@ -8,7 +8,7 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
-import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, HostedSaveRefused, fileWithChanges } from '@coolms/ui-angular';
+import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, HostedSaveRefused, fileWithChanges, type HostedCopy } from '@coolms/ui-angular';
 import { drawPinchOf } from './grid-pinch';
 import { followPagePinch, type PinchCame, SIDE_PANEL_RANGE } from '@coolms/ui-client';
 import { Store } from '@ngxs/store';
@@ -7051,6 +7051,40 @@ export class SheetEditorDialogComponent {
         }
     }
 
+    /** Set once a copy was refused since the version opened does not have these sheets, rows or columns: the next is made of the sheets alone. */
+    private copyAlone = false;
+
+    /**
+     * Hosted: what stands in the grid as a new workbook called `name`, beside the file or in `folder`, never over a file. The
+     * server makes it with the pictures, charts and shapes of the version opened, so nothing saved since by somebody else is
+     * in it; of a file deleted since it is made of the sheets alone. This editor stays at its file with the edits unsaved: the
+     * page opens the copy. A name without the ending of the file takes it. A missing folder is a sentence with 0, since 404
+     * tells the page that the file is gone.
+     */
+    private async copyInPage(name: string, folder?: string): Promise<HostedCopy> {
+        const doc = this.doc();
+        if (doc === null) throw new HostedSaveRefused(0, null);
+        const large = tooLargeToSave(this.withOrigins(doc), this.saveLimits());
+        if (large !== null) throw new HostedSaveRefused(413, large);
+        const { path, version } = this.target();
+        const named = isEditedAsXlsx(name) ? name : `${name}${path.slice(path.lastIndexOf('.'))}`;
+        const copyPath = `${folder ?? path.slice(0, path.lastIndexOf('/'))}/${named}`;
+        const body = this.copyAlone ? { sheet: this.withFront(asNewSheets(this.withoutWhatIsOld(doc))) } : this.toSave(doc).body;
+        this.saving.set(true);
+        try {
+            const res = await firstValueFrom(this.http.post<(XlsxSaved & { path?: string }) | null>(
+                xlsxCopyUrl(copyPath, path), body, { headers: new HttpHeaders({ 'If-Match': `"${version ?? 'unknown'}"` }) },
+            ));
+            return { path: res?.path ?? copyPath, said: savedLines(res, 'copy') };
+        } catch (err: unknown) {
+            const status = err instanceof HttpErrorResponse ? err.status : 0;
+            if (status === 422 && isOriginRefused((err as HttpErrorResponse).error)) this.copyAlone = true;
+            throw new HostedSaveRefused(status === 404 ? 0 : status, refusalWords(err));
+        } finally {
+            this.saving.set(false);
+        }
+    }
+
     /** Hosted, of a file with an address of its own: the workbook as opened at `version` with the changes made here, as a file. */
     private async withChanges(version: string): Promise<Blob> {
         const doc = this.doc();
@@ -7089,6 +7123,7 @@ export class SheetEditorDialogComponent {
                         save: version => this.saveOver(version),
                         text: () => { const doc = this.doc(); return doc ? serialiseSheetDocument(doc) : ''; },
                         ...(this.address === null ? {} : { withChanges: (version: string) => this.withChanges(version) }),
+                        ...(this.address === null && this.inPlace() ? { copy: (name: string, folder?: string) => this.copyInPage(name, folder) } : {}),
                     });
                 }
             });
