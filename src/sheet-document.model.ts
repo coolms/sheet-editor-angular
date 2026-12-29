@@ -465,12 +465,15 @@ export function cellToInput(cell: SheetCellDto | undefined): string {
  *
  * `shownIn` gives the code a cell is typed in for the person at the keyboard, where that is not the one it stores;
  * `formatAt` the format of the cells a formula points at, which one without a format of its own takes after.
+ * `dateIn` reads a full date typed into a cell that has no format, which makes it a date shown in the person's own
+ * format. Only what is typed into a cell is read so: pasted and replaced text comes without it and stays as it is.
  */
 export function inputToCell(
     raw: string,
     previous: SheetCellDto | undefined,
     shownIn: ShownIn = itsOwn,
     formatAt?: FormatAt,
+    dateIn?: (text: string) => number | null,
 ): SheetCellDto | null {
     const text = raw;
 
@@ -509,9 +512,14 @@ export function inputToCell(
     // `21/08/2026`, types over it, and the cell becomes the text of a date
     // that no longer computes.
     const serial = parseDateInput(text, shownIn(kept.numberFormat));
+    const day = serial === null && isGeneral(kept.numberFormat) ? dateIn?.(text) ?? null : null;
+    if (day !== null) return { ...kept, value: String(day), numberFormat: SHORT_DATE };
 
     return { value: serial === null ? text : String(serial), ...kept };
 }
+
+/** Whether a number format says nothing about what the cell holds. */
+const isGeneral = (code: string | undefined): boolean => undefined === code || /^(general)?$/i.test(code);
 
 /** The code a stored number format is shown and typed in. */
 export type ShownIn = (code: string | undefined) => string | undefined;

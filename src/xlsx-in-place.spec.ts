@@ -12,6 +12,11 @@ import {
 import type { SheetCellDto } from './sheet-document.model';
 import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
 import { isAboutSize, tooLargeToSave } from './workbook-size';
+
+/** The person's date format and clock, which the first cell typed in asks for. */
+const CALENDAR = {
+    dateFormat: signal('yyyy-MM-dd'), dateFormatChosen: signal(true), timeFormat: signal('24h'), numberFormat: signal('comma-point'), ensureLoaded: () => of(null),
+};
 import { isEditedAsXlsx, xlsxContentUrl, xlsxLossLines, XLSX_MIME } from './xlsx-content';
 
 /**
@@ -139,7 +144,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
                     { provide: DIALOG_DATA, useValue: { node: { path, name: 'Budget.xlsx', mimeType: XLSX_MIME } } },
                     { provide: EDITOR_HOST, useValue: host },
                     { provide: UserPreferencesService, useValue: { getPageState: () => null, setPageState: (): void => {} } },
-                    { provide: UserCalendarPreferencesService, useValue: { dateFormat: signal('yyyy-MM-dd'), timeFormat: signal('24h'), numberFormat: signal('comma-point'), ensureLoaded: () => of(null) } },
+                    { provide: UserCalendarPreferencesService, useValue: CALENDAR },
                 ],
             });
             httpMock = TestBed.inject(HttpTestingController);
@@ -220,6 +225,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
                         provide: UserPreferencesService,
                         useValue: { getPageState: () => null, setPageState: (): void => {} },
                     },
+                    { provide: UserCalendarPreferencesService, useValue: CALENDAR },
                 ],
             });
             TestBed.inject(Store).reset({

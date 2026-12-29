@@ -5,8 +5,9 @@ import { signal, type WritableSignal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { DIALOG_DATA } from '@angular/cdk/dialog';
 import { NgxsModule, Store } from '@ngxs/store';
+import { of } from 'rxjs';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
-import { EDITOR_HOST, HostedSaveRefused, type HostedEditor } from '@coolms/ui-angular';
+import { EDITOR_HOST, HostedSaveRefused, UserCalendarPreferencesService, type HostedEditor } from '@coolms/ui-angular';
 import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
 
 /**
@@ -28,6 +29,7 @@ describe('SheetEditorDialogComponent -- drawn in a host page', () => {
                 { provide: DIALOG_DATA, useValue: { node: { path: '/docs/.templates/invoice.dsheet', name: 'invoice.dsheet', mimeType: 'application/x-coolms-sheet+json' } } },
                 { provide: EDITOR_HOST, useValue: host },
                 { provide: UserPreferencesService, useValue: { getPageState: () => null, setPageState: (): void => {} } },
+                { provide: UserCalendarPreferencesService, useValue: { dateFormat: signal('yyyy-MM-dd'), dateFormatChosen: signal(true), timeFormat: signal('24h'), ensureLoaded: () => of(null) } },
             ],
         });
         TestBed.inject(Store).reset({
