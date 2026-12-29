@@ -14,6 +14,11 @@ predate this file would be a worse record than not having them.
 - **A workbook whose save was refused can be saved as a copy from the page it is drawn in** (`HostedEditor.copy`): the edits on the
   screen as a new file beside it, or in the folder the page names, with the pictures, charts and shapes of the version opened. The
   page offered Reload alone, which gives the edits up.
+- **A full date typed into a cell without a format is a date**, as in Excel, and no longer text: it is stored as the workbook's
+  own date, sorts and counts as one, and is shown in the date format of the person's profile. Day, month and a year of four
+  digits, written in that format, or `2026-06-26`. `1/2`, `3-4`, a month's name, a day that does not exist, a text that begins
+  with an apostrophe, a cell formatted as text, and whatever is pasted or replaced stay as they were typed. A column without a
+  width of its own is made wide enough for the date.
 - **Text that runs over the empty cells beside it is seen whole in rows and columns held in place** as well, as in Excel: a title
   above a table was cut off at the end of its first cell once the rows were frozen.
 - **A workbook that states no usual sizes has Excel's own**: 64 pixels for a column and the row its font needs, a workbook made here

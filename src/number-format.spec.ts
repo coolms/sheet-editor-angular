@@ -8,7 +8,7 @@
  */
 import {
     codeFor, dateToSerial, editForm, fifteenDigits, followsThePerson, formatCellValue, generalValue, isDateFormat, parseDateInput,
-    serialToDate,
+    serialToDate, typedFullDate,
 } from './number-format';
 
 describe('date serials', () => {
@@ -268,6 +268,49 @@ describe('the short date of the person who looks', () => {
 
     it('keeps the code of the file where the profile gives no date format it can read', () => {
         for (const format of ['', 'yyyy', 'EEEE d MMMM y', "dd 'of' MMMM yyyy"]) expect(codeFor('mm-dd-yy', format, '24h')).toBe('mm-dd-yy');
+    });
+});
+
+describe('a full date typed where no format says one is meant', () => {
+    const june = 45103;
+    const FORMATS = { 'dd.MM.yyyy': '26.06.2023', 'dd/MM/yyyy': '26/06/2023', 'MM/dd/yyyy': '06/26/2023', 'yyyy-MM-dd': '2023-06-26', 'dd MMM yyyy': '26 Jun 2023',
+        'MMM d, yyyy': 'Jun 26, 2023' };
+
+    it('is read in the person\'s own format and in the ISO form, and in no other', () => {
+        for (const [format, own] of Object.entries(FORMATS)) {
+            for (const typed of Object.values(FORMATS)) {
+                expect(typedFullDate(typed, format), `${typed} under ${format}`).toBe(typed === own || '2023-06-26' === typed ? june : null);
+            }
+        }
+    });
+
+    it('is decided by the person\'s format where it could be two days', () => {
+        expect(serialToDate(typedFullDate('05/06/2023', 'dd/MM/yyyy')!)).toMatchObject({ year: 2023, month: 6, day: 5 });
+        expect(serialToDate(typedFullDate('05/06/2023', 'MM/dd/yyyy')!)).toMatchObject({ year: 2023, month: 5, day: 6 });
+    });
+
+    it('is read without its leading zeros, and with a space at either end', () => {
+        expect(typedFullDate('5.6.2023', 'dd.MM.yyyy')).toBe(dateToSerial(2023, 6, 5));
+        expect(typedFullDate(' 26.06.2023 ', 'dd.MM.yyyy')).toBe(june);
+    });
+
+    it('is only the ISO form while the person\'s format is not known, or is none to read by', () => {
+        for (const format of [null, '', "dd 'of' MMMM yyyy"]) {
+            expect([typedFullDate('26.06.2023', format), typedFullDate('2023-06-26', format)], String(format)).toEqual([null, june]);
+        }
+    });
+
+    it('is nothing that is not whole: a part of a date, two digits for the year, a version, a time beside it', () => {
+        const typed = ['1/2', '3-4', '26.06', '06.2023', 'June', 'Jun 2023', '26.06.23', '1.2.3', '26.06.2023 13:30', '2023-06-26 13:30', '2023-6-26', '\'26.06.2023',
+            '26.06.2023.', '26..06.2023', '26,06,2023', ''];
+        for (const one of typed) expect(typedFullDate(one, 'dd.MM.yyyy'), one).toBeNull();
+    });
+
+    it('is no day that does not exist', () => {
+        for (const one of ['31.02.2026', '29.02.2026', '29.02.1900', '00.01.2026', '01.13.2026', '01.01.1899', '2026-02-31']) {
+            expect(typedFullDate(one, 'dd.MM.yyyy'), one).toBeNull();
+        }
+        expect(typedFullDate('29.02.2028', 'dd.MM.yyyy')).toBe(dateToSerial(2028, 2, 29));
     });
 });
 

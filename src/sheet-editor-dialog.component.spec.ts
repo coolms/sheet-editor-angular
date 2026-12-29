@@ -4,7 +4,7 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { NgxsModule, Store } from '@ngxs/store';
-import { of } from 'rxjs';
+import { NEVER, of } from 'rxjs';
 import { AppConfigState, FloatingMenus, UserPreferencesService } from '@coolms/core-angular';
 import { ConfirmDialogService, NativeDialogService, ToastService, UserCalendarPreferencesService } from '@coolms/ui-angular';
 import { SheetEditorDialogComponent, locationOf } from './sheet-editor-dialog.component';
@@ -36,6 +36,7 @@ const prefs = {
 /** The person's date format and clock, as their profile gives them. */
 const calendar = {
     dateFormat: signal('yyyy-MM-dd'),
+    dateFormatChosen: signal(true),
     timeFormat: signal<'12h' | '24h'>('24h'),
     ensureLoaded: vi.fn(() => of(null)),
 };
@@ -139,6 +140,7 @@ describe('SheetEditorDialogComponent', () => {
         });
         prefs.reset();
         calendar.dateFormat.set('yyyy-MM-dd');
+        calendar.dateFormatChosen.set(true);
         calendar.ensureLoaded.mockClear();
 
         // The manifest is what turns a node path into a content URL; without it
@@ -499,6 +501,89 @@ describe('SheetEditorDialogComponent', () => {
                 open({ cells: { A1: { value: '45103', numberFormat: 'dd/mm/yyyy' } } }, calibri);
                 await Promise.resolve();
                 expect(calendar.ensureLoaded).not.toHaveBeenCalled();
+            });
+
+            describe('a full date typed into a cell without a format', () => {
+                type Sheet = { cells: Record<string, { value?: string; numberFormat?: string }>; columnWidths?: Record<string, number> };
+                const sheetOf = (fixture: ReturnType<typeof makeFixture>): Sheet =>
+                    (fixture.componentInstance as unknown as { doc(): { sheets: { S: Sheet } } }).doc().sheets.S;
+                /** Types into each cell in turn, once the person's format is told, and leaves the last one. */
+                const typed = async (fixture: ReturnType<typeof makeFixture>, cells: Record<string, string>): Promise<Sheet> => {
+                    for (const [ref, text] of Object.entries(cells)) {
+                        const input = go(fixture, ref);
+                        input.dispatchEvent(new Event('input'));
+                        await Promise.resolve();
+                        typeInto(fixture, input, text);
+                    }
+                    go(fixture, 'A1');
+
+                    return sheetOf(fixture);
+                };
+
+                it('is stored as a date and shown in the person\'s format', async () => {
+                    calendar.dateFormat.set('dd.MM.yyyy');
+                    const fixture = open(purchases(), calibri);
+                    const { cells } = await typed(fixture, { A6: '5.6.2023', A7: '2023-06-26' });
+                    expect([cells['A6'], cells['A7']]).toEqual([dateToSerial(2023, 6, 5), 45103].map(serial => ({ value: String(serial), numberFormat: 'mm-dd-yy' })));
+                    expect(['A6', 'A7'].map(ref => cellInput(fixture, ref)!.value)).toEqual(['05.06.2023', '26.06.2023']);
+                    expect(look(fixture, 'A6').textAlign, 'on the right, as a date').toBe('right');
+
+                    calendar.dateFormat.set('MM/dd/yyyy');
+                    fixture.detectChanges();
+                    expect(cellInput(fixture, 'A6')!.value, 'another person sees their own').toBe('06/05/2023');
+                });
+
+                it('stays text where it is not whole, does not exist, begins with an apostrophe or the cell is text', async () => {
+                    calendar.dateFormat.set('dd.MM.yyyy');
+                    const fixture = open(purchases(), calibri);
+                    const texts = { A6: '26.06', A7: '1.2.3', A8: '31.02.2026', A9: '\'26.06.2023', A10: '26/06/2023', B3: '26.06.2023' };
+                    const { cells } = await typed(fixture, texts);
+                    expect(Object.fromEntries(Object.keys(texts).map(ref => [ref, cells[ref].value]))).toEqual(texts);
+                    expect([cells['A8'].numberFormat, cells['B3'].numberFormat]).toEqual([undefined, '@']);
+                });
+
+                it('stays text where it is pasted over a cell', async () => {
+                    calendar.dateFormat.set('dd.MM.yyyy');
+                    const fixture = open(purchases(), calibri);
+                    await typed(fixture, { A6: 'x' });
+                    go(fixture, 'A7');
+                    grid(fixture).dispatchEvent(clipboardEvent('paste', '26.06.2023'));
+                    fixture.detectChanges();
+                    expect(sheetOf(fixture).cells['A7']).toEqual({ value: '26.06.2023' });
+                });
+
+                it('is taken back by one undo, its column too', async () => {
+                    calendar.dateFormat.set('dd.MM.yyyy');
+                    const fixture = open(purchases(), calibri);
+                    const { columnWidths } = await typed(fixture, { D6: '26.06.2023' });
+                    expect(columnWidths?.['D'], 'made wide enough').toBeGreaterThan(9.14);
+                    expect(box(fixture, 'D6').querySelector('.sheet-editor__drawn-text')?.textContent ?? '', 'and no # marks').not.toContain('#');
+                    expect(fixture.componentInstance['undoDepth']()).toBe(1);
+                    fixture.componentInstance['undo']();
+                    fixture.detectChanges();
+                    expect([sheetOf(fixture).cells['D6'], sheetOf(fixture).columnWidths]).toEqual([undefined, purchases()['columnWidths']]);
+                });
+
+                it('leaves a column with a width of its own as it is, and one the date fits in', async () => {
+                    calendar.dateFormat.set('dd.MM.yyyy');
+                    const narrow = { ...purchases(), columnWidths: { D: 5 }, defaultColumnWidth: 20 };
+                    const { columnWidths } = await typed(open(narrow, calibri), { D6: '26.06.2023', E6: '26.06.2023' });
+                    expect(columnWidths).toEqual({ D: 5 });
+                });
+
+                it('is read only in the ISO form where the profile could not be read: the default it then has is nobody\'s choice', async () => {
+                    calendar.dateFormat.set('dd.MM.yyyy');
+                    calendar.dateFormatChosen.set(false);
+                    const { cells } = await typed(open(purchases(), calibri), { A6: '26.06.2023', A7: '2023-06-26' });
+                    expect([cells['A6'], cells['A7']]).toEqual([{ value: '26.06.2023' }, { value: '45103', numberFormat: 'mm-dd-yy' }]);
+                });
+
+                it('is read only in the ISO form until the person\'s format is told', async () => {
+                    calendar.dateFormat.set('dd.MM.yyyy');
+                    calendar.ensureLoaded.mockReturnValueOnce(NEVER);
+                    const { cells } = await typed(open(purchases(), calibri), { A6: '26.06.2023', A7: '2023-06-26' });
+                    expect([cells['A6'], cells['A7']]).toEqual([{ value: '26.06.2023' }, { value: '45103', numberFormat: 'mm-dd-yy' }]);
+                });
             });
 
             it('keeps the bold part of a text bold', () => {
@@ -5725,7 +5810,13 @@ describe('SheetEditorDialogComponent', () => {
         expect((left(pasted) as Record<string, { value?: string }>)['B2'].value, 'pasted over').toBe('7.126');
     });
 
-    it('edits what a cell stores after the selection moved on from it, by F2, a double click or a second tap', () => {
+    // Each way on its own: together they open sixteen editors, which a slow machine does not do in the time of one test.
+    it.each([
+        ['a drag', 'F2'], ['a drag', 'a double click'], ['a drag', 'a second tap'],
+        ['a shift-click', 'F2'], ['a shift-click', 'a double click'], ['a shift-click', 'a second tap'],
+        // F2 after a header goes to the first cell of that column: a test of its own.
+        ['a header', 'a double click'], ['a header', 'a second tap'],
+    ])('edits what a cell stores after the selection moved on from it by %s, by %s', (how, key) => {
         const cells = { A1: { value: '12.346', numberFormat: '0.00' }, B2: { formula: 'A1*2', numberFormat: '0.00' } };
         const doc = (fixture: ReturnType<typeof makeFixture>): unknown =>
             (fixture.componentInstance as unknown as { doc(): { sheets: { S: { cells: unknown } } } }).doc().sheets.S.cells;
@@ -5748,34 +5839,31 @@ describe('SheetEditorDialogComponent', () => {
             'a double click': input => { input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); },
             'a second tap': input => { tap(input); tap(input); },
         };
-        for (const [[how, move], [key, begin]] of Object.entries(ways).flatMap(way => Object.entries(begins).map(one => [way, one] as const))) {
-            // F2 after a header goes to the first cell of that column: a test of its own.
-            if ('F2' === key && 'a header' === how) continue;
-            for (const [ref, shown, stored] of [['A1', '12.35', '12.346'], ['B2', '24.69', '=A1*2']]) {
-                const fixture = makeFixture();
-                respondWith({ version: 1, sheets: { S: { cells } } });
-                fixture.detectChanges();
-                const input = cellInput(fixture, ref)!;
-                input.focus();
-                fixture.detectChanges();
-                move(fixture, ref);
-                fixture.detectChanges();
-                expect(input.value, `${ref} after ${how}`).toBe(shown);
+        const move = ways[how], begin = begins[key];
+        for (const [ref, shown, stored] of [['A1', '12.35', '12.346'], ['B2', '24.69', '=A1*2']]) {
+            const fixture = makeFixture();
+            respondWith({ version: 1, sheets: { S: { cells } } });
+            fixture.detectChanges();
+            const input = cellInput(fixture, ref)!;
+            input.focus();
+            fixture.detectChanges();
+            move(fixture, ref);
+            fixture.detectChanges();
+            expect(input.value, `${ref} after ${how}`).toBe(shown);
 
-                begin(input);
-                fixture.detectChanges();
-                expect(input.value, `${ref} edited by ${key} after ${how}`).toBe(stored);
-                if ('F2' === key) expect(input.selectionStart, 'the caret at its end').toBe(stored.length);
-                if ('a double click' === key) expect(input.selectionStart, 'the caret at the pointer, left of the text').toBe(0);
-                expect(activeRef(fixture), 'the selection closes onto it').toBe(ref);
-                expect(inSelection(fixture, 'C3')).toBe(false);
+            begin(input);
+            fixture.detectChanges();
+            expect(input.value, `${ref} edited by ${key} after ${how}`).toBe(stored);
+            if ('F2' === key) expect(input.selectionStart, 'the caret at its end').toBe(stored.length);
+            if ('a double click' === key) expect(input.selectionStart, 'the caret at the pointer, left of the text').toBe(0);
+            expect(activeRef(fixture), 'the selection closes onto it').toBe(ref);
+            expect(inSelection(fixture, 'C3')).toBe(false);
 
-                cellInput(fixture, 'D5')!.focus();
-                fixture.detectChanges();
-                expect(doc(fixture), `${ref} left after ${how}`).toEqual(cells);
-                expect(cellInput(fixture, ref)!.value, 'and shows its result again').toBe(shown);
-                fixture.destroy();
-            }
+            cellInput(fixture, 'D5')!.focus();
+            fixture.detectChanges();
+            expect(doc(fixture), `${ref} left after ${how}`).toEqual(cells);
+            expect(cellInput(fixture, ref)!.value, 'and shows its result again').toBe(shown);
+            fixture.destroy();
         }
     });
 
@@ -6158,7 +6246,9 @@ describe('SheetEditorDialogComponent', () => {
             press(input, 'Enter');
             fixture.detectChanges();
             expect(stored(fixture)['B2'].value).toBe('Hello world');
+        });
 
+        it('goes on in the middle of the text where the caret stood there', async () => {
             const middle = await editedAway('Hello wor', 5);
             type(middle, ',');
             expect(cellInput(middle, 'B2')!.value).toBe('Hello, wor');
@@ -8183,6 +8273,7 @@ describe('SheetEditorDialogComponent -- saves over the version it read', () => {
                 { provide: NativeDialogService, useValue: { input: () => Promise.resolve(copyName), confirm: () => Promise.resolve(true) } },
                 { provide: ConfirmDialogService, useValue: { confirmDiscard: () => of(discard) } },
                 { provide: UserPreferencesService, useValue: prefs },
+                { provide: UserCalendarPreferencesService, useValue: calendar },
             ],
         });
         prefs.reset();

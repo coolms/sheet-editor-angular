@@ -210,12 +210,22 @@ describe('sheet document model', () => {
         });
 
         /**
-         * Only where the cell SAYS it is a date. A version number typed into a
-         * General cell is not a date, and turning `1.2.3` into a serial would
-         * be a silent, unrecoverable edit.
+         * Only where the cell SAYS it is a date, or the text comes from a person
+         * typing it: `dateIn`. Text that arrives any other way is the text it is.
          */
         it('leaves a date-shaped value alone in a cell that is not a date', () => {
             expect(inputToCell('21/08/2026', undefined)).toEqual({ value: '21/08/2026' });
+        });
+
+        it('makes a date of a full one typed into a cell without a format, and keeps the look of the cell', () => {
+            const dateIn = (text: string): number | null => ('26.06.2023' === text ? 45103 : null);
+            const typed = (previous?: SheetCellDto): SheetCellDto | null => inputToCell('26.06.2023', previous, undefined, undefined, dateIn);
+            const date = { value: '45103', numberFormat: 'mm-dd-yy' };
+            expect(typed()).toEqual(date);
+            for (const general of ['', 'General', 'GENERAL']) expect(typed({ value: 'x', numberFormat: general, bold: true }), general).toEqual({ ...date, bold: true });
+            expect(typed({ numberFormat: '@' }), 'a cell set to text').toEqual({ value: '26.06.2023', numberFormat: '@' });
+            expect(typed({ numberFormat: '#,##0.00' }), 'any other format').toEqual({ value: '26.06.2023', numberFormat: '#,##0.00' });
+            expect(inputToCell('1.2.3', undefined, undefined, undefined, dateIn)).toEqual({ value: '1.2.3' });
         });
 
         it('reads a date in the format its cell is shown in, and keeps the one it stores', () => {

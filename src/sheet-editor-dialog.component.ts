@@ -23,7 +23,7 @@ import type { FunctionCategory } from './formula/function-kit';
 import {
     definedNamesOf, nameProblem, scopedRange, withDefinedName, withoutDefinedName,
 } from './defined-names';
-import { asNumber, codeFor, editForm, followsThePerson, formatCellValue, momentToSerial } from './number-format';
+import { asNumber, codeFor, editForm, followsThePerson, formatCellValue, momentToSerial, SHORT_DATE, typedFullDate } from './number-format';
 import { type Face, loadFaces, offeredFamilies } from './font-families';
 import { asNewSheets, originsOf, withLineMoved, withMoved, withSheetNamed, type SheetOrigins } from './line-origins';
 import { isAboutSize, NO_LIMITS, tooLargeToSave, type SaveLimits } from './workbook-size';
@@ -3014,19 +3014,34 @@ export class SheetEditorDialogComponent {
     /** The edited cell is being brought back into view. */
     private comingBack = false;
 
-    /** The person's own date format and clock, asked for only by a sheet that has a cell shown in them. */
+    /** The person's own date format and clock, asked for by a cell shown in them and by the first cell typed in. */
     private calendar?: UserCalendarPreferencesService;
+    /** The calendar was answered. Until then, and where the answer failed, it has a default nobody chose. */
+    private calendarTold = false;
+
+    private askCalendar(): UserCalendarPreferencesService {
+        if (undefined === this.calendar) {
+            const calendar = this.calendar = untracked(() => this.injector.get(UserCalendarPreferencesService));
+            // Not while the grid is being drawn: the answer moves what the drawing reads.
+            queueMicrotask(() => calendar.ensureLoaded().subscribe(() => { this.calendarTold = true; }));
+        }
+
+        return this.calendar;
+    }
+
+    /** A full date typed into a cell without a format, in the date format in force for the person or the ISO form. */
+    private readonly dateIn = (text: string): number | null => {
+        const calendar = this.askCalendar();
+
+        return typedFullDate(text, this.calendarTold && calendar.dateFormatChosen() ? calendar.dateFormat() : null);
+    };
 
     /** The code a cell is shown and typed in: the short date in the person's date format, any other as it is. */
     private readonly shownIn = (code: string | undefined): string | undefined => {
         if (!followsThePerson(code)) return code;
-        if (undefined === this.calendar) {
-            const calendar = this.calendar = untracked(() => this.injector.get(UserCalendarPreferencesService));
-            // Not while the grid is being drawn: the answer moves what the drawing reads.
-            queueMicrotask(() => calendar.ensureLoaded().subscribe());
-        }
+        const calendar = this.askCalendar();
 
-        return codeFor(code, this.calendar.dateFormat(), this.calendar.timeFormat());
+        return codeFor(code, calendar.dateFormat(), calendar.timeFormat());
     };
 
     /**
@@ -3418,7 +3433,7 @@ export class SheetEditorDialogComponent {
         if (!untouched) {
             const { value, selectionStart, selectionEnd } = input;
             const before = this.doc();
-            this.edit(ref, value);
+            this.edit(ref, value, this.dateIn);
             if (before !== this.doc()) this.typedStep = this.baseline;
             const stored = this.editTextFor(ref);
             // Nothing new to store means nothing is drawn anew, and the cell would go on showing what was typed.
@@ -3477,18 +3492,34 @@ export class SheetEditorDialogComponent {
         this.editing = false;
     }
 
-    protected edit(ref: string, raw: string): void {
+    protected edit(ref: string, raw: string, dateIn?: (text: string) => number | null): void {
         const sheets = this.doc()?.sheets, sheet = sheets?.[this.activeSheet()];
         if (!sheets || !sheet) return;
 
         const next = { ...sheet, cells: { ...sheet.cells } };
         const formatAt = (at: string, name = this.activeSheet()): string | undefined =>
             Object.hasOwn(sheets, name) ? cellIn(sheets[name], at)?.numberFormat : undefined;
-        putCell(next.cells, sheet, ref, inputToCell(raw, cellIn(sheet, ref), code => this.typedIn(ref, code), formatAt));
+        const was = cellIn(sheet, ref);
+        putCell(next.cells, sheet, ref, inputToCell(raw, was, code => this.typedIn(ref, code), formatAt, dateIn));
         // Leaving a cell tells of it twice, and what is stored need not read as it was typed.
         if (sameCell(sheet.cells[ref] ?? {}, next.cells[ref] ?? {})) return;
         unfitRows(next, [parseRef(ref)?.row ?? 0]);
-        this.putSheet(next);
+        const now = next.cells[ref];
+        this.putSheet(SHORT_DATE === now?.numberFormat && SHORT_DATE !== was?.numberFormat ? this.withRoomFor(next, ref, now) : next);
+    }
+
+    /**
+     * The sheet with the column of a date just typed made wide enough for it, as in Excel: in one of the usual width a
+     * full date is a row of # marks. A column that has a width of its own keeps it.
+     */
+    private withRoomFor(sheet: SheetDto, ref: string, cell: SheetCellDto): SheetDto {
+        const column = parseRef(ref)?.column ?? '';
+        const turned = 0 !== (cell.rotation ?? 0) || true === cell.verticalText;
+        if (undefined !== sheet.columnWidths?.[column] || turned || true === cell.shrink || null !== this.lookup().mergeCovering(ref)) return sheet;
+
+        const needs = Math.ceil(this.textWidth(formatCellValue(cell.value ?? '', this.shownIn(cell.numberFormat)), cell) + roomBeside(cell));
+
+        return needs <= this.columnPx(column) ? sheet : withLineSizes(sheet, 'column', [columnToIndex(column)], columnWidthFromPx(needs));
     }
 
     /**
@@ -3848,6 +3879,8 @@ export class SheetEditorDialogComponent {
             this.begunIn = undefined === this.calendar
                 ? null : { ref: this.activeRef(), date: this.calendar.dateFormat(), time: this.calendar.timeFormat() };
             this.typedStep = null;
+            // What is typed may be a date, and is read in the person's format.
+            this.askCalendar();
         }
         this.editingNow.set(on);
         if (on) return;

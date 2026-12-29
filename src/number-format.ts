@@ -599,13 +599,54 @@ export function parseDateInput(text: string, code: string | undefined): number |
     if (month < 1 || month > 12 || day < 1 || day > 31) return null;
 
     // Two digits as Excel reads them: 30 and later are the last century's.
-    const full = year >= 100 ? year : year + (year < 30 ? 2000 : 1900);
-    const serial = dateToSerial(full, month, day);
+    const serial = serialOfDay(year >= 100 ? year : year + (year < 30 ? 2000 : 1900), month, day);
+
+    return serial === null ? null : serial + time;
+}
+
+/** The serial of a day that exists, or null. */
+function serialOfDay(year: number, month: number, day: number): number | null {
+    const serial = dateToSerial(year, month, day);
     if (!Number.isFinite(serial) || serial < 1) return null;
 
     // Rolled rather than rejected would accept the 31st of February as the 3rd
     // of March. A date that does not exist was a typing mistake, not a date.
     const back = serialToDate(serial);
 
-    return back?.year === full && back.month === month && back.day === day ? serial + time : null;
+    return back?.year === year && back.month === month && back.day === day ? serial : null;
+}
+
+/** `2026-06-26`: the one form that reads the same for everybody. */
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * A full date typed where nothing says a date is meant, as its serial, or null when the text is to stay the text it is.
+ *
+ * Read in the person's own date format, signs and order, and in the ISO form; `dateFormat` is null while theirs is not
+ * known. Day, month and a year of four digits all have to be there: `1/2` may be a fraction, `1.2.3` is a version, and
+ * which century `26.06.23` means would be a guess.
+ */
+export function typedFullDate(text: string, dateFormat: string | null): number | null {
+    const typed = text.trim();
+    const iso = ISO_DATE.exec(typed);
+    if (iso) return serialOfDay(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+    if (null === dateFormat || SHORT_DATE === codeFor(SHORT_DATE, dateFormat, '24h')) return null;
+
+    const order: string[] = [];
+    const shape = dateFormat.replace(/d+|M+|y+|[^dMy]/g, part => {
+        if (!/[dMy]/.test(part)) return ' ' === part ? ' +' : '\\' + part;
+        order.push(part[0]);
+
+        return 'y' === part[0] ? '(\\d{4})' : 'M' === part[0] && part.length > 2 ? '([a-z]{3,9})' : '(\\d{1,2})';
+    });
+    const match = new RegExp(`^${shape}$`, 'i').exec(typed);
+    if (!match) return null;
+    const said = (letter: string): string => match[1 + order.indexOf(letter)];
+    const month = said('M');
+
+    return serialOfDay(
+        Number(said('y')),
+        /\d/.test(month) ? Number(month) : 1 + MONTHS.findIndex(full => full.toLowerCase().startsWith(month.toLowerCase())),
+        Number(said('d')),
+    );
 }
