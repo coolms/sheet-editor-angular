@@ -1309,7 +1309,7 @@ describe('SheetEditorDialogComponent', () => {
         // re-sizes every column -- including the ones nobody asked to change -- so
         // this pins the default against a regression no other assertion covers.
         const untouched = cellInput(fixture, 'C2')!.closest('td')!.getBoundingClientRect().width;
-        expect(Math.round(untouched), 'an unwidthed column keeps the grid default').toBe(141);
+        expect(Math.round(untouched), 'an unwidthed column keeps the usual width').toBe(64);
 
         saveButton(fixture).click();
 
@@ -2907,8 +2907,8 @@ describe('SheetEditorDialogComponent', () => {
         await pressing(fixture, ['PageDown']);
         const [first, at] = [row(), y()];
         expect(at, 'the first screen').toBeCloseTo(start, 0);
-        expect(first).toBeGreaterThan(10);
-        expect(first).toBeLessThan(18);
+        expect(first).toBeGreaterThan(14);
+        expect(first).toBeLessThan(22);
         await pressing(fixture, ['PageDown']);
         expect(row() - first).toBe(first - 2);
         expect(y()).toBeCloseTo(at, 0);
@@ -2917,7 +2917,7 @@ describe('SheetEditorDialogComponent', () => {
         await pressing(fixture, ['PageUp']);
         expect(row()).toBe(1);
         await pressing(fixture, ['PageDown', SHIFT]);
-        expect(inSelection(fixture, 'B5')).toBe(true);
+        expect(inSelection(fixture, 'B12')).toBe(true);
     });
 
     it('goes to the first cell that scrolls, and by the part of the screen that does', async () => {
@@ -8027,19 +8027,19 @@ describe('SheetEditorDialogComponent', () => {
         respondWith(NUMBERS);
         fixture.detectChanges();
 
-        scrollGrid(fixture, 2600);
-        expect(cellInput(fixture, 'A101'), '2600px of 26px rows is row 101')
+        scrollGrid(fixture, 2000);
+        expect(cellInput(fixture, 'A101'), '2000px of 20px rows is row 101')
             
             .not.toBeNull();
         expect(cellInput(fixture, 'A51')).toBeNull();
 
         zoomTo(fixture, 200);
-        scrollGrid(fixture, 2600);
+        scrollGrid(fixture, 2000);
 
         //  The same scrollbar travel covers HALF the sheet at 200%. Reading
         // the raw pixels instead would build the window for row 101 while row 51
         // is what the grid is showing -- blanks above, missing cells below.
-        expect(cellInput(fixture, 'A51'), '2600 screen px at 200% is 1300 grid px, which is row 51')
+        expect(cellInput(fixture, 'A51'), '2000 screen px at 200% is 1000 grid px, which is row 51')
             
             .not.toBeNull();
         expect(cellInput(fixture, 'A101')).toBeNull();
@@ -8077,13 +8077,13 @@ describe('SheetEditorDialogComponent', () => {
         expect([body.scrollLeft, body.scrollTop], 'a sheet at its beginning stays there').toEqual([0, 0]);
         choose('100');
 
-        scrollGrid(fixture, 2600);
-        body.scrollLeft = 282;
+        scrollGrid(fixture, 2000);
+        body.scrollLeft = 128;
         for (const percent of ['150', '75', '100']) {
             choose(percent);
             const [left, top] = [body.scrollLeft, body.scrollTop].map(px => px * 100 / Number(percent));
-            expect(Math.abs(top - 2600), `row 101 at ${percent}%, not ${top}`).toBeLessThan(2);
-            expect(Math.abs(left - 282), `column C at ${percent}%, not ${left}`).toBeLessThan(2);
+            expect(Math.abs(top - 2000), `row 101 at ${percent}%, not ${top}`).toBeLessThan(2);
+            expect(Math.abs(left - 128), `column C at ${percent}%, not ${left}`).toBeLessThan(2);
         }
     });
 
@@ -8135,13 +8135,13 @@ describe('SheetEditorDialogComponent', () => {
             JSON.parse(save.request.body.content);
         save.flush({ contentHash: 'x' });
 
-        //  The column starts at the default 141px and the pointer crossed 100
-        // SCREEN pixels at 200%, which is 50 grid pixels. 191, not 241 -- and
-        // certainly not the 382 that measuring a zoomed header and adding raw
+        //  The column starts at the usual 64px and the pointer crossed 100
+        // SCREEN pixels at 200%, which is 50 grid pixels. 114, not 164 -- and
+        // certainly not the 228 that measuring a zoomed header and adding raw
         // pointer travel would store.
         expect(columnWidthToPx(written.sheets['S'].columnWidths?.['B'] ?? 0), 'a drag at 200% must not resize twice as fast as the pointer')
             
-            .toBeCloseTo(191, -1);
+            .toBeCloseTo(114, -1);
     });
 });
 

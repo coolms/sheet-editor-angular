@@ -1587,7 +1587,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
         /* table-layout:fixed is what makes a stored column width BINDING. Under
            the default auto layout a col width is only a suggestion and the
            browser sizes to content instead: measured, a column set to 28
-           characters (201px) laid out at 141px, so the author saw no change and
+           characters (201px) laid out at its old width, so the author saw no change and
            would reasonably conclude the width had not saved. */
         /* width:max-content is the other half of it. With table-layout:fixed and
            an auto width the table shrink-to-fits its container and divides that
@@ -1612,11 +1612,8 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
             table-layout: fixed; width: max-content;
             zoom: var(--sheet-zoom, 1);
         }
-        /* The default every column gets unless the document states one, chosen to
-           match what the grid measured before fixed layout was introduced (the 140px
-           input plus its border) so an untouched sheet looks unchanged. An inline
-           width from the column group overrides it. */
-        .sheet-editor__grid col { width: 141px; }
+        /* Excel's own width of a column. An inline width from the column group overrides it. */
+        .sheet-editor__grid col { width: 64px; }
         .sheet-editor__grid col.sheet-editor__row-head-col { width: 44px; }
         .sheet-editor__corner, .sheet-editor__col-head, .sheet-editor__row-head {
             position: sticky; background: var(--cms-surface-muted, #f3f4f6);
@@ -2114,24 +2111,6 @@ export class SheetEditorDialogComponent {
     /** Not the last sheet that is shown: Excel opens no workbook without one. */
     protected readonly canDeleteSheet = computed(() => canDeleteSheet(this.doc(), this.activeSheet()));
 
-    /**
-     * Rendered height of a row with no stated height, in CSS pixels.
-     *
-     * PINNED as a constant and applied to every row, because virtualisation
-     * needs to know where row N is WITHOUT measuring it -- a content-driven
-     * height cannot be predicted, and a scroll position computed from a guess
-     * puts the wrong rows under the pointer.
-     *
-     *  This is 26px ~= 19.5pt, and `SheetDocumentWriter::DEFAULT_ROW_HEIGHT`
-     * is 12.8pt -- so an untouched row is TALLER on the canvas than in the
-     * generated workbook. That divergence predates this change and is left
-     * alone deliberately: matching the workbook would cramp a row that has to
-     * hold a text input, and matching the canvas would restyle every sheet
-     * already generated. It is a decision, not an oversight, and it is the row
- * equivalent of the font mismatch that was fixed.
-     */
-    private static readonly DEFAULT_ROW_PX = 26;
-
     /** Rows kept rendered beyond the viewport, so a flick does not show blanks. */
     private static readonly ROW_BUFFER = 12;
 
@@ -2153,16 +2132,8 @@ export class SheetEditorDialogComponent {
     /** Added per scroll to the edge. Rows are cheap to add; columns are wider. */
     private static readonly GROW_ROWS = 500;
 
-    /**
-     * Default rendered COLUMN width, mirroring `.sheet-editor__grid col`.
-     *
-     * Pinned for the same reason as the row height: the window is computed from
-     * it, so paint and arithmetic have to be the same number.
-     */
-    private static readonly DEFAULT_COL_PX = 141;
-
-    /** Excel's own, for a workbook that states none. */
-    private static readonly WORKBOOK_COL_PX = 64;
+    /** Excel's own width of a column, for a sheet that states none; `.sheet-editor__grid col` says the same. */
+    private static readonly USUAL_COL_PX = 64;
 
     /** Columns kept rendered beyond the viewport. Fewer than rows -- they are wider. */
     private static readonly COL_BUFFER = 3;
@@ -2176,11 +2147,13 @@ export class SheetEditorDialogComponent {
      * and therefore every window and spacer computed from one, is written in
      * GRID pixels. The conversion happens once, in the two computeds below,
      * rather than at each of the six places that ask where the window is.
+     *
+     * What stands here is for the first draw alone, which nobody sees: the grid is measured on the next frame.
      */
     private readonly scrollTopPx = signal(0);
-    private readonly viewportHeightPx = signal(600);
+    private readonly viewportHeightPx = signal(400);
     private readonly scrollLeftPx = signal(0);
-    private readonly viewportWidthPx = signal(900);
+    private readonly viewportWidthPx = signal(600);
 
     /**
      * The same geometry in GRID pixels -- the space the row heights and column
@@ -2222,28 +2195,21 @@ export class SheetEditorDialogComponent {
             .sort((a, b) => a.index - b.index);
     });
 
-    /** The height of a row nothing is said about: the file's own, the one of its font, or the grid's. */
+    /** The height of a row nothing is said about: the file's own, or the one its usual font needs, as in Excel. */
     private readonly usualRowPx = computed(() => {
-        const doc = this.doc();
-        const points = doc?.sheets[this.activeSheet()]?.defaultRowHeight;
-        if (undefined !== points) return rowHeightToPx(points);
+        const points = this.doc()?.sheets[this.activeSheet()]?.defaultRowHeight;
 
-        // A workbook that states no height has the one its font needs, as in Excel. One made here has the grid's.
-        return undefined === doc?.defaultFont ? SheetEditorDialogComponent.DEFAULT_ROW_PX : linePx(this.usualFont().size);
+        return undefined === points ? linePx(this.usualFont().size) : rowHeightToPx(points);
     });
 
     /**
-     * The width of a column nothing is said about: the file's own, Excel's 64 pixels in a sheet that came from a file
-     * and states none, or the grid's. A file need not state its usual row height either; it always has a font.
+     * The width of a column nothing is said about: the file's own, or Excel's 64 pixels. A workbook made here states none
+     * and has them too: drawn wider, a number that fits here is a row of marks in Excel.
      */
     private readonly usualColumnPx = computed(() => {
-        const doc = this.doc();
-        const sheet = doc?.sheets[this.activeSheet()];
-        if (undefined !== sheet?.defaultColumnWidth) return columnWidthToPx(sheet.defaultColumnWidth);
+        const width = this.doc()?.sheets[this.activeSheet()]?.defaultColumnWidth;
 
-        return undefined === sheet?.defaultRowHeight && undefined === doc?.defaultFont
-            ? SheetEditorDialogComponent.DEFAULT_COL_PX
-            : SheetEditorDialogComponent.WORKBOOK_COL_PX;
+        return undefined === width ? SheetEditorDialogComponent.USUAL_COL_PX : columnWidthToPx(width);
     });
 
     /**
@@ -2674,7 +2640,7 @@ export class SheetEditorDialogComponent {
 
         // Both axes grow on demand rather than starting at Excel's maximum.
         // Virtualisation makes the DOM cost of a bigger grid nothing, but the
-        // SCROLL BOX is still real: 1,048,576 rows at 26px is 27 million pixels,
+        // SCROLL BOX is still real: 1,048,576 rows at 20px is 21 million pixels,
         // past what some browsers will lay out, and a scrollbar over a million
         // rows cannot be aimed anyway. Growing keeps the sheet effectively
         // endless while the scrollbar stays usable -- which is what Sheets does,
@@ -3010,12 +2976,7 @@ export class SheetEditorDialogComponent {
 
     /** The width of a cell's column in Excel's characters (its default, 8.43, when the sheet states none). */
     private widthCharsOf(ref: string): number {
-        const sheet = this.doc()?.sheets[this.activeSheet()];
-        const letters = /^[A-Z]+/.exec(ref)?.[0] ?? '';
-        // A sheet written here is drawn wider than the workbook made of it, and the workbook is what counts.
-        const usual = undefined === sheet?.columnWidths?.[letters] && undefined === sheet?.defaultColumnWidth;
-
-        return usual ? 8.43 : charactersIn(this.columnPx(letters));
+        return charactersIn(this.columnPx(/^[A-Z]+/.exec(ref)?.[0] ?? ''));
     }
 
     /**
@@ -4170,6 +4131,8 @@ export class SheetEditorDialogComponent {
     protected editAtPointer(ref: string, event: MouseEvent): void {
         if (this.readOnly()) return;
         const input = event.target as HTMLInputElement | HTMLTextAreaElement;
+        // A cell that was only selected is drawn from its first letter, whatever its input had scrolled to with the keys.
+        if (!this.editing) input.scrollLeft = 0;
         this.editHere(ref, input);
         const style = getComputedStyle(input);
         const box = input.getBoundingClientRect();

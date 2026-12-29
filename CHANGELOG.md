@@ -13,8 +13,10 @@ predate this file would be a worse record than not having them.
 
 - **Text that runs over the empty cells beside it is seen whole in rows and columns held in place** as well, as in Excel: a title
   above a table was cut off at the end of its first cell once the rows were frozen.
-- **A workbook that does not state its usual row height has Excel's own column width** (64 pixels), as every other file has. Its
-  columns were drawn more than twice as wide.
+- **A workbook that states no usual sizes has Excel's own**: 64 pixels for a column and the row its font needs, a workbook made here
+  as well. Its columns were drawn more than twice as wide, so a number that fitted here was a row of marks in Excel.
+- **A double click in a cell reached with the keys** puts the caret where the pointer is. In a text longer than its column it could
+  land further on.
 - **A saved workbook opens on the sheet that was in front**, in Excel as here: a save names it (`activeSheet`), and a workbook
   that names one opens on it. Looking at another sheet is no change: nothing is saved for it.
 - **Every sheet has a cell with the cursor, and comes back to where it was left**: a sheet chosen by its tab had none, so the
