@@ -11,6 +11,8 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **Text that runs over the empty cells beside it is seen whole in rows and columns held in place** as well, as in Excel: a title
+  above a table was cut off at the end of its first cell once the rows were frozen.
 - **A workbook that does not state its usual row height has Excel's own column width** (64 pixels), as every other file has. Its
   columns were drawn more than twice as wide.
 - **A saved workbook opens on the sheet that was in front**, in Excel as here: a save names it (`activeSheet`), and a workbook

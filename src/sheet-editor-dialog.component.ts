@@ -1083,6 +1083,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                             [class.sheet-editor__cell--match]="isMatch(ref)"
                                             [class.sheet-editor__cell--frozen-row]="isFrozenRow(row)"
                                             [class.sheet-editor__cell--frozen-col]="isFrozenColumn(col)"
+                                            [class.sheet-editor__cell--runs-over]="undefined !== paint.drawn?.place?.['z-index']"
                                             [style.top.px]="isFrozenRow(row) ? frozenTopPx(row) : null"
                                             [style.left.px]="isFrozenColumn(col) ? frozenLeftPx(col) : null"
                                             [attr.colspan]="span.colspan"
@@ -1650,8 +1651,11 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
         .sheet-editor__cell.sheet-editor__cell--frozen-col {
             position: sticky; z-index: 2; background: var(--cms-surface);
         }
+        /* Text that runs over the cells beside it: each of them has a ground of its own here, and would cover it. */
+        .sheet-editor__cell--runs-over:is(.sheet-editor__cell--frozen-row, .sheet-editor__cell--frozen-col) { z-index: 3; }
         /* The block where the two overlap has to sit above both. */
-        .sheet-editor__cell.sheet-editor__cell--frozen-row.sheet-editor__cell--frozen-col { z-index: 3; }
+        .sheet-editor__cell.sheet-editor__cell--frozen-row.sheet-editor__cell--frozen-col { z-index: 4; }
+        .sheet-editor__cell--runs-over.sheet-editor__cell--frozen-row.sheet-editor__cell--frozen-col { z-index: 5; }
         .sheet-editor__row-head { min-width: 44px; }
         .sheet-editor__corner, .sheet-editor__col-head, .sheet-editor__row-head {
             cursor: pointer; user-select: none;

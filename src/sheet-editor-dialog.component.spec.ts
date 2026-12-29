@@ -719,6 +719,24 @@ describe('SheetEditorDialogComponent', () => {
             expect([drawn('A3').backgroundImage, drawn('A4').backgroundImage]).toEqual(['none', 'none']);
         });
 
+        it('draws text that runs on over the cells beside it in rows and columns held in place, and those above what scrolls', async () => {
+            const long = 'Words that take far more room than one column';
+            const fixture = open({
+                cells: { A1: { value: long }, D1: { value: long }, A4: { value: long }, D4: { value: long }, A2: { value: 'fit' }, D2: { value: 'Title', align: 'centerContinuous' }, E2: { align: 'centerContinuous' } },
+                freeze: 'C3', columnWidths: { A: 5, B: 5, C: 5, D: 5, E: 5, F: 5, G: 5 },
+            });
+            await settled(fixture);
+            const over = (ref: string): number => Number(getComputedStyle(box(fixture, ref)).zIndex) || 0;
+            for (const [from, beside] of [['A1', 'B1'], ['D1', 'E1'], ['A4', 'B4'], ['D2', 'E2']]) expect(over(from), `${from} over ${beside}`).toBeGreaterThan(over(beside));
+            expect(over('A2'), 'text that fits').toBe(over('B2'));
+            expect(over('D4'), 'nothing is held there').toBe(0);
+            // What scrolls goes under: a row held in place under the columns held in it, a column under the rows held above it.
+            for (const [held, scrolls] of [['B1', 'D1'], ['B2', 'D1'], ['B1', 'A4'], ['D2', 'D4']]) expect(over(held), `${held} over ${scrolls}`).toBeGreaterThan(over(scrolls));
+            const heads = [...fixture.nativeElement.querySelectorAll('.sheet-editor__col-head--frozen, .sheet-editor__row-head--frozen')].map((head) => Number(getComputedStyle(head as HTMLElement).zIndex));
+            expect(heads).toHaveLength(4);
+            expect(Math.min(...heads), 'under the names of the rows and columns').toBeGreaterThanOrEqual(over('A1'));
+        });
+
         it('keeps text of a column held in place out of the ones that scroll', async () => {
             const fixture = open({ cells: { A1: { value: 'Words that take far more room than one column' } }, freeze: 'C1', columnWidths: { A: 5, B: 5, C: 5 } });
             await settled(fixture);
