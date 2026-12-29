@@ -27,7 +27,7 @@ const SHEET: Reads<SheetDto> = {
 const DOCUMENT: Reads<SheetDocumentDto> = {
     sheets: true, definedNames: true,
     // No formula here asks for the order of the sheets: a range over several of them (Jan:Mar!A1) or SHEET() would.
-    version: false, sheetOrder: false, sheetStates: false, defaultFont: false, bindings: false,
+    version: false, sheetOrder: false, activeSheet: false, sheetStates: false, defaultFont: false, bindings: false,
 };
 
 const readOf = <T>(fields: Reads<T>): readonly (keyof T)[] => (Object.keys(fields) as (keyof T)[]).filter(field => fields[field]);

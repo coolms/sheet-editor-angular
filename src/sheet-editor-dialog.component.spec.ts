@@ -3468,6 +3468,56 @@ describe('SheetEditorDialogComponent', () => {
         expect(cellInput(fixture, 'A1')!.value).toBe('r1');
     });
 
+    it('has a cell with the cursor on every sheet, and comes back to where each was left', async () => {
+        const rows = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => ['A' + (i + 1), { value: 'r' + (i + 1) }]));
+        const fixture = opened({ version: 1, sheets: { S: { cells: rows(900) }, T: { cells: rows(900), hiddenRows: [1] }, U: { cells: rows(3) } } });
+        const at = (): string => fixture.componentInstance['activeRef']();
+        const pane = fixture.nativeElement.querySelector('.sheet-editor__body') as HTMLElement;
+        // As the mouse does it: the tab takes the keys.
+        const press = async (name: string): Promise<void> => {
+            Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]')).find(tab => name === tab.textContent!.trim())!.focus();
+            chooseSheet(fixture, name);
+            await settled(fixture);
+            expect(document.activeElement!.getAttribute('role'), 'the keys stay on the tab').toBe('tab');
+        };
+        await settled(fixture);
+        expect(at(), 'the control: a workbook just opened').toBe('A1');
+
+        await press('T');
+        expect(at(), 'the first cell that is shown').toBe('A2');
+
+        await press('S');
+        pane.scrollTop = 9000;
+        await settled(fixture);
+        const far = Array.from<HTMLInputElement>(fixture.nativeElement.querySelectorAll('.sheet-editor__input')).filter(input => /^A[0-9]+$/.test(input.getAttribute('aria-label')!))[8], ref = far.getAttribute('aria-label')!;
+        far.focus();
+        await settled(fixture);
+        expect(at(), 'the subject').toBe(ref);
+        const top = pane.scrollTop;
+        expect(top).toBeGreaterThan(8000);
+
+        for (const [name, cell] of [['U', 'A1'], ['T', 'A2']]) {
+            await press(name);
+            expect([at(), pane.scrollTop], name).toEqual([cell, 0]);
+        }
+        await press('S');
+        expect([at(), Math.round(pane.scrollTop)]).toEqual([ref, Math.round(top)]);
+        expect(cellInput(fixture, ref)!.value, 'and it is drawn there').toBe('r' + ref.slice(1));
+        expect(fixture.componentInstance['dirty'](), 'none of it is a change').toBe(false);
+    });
+
+    it('keeps the cell and the place of a sheet that gets another name', async () => {
+        const fixture = opened(BOOK);
+        await settled(fixture);
+        const name = sheetShown(fixture);
+        cellInput(fixture, 'B2')!.focus();
+        fixture.detectChanges();
+        vi.spyOn(TestBed.inject(NativeDialogService), 'input').mockResolvedValue(name + ' new');
+        fixture.nativeElement.querySelector('[role="tab"][aria-selected="true"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        await settled(fixture);
+        expect([sheetShown(fixture), fixture.componentInstance['activeRef']()]).toEqual([name + ' new', 'B2']);
+    });
+
     /** The cell lost the focus only when the next sheet was shown, and gave its text to the same cell there. */
     it('writes nothing into the sheet shown next, and keeps what was typed in its own', async () => {
         const fixture = opened({ ...BOOK, sheets: { ...BOOK.sheets, 2024: { cells: { A1: { value: 'year' }, A90: { value: 'low' } } } } });
@@ -7991,6 +8041,32 @@ describe('SheetEditorDialogComponent', () => {
         expect(Math.abs(grid(fixture).scrollTop - 1100), `scrollTop was ${grid(fixture).scrollTop}, expected about 1100`)
             
             .toBeLessThan(2);
+    });
+
+    it('keeps the first cell seen where it is when a button or the list zooms', () => {
+        const fixture = makeFixture();
+        respondWith(NUMBERS);
+        fixture.detectChanges();
+        const body = grid(fixture);
+        const select: HTMLSelectElement = fixture.nativeElement.querySelector('[data-test="cms-editor-statusbar-zoom"]');
+        const choose = (percent: string): void => {
+            select.value = percent;
+            select.dispatchEvent(new Event('change'));
+            fixture.detectChanges();
+        };
+
+        zoomTo(fixture, 200);
+        expect([body.scrollLeft, body.scrollTop], 'a sheet at its beginning stays there').toEqual([0, 0]);
+        choose('100');
+
+        scrollGrid(fixture, 2600);
+        body.scrollLeft = 282;
+        for (const percent of ['150', '75', '100']) {
+            choose(percent);
+            const [left, top] = [body.scrollLeft, body.scrollTop].map(px => px * 100 / Number(percent));
+            expect(Math.abs(top - 2600), `row 101 at ${percent}%, not ${top}`).toBeLessThan(2);
+            expect(Math.abs(left - 282), `column C at ${percent}%, not ${left}`).toBeLessThan(2);
+        }
     });
 
     it('stops at both ends of the range', () => {

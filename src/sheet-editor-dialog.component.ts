@@ -234,6 +234,19 @@ interface BegunIn {
     readonly time: '12h' | '24h';
 }
 
+/** Where a sheet was left: its cell with the cursor, and how far it was scrolled. */
+interface SheetPlace {
+    readonly ref: string;
+    /** The other end of the selection. */
+    readonly anchor: string;
+    /** Scrolled so far, at full size. */
+    readonly top: number;
+    readonly left: number;
+    /** Rows and columns that scrolling had added. */
+    readonly rows: number;
+    readonly cols: number;
+}
+
 /** One step of the history: the workbook, and where its rows, columns and sheets stood when it was opened. */
 interface SheetStep {
     readonly doc: SheetDocumentDto;
@@ -2685,14 +2698,9 @@ export class SheetEditorDialogComponent {
     /** What the grid is scaled by. 1 is actual size. */
     protected readonly zoom = signal(1);
 
-    /** A button zooms about the middle of the viewport -- there is no pointer to zoom about. */
+    /** The buttons and the list have no pointer to zoom about: the first cell seen stays the first one. */
     protected zoomTo(scale: number): void {
-        const body = this.gridBody();
-        this.applyZoom(
-            scale,
-            (body?.clientWidth ?? 0) / 2,
-            (body?.clientHeight ?? 0) / 2,
-        );
+        this.applyZoom(scale, 0, 0);
     }
 
     /**
@@ -3144,7 +3152,7 @@ export class SheetEditorDialogComponent {
 
             return;
         }
-        if (target.sheet !== this.activeSheet()) this.selectSheet(target.sheet);
+        if (target.sheet !== this.activeSheet()) this.selectSheet(target.sheet, null);
         this.goToCell(target.from, target.to);
     }
 
@@ -3527,27 +3535,61 @@ export class SheetEditorDialogComponent {
         this.inputFor(this.firstShownCell())?.focus({ preventScroll: true });
     }
 
-    protected selectSheet(name: string): void {
+    /** Where each sheet was left in this window: it comes back as it was, as in Excel. */
+    private readonly leftAt = new Map<string, SheetPlace>();
+
+    private placeNow(): SheetPlace {
+        const body = this.bodyBox()?.nativeElement, zoom = this.zoom();
+
+        return {
+            ref: this.activeRef(), anchor: this.anchorRef(), top: (body?.scrollTop ?? 0) / zoom, left: (body?.scrollLeft ?? 0) / zoom,
+            rows: this.grownRows(), cols: this.grownCols(),
+        };
+    }
+
+    /** Another sheet comes on screen, at `back`: where it was left, unless the caller knows better; null is its beginning. */
+    protected selectSheet(name: string, back: SheetPlace | null = this.leftAt.get(name) ?? null): void {
+        const from = this.activeSheet();
+        if (name === from) return;
         // The cell in work is left while its own sheet is on screen. Left later, when the grid takes it off the page, it
         // would give its text to the same cell of the sheet shown next.
-        const left = document.activeElement;
-        if (left instanceof HTMLElement && this.bodyBox()?.nativeElement.contains(left)) {
-            left.blur();
-            requestAnimationFrame(() => this.toFirstCell());
-        }
+        const body = this.bodyBox()?.nativeElement, focused = document.activeElement;
+        const hadKeys = focused instanceof HTMLElement && true === body?.contains(focused);
+        if (hadKeys) focused.blur();
+        if (undefined === this.doc()?.sheets[from]) this.leftAt.delete(from);
+        else this.leftAt.set(from, this.placeNow());
 
         this.activeSheet.set(name);
-        this.activeRef.set('');
-        this.anchorRef.set('');
         // Growth belongs to a scroll session, not to the document -- carrying it
         // over would render extra blank columns onto a sheet just opened. The
-        // scroll position resets with it, or the new sheet opens showing a
+        // scroll position goes with it, or the new sheet opens showing a
         // window computed for the old one's length.
-        this.grownCols.set(0);
-        this.grownRows.set(0);
-        this.scrollTopPx.set(0);
-        this.scrollLeftPx.set(0);
-        this.bodyBox()?.nativeElement.scrollTo(0, 0);
+        const zoom = this.zoom();
+        const [top, left] = [(back?.top ?? 0) * zoom, (back?.left ?? 0) * zoom];
+        this.grownCols.set(back?.cols ?? 0);
+        this.grownRows.set(back?.rows ?? 0);
+        this.scrollTopPx.set(top);
+        this.scrollLeftPx.set(left);
+        // The keys may stay on the tab, but the sheet has a cell: the address, the formula and the tools are of one.
+        const ref = null !== back && this.isShownAt(back.ref) ? back.ref : this.firstShownCell();
+        this.extendingFor = null;
+        this.focusCell(ref);
+        if (ref === back?.ref) this.anchorRef.set(back.anchor);
+        afterNextRender(() => {
+            body?.scrollTo(left, top);
+            if (!hadKeys || ref !== this.activeRef()) return;
+            const control = this.controlFor(ref);
+            if (null === control) this.keepKeys();
+            // The selection stays as it was: this is no arrival at the cell.
+            else { this.extendingFor = ref; control.focus({ preventScroll: true }); }
+        }, { injector: this.injector });
+    }
+
+    /** Whether the grid draws this cell at its own place. */
+    private isShownAt(ref: string): boolean {
+        const cell = parseRef(ref);
+
+        return null !== cell && !this.hiddenRows().has(cell.row) && !this.hiddenColumns().has(columnToIndex(cell.column)) && ref === this.drawnAt(cell.column, cell.row);
     }
 
     /**
@@ -3604,7 +3646,7 @@ export class SheetEditorDialogComponent {
 
         const name = safeSheetName(typed);
         this.commit(next, origins => withSheetNamed(origins, from, name));
-        this.selectSheet(name);
+        this.selectSheet(name, this.placeNow());
     }
 
     protected async deleteSheet(): Promise<void> {
@@ -6988,7 +7030,14 @@ export class SheetEditorDialogComponent {
 
     /** The sheets of an Office spreadsheet as they are sent. */
     private withOrigins(doc: SheetDocumentDto): SheetDocumentDto {
-        return withMoved(this.withoutWhatIsOld(doc), this.originsNow(), this.stored);
+        return this.withFront(withMoved(this.withoutWhatIsOld(doc), this.originsNow(), this.stored));
+    }
+
+    /** With the sheet on screen named, so that the file opens on it. */
+    private withFront(doc: SheetDocumentDto): SheetDocumentDto {
+        const activeSheet = this.activeSheet();
+
+        return shownSheetsOf(doc).includes(activeSheet) ? { ...doc, activeSheet } : doc;
     }
 
     /**
@@ -7171,7 +7220,7 @@ export class SheetEditorDialogComponent {
         const alone = null === version || 'unmatched' === this.notice();
         const { body, origins } = this.toSave(doc);
         const headers = new HttpHeaders({ 'If-Match': `"${version ?? 'unknown'}"` });
-        this.http.post<XlsxSaved>(xlsxCopyUrl(copyPath, path), alone ? { sheet: asNewSheets(this.withoutWhatIsOld(doc)) } : body, { headers })
+        this.http.post<XlsxSaved>(xlsxCopyUrl(copyPath, path), alone ? { sheet: this.withFront(asNewSheets(this.withoutWhatIsOld(doc))) } : body, { headers })
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
                 next: (res) => {
@@ -7261,12 +7310,13 @@ export class SheetEditorDialogComponent {
     }
 
     private apply(content: string): void {
-        const { doc: read, ok } = parseSheetDocument(content);
+        const { doc: { activeSheet: front = '', ...read }, ok } = parseSheetDocument(content);
         const doc = this.inPlace() ? withResultsKnown(read) : read;
         this.doc.set(doc);
         this.rebase(doc);
-        const names = sheetNamesOf(doc);
-        this.activeSheet.set(shownSheetsOf(doc)[0] ?? names[0] ?? '');
+        const shown = shownSheetsOf(doc);
+        this.leftAt.clear();
+        this.activeSheet.set(shown.includes(front) ? front : shown[0] ?? sheetNamesOf(doc)[0] ?? '');
         this.unreadable.set(!ok);
         this.unanswered.set(false);
         this.loading.set(false);
