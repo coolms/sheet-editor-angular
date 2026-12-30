@@ -19,6 +19,8 @@ predate this file would be a worse record than not having them.
   digits, written in that format, or `2026-06-26`. `1/2`, `3-4`, a month's name, a day that does not exist, a text that begins
   with an apostrophe, a cell formatted as text, and whatever is pasted or replaced stay as they were typed. A column without a
   width of its own is made wide enough for the date.
+- **Rows and columns held in place keep their lines** when the sheet is scrolled, and so do the names of the rows and columns. The
+  lines stayed behind with the table, and what went by underneath showed through where they had been.
 - **Text that runs over the empty cells beside it is seen whole in rows and columns held in place** as well, as in Excel: a title
   above a table was cut off at the end of its first cell once the rows were frozen.
 - **A workbook that states no usual sizes has Excel's own**: 64 pixels for a column and the row its font needs, a workbook made here
