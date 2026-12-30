@@ -96,15 +96,23 @@ export function breaksLines(cell: SheetCellDto | undefined): boolean {
         || 'justify' === cell?.valign || 'distributed' === cell?.valign;
 }
 
+/** Each edge of a cell and the property its style sheet reads, written out so that a search for the property finds it. */
+const HELD_LINES = [
+    ['border-top', '--line-top'],
+    ['border-right', '--line-right'],
+    ['border-bottom', '--line-bottom'],
+    ['border-left', '--line-left'],
+] as const;
+
 /**
  * What a cell held in place needs to draw its lines itself (`.sheet-editor__cell--frozen-row::after`): how thick each one
  * is that is not the grid's own.
  */
 export function heldLines(box: Readonly<Record<string, string>>): Record<string, string> {
     const out: Record<string, string> = {};
-    for (const edge of ['top', 'right', 'bottom', 'left']) {
-        const thick = Number.parseInt(box[`border-${edge}`] ?? '1', 10);
-        if (thick > 1) out[`--line-${edge}`] = `${thick}px`;
+    for (const [border, line] of HELD_LINES) {
+        const thick = Number.parseInt(box[border] ?? '1', 10);
+        if (thick > 1) out[line] = `${thick}px`;
     }
 
     return out;
