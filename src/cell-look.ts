@@ -22,6 +22,8 @@ export interface CellPaint {
     readonly bold: boolean;
     readonly wrap: boolean;
     readonly drawn: DrawnText | null;
+    /** Held in place, and text from the cell before runs across the line on its left, which is not drawn then. */
+    readonly crossedBefore?: boolean;
 }
 
 /** Text drawn over the control: the place it is given, the block in it, and its pieces. */
@@ -92,6 +94,20 @@ export function breaksLines(cell: SheetCellDto | undefined): boolean {
     return true === cell?.wrap
         || 'justify' === cell?.align || 'distributed' === cell?.align
         || 'justify' === cell?.valign || 'distributed' === cell?.valign;
+}
+
+/**
+ * What a cell held in place needs to draw its lines itself (`.sheet-editor__cell--frozen-row::after`): how thick each one
+ * is that is not the grid's own.
+ */
+export function heldLines(box: Readonly<Record<string, string>>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const edge of ['top', 'right', 'bottom', 'left']) {
+        const thick = Number.parseInt(box[`border-${edge}`] ?? '1', 10);
+        if (thick > 1) out[`--line-${edge}`] = `${thick}px`;
+    }
+
+    return out;
 }
 
 export function paintCell(sheet: SheetDto, ref: string, shown: ShownCell): CellPaint {

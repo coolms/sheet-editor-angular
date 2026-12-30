@@ -804,6 +804,41 @@ describe('SheetEditorDialogComponent', () => {
             expect([drawn('A3').backgroundImage, drawn('A4').backgroundImage]).toEqual(['none', 'none']);
         });
 
+        it('gives what is held in place lines of its own, as thick as the table draws them, and none where a text runs across', async () => {
+            const fixture = open({
+                cells: { A1: { value: 'Words that take far more room than one column' }, B2: { value: 'x', borders: { bottom: 'medium #ff0000' } }, D2: { value: 'x' }, D4: { value: 'x' } },
+                freeze: 'C3', columnWidths: { A: 5, B: 5, C: 5, D: 5 },
+            });
+            await settled(fixture);
+            const lines = (of: HTMLElement): CSSStyleDeclaration => getComputedStyle(of, '::after');
+            const held = lines(box(fixture, 'D2'));
+            expect([held.content, held.position, held.borderBottomWidth, held.borderBottomStyle, held.bottom, held.left]).toEqual(['""', 'absolute', '1px', 'solid', '-1px', '-1px']);
+            expect(held.borderBottomColor, 'the line of the grid').toBe(getComputedStyle(box(fixture, 'D4')).borderBottomColor);
+            const thick = lines(box(fixture, 'B2'));
+            expect([thick.borderBottomWidth, thick.borderBottomColor, thick.bottom, thick.right]).toEqual(['2px', 'rgb(255, 0, 0)', '-2px', '-1px']);
+            const [from, over] = [lines(box(fixture, 'A1')), lines(box(fixture, 'B1'))];
+            expect([from.borderRightColor, over.borderLeftWidth], 'text runs across this one').toEqual(['rgba(0, 0, 0, 0)', '0px']);
+            expect(lines(box(fixture, 'D4')).content, 'what scrolls has the lines of the table').toBe('none');
+            for (const head of fixture.nativeElement.querySelectorAll('.sheet-editor__corner, .sheet-editor__col-head, .sheet-editor__row-head')) expect(lines(head).position).toBe('absolute');
+        });
+
+        it('closes the gap where text runs across a line in rows and columns held in place, with the ground of the cell', async () => {
+            const long = 'Words that take far more room than one column';
+            const fixture = open({
+                cells: { A1: { value: long }, B1: { background: '#FFFF00' }, D1: { value: long }, A2: { value: 'fit' }, A4: { value: long }, D4: { value: long } },
+                freeze: 'C3', columnWidths: { A: 5, B: 5, C: 5, D: 5, E: 5 },
+            });
+            await settled(fixture);
+            const strip = (ref: string): CSSStyleDeclaration => getComputedStyle(box(fixture, ref), '::before');
+            for (const ref of ['B1', 'E1', 'B4']) {
+                expect([strip(ref).content, strip(ref).position, strip(ref).left, strip(ref).width], ref).toEqual(['""', 'absolute', '-1px', '1px']);
+                expect(strip(ref).backgroundColor, `${ref}: its own ground`).toBe(getComputedStyle(box(fixture, ref)).backgroundColor);
+                expect(strip(ref).backgroundColor, `${ref}: nothing shows through`).not.toBe('rgba(0, 0, 0, 0)');
+            }
+            expect(strip('B1').backgroundColor).toBe('rgb(255, 255, 0)');
+            for (const ref of ['A1', 'B2', 'E4']) expect(strip(ref).content, `${ref}: no text runs into it, or it is not held`).toBe('none');
+        });
+
         it('draws text that runs on over the cells beside it in rows and columns held in place, and those above what scrolls', async () => {
             const long = 'Words that take far more room than one column';
             const fixture = open({

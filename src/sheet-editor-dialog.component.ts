@@ -38,8 +38,8 @@ import {
     withConditional, withoutConditional, type ConditionalWhen,
 } from './conditional';
 import {
-    breaksLines, type CellPaint, fontStack, isFilled, LINE, linePx, paintCell, piecesOf, roomBeside, runningSide, scriptScale, type ShownKind,
-    standingPx, UNPAINTED,
+    breaksLines, type CellPaint, fontStack, heldLines, isFilled, LINE, linePx, paintCell, piecesOf, roomBeside, runningSide, scriptScale,
+    type ShownKind, standingPx, UNPAINTED,
 } from './cell-look';
 import { otherInWords } from './conditional-kinds';
 import { runsOver, type RunsOver, type WideCell } from './running-text';
@@ -1083,6 +1083,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                             [class.sheet-editor__cell--match]="isMatch(ref)"
                                             [class.sheet-editor__cell--frozen-row]="isFrozenRow(row)"
                                             [class.sheet-editor__cell--frozen-col]="isFrozenColumn(col)"
+                                            [class.sheet-editor__cell--crossed]="true === paint.crossedBefore"
                                             [class.sheet-editor__cell--runs-over]="undefined !== paint.drawn?.place?.['z-index']"
                                             [style.top.px]="isFrozenRow(row) ? frozenTopPx(row) : null"
                                             [style.left.px]="isFrozenColumn(col) ? frozenLeftPx(col) : null"
@@ -1650,6 +1651,19 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
         }
         /* Text that runs over the cells beside it: each of them has a ground of its own here, and would cover it. */
         .sheet-editor__cell--runs-over:is(.sheet-editor__cell--frozen-row, .sheet-editor__cell--frozen-col) { z-index: 3; }
+        /* The lines between cells belong to the table and scroll away with it. What is held in place draws its own over them, or
+           it stands without lines, with what goes by underneath showing where they were. */
+        .sheet-editor__cell--frozen-row::after, .sheet-editor__cell--frozen-col::after,
+        .sheet-editor__corner::after, .sheet-editor__col-head::after, .sheet-editor__row-head::after {
+            content: ''; position: absolute; border: inherit; pointer-events: none;
+            top: calc(-1 * var(--line-top, 1px)); right: calc(-1 * var(--line-right, 1px));
+            bottom: calc(-1 * var(--line-bottom, 1px)); left: calc(-1 * var(--line-left, 1px));
+        }
+        /* No line where text runs across it, and the ground of the cell in its place: left open, what goes by underneath shows there. */
+        .sheet-editor__cell--crossed::after { border-left-width: 0; }
+        .sheet-editor__cell--crossed::before {
+            content: ''; position: absolute; top: 0; bottom: 0; left: -1px; width: 1px; background: inherit; pointer-events: none;
+        }
         /* The block where the two overlap has to sit above both. */
         .sheet-editor__cell.sheet-editor__cell--frozen-row.sheet-editor__cell--frozen-col { z-index: 4; }
         .sheet-editor__cell--runs-over.sheet-editor__cell--frozen-row.sheet-editor__cell--frozen-col { z-index: 5; }
@@ -5064,7 +5078,7 @@ export class SheetEditorDialogComponent {
         const sheet = this.doc()?.sheets[this.activeSheet()];
         if (undefined === sheet) return UNPAINTED;
 
-        const paint = paintCell(sheet, ref, {
+        const cell = paintCell(sheet, ref, {
             look: this.ruleLook()?.(ref) ?? null,
             editing: this.editing && this.activeRef() === ref,
             text: () => this.shownAt(ref),
@@ -5077,6 +5091,11 @@ export class SheetEditorDialogComponent {
             crossed: this.runningText().crossed.has(ref),
             fontsSettled: this.fontsSettled(),
         });
+        const at = parseRef(ref);
+        const held = null !== at && (this.isFrozenRow(at.row) || this.isFrozenColumn(at.column));
+        const before = held && columnToIndex(at.column) > 1 ? indexToColumn(columnToIndex(at.column) - 1) + at.row : null;
+        const crossedBefore = null !== before && undefined === cell.box['border-left'] && this.runningText().crossed.has(before);
+        const paint = held ? { ...cell, crossedBefore, box: { ...cell.box, ...heldLines(cell.box) } } : cell;
 
         const pointed = this.pointedAt(ref);
 
