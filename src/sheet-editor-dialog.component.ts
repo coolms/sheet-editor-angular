@@ -8,7 +8,7 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
-import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, HostedSaveRefused, fileWithChanges, type HostedCopy } from '@coolms/ui-angular';
+import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, EDITOR_PLACES, HostedSaveRefused, fileWithChanges, type EditorPlaceWidth, type HostedCopy, type WorkbookPlace } from '@coolms/ui-angular';
 import { drawPinchOf } from './grid-pinch';
 import { followPagePinch, type PinchCame, SIDE_PANEL_RANGE } from '@coolms/ui-client';
 import { Store } from '@ngxs/store';
@@ -2869,6 +2869,7 @@ export class SheetEditorDialogComponent {
         this.destroyRef.onDestroy(this.unsaved.watch(this, () => this.dirty()));
         this.tellHost();
         this.load();
+        this.tellPlaces();
         // Measured again when the edits rest: the line goes as soon as the workbook fits.
         effect(onCleanup => {
             this.doc();
@@ -3545,6 +3546,110 @@ export class SheetEditorDialogComponent {
         this.inputFor(this.firstShownCell())?.focus({ preventScroll: true });
     }
 
+    /** The keys to the cell the sheet has already, or to its first one. Somebody who is in the grid by then stays there. */
+    private toOwnCell(): void {
+        const ref = this.activeRef();
+        if ('' === ref) this.toFirstCell();
+        else if (!this.gridHasKeys()) this.toCellAt(ref);
+    }
+
+    private gridHasKeys(): boolean {
+        return true === this.bodyBox()?.nativeElement.contains(document.activeElement);
+    }
+
+    /** The keys to a cell that is chosen already: this is no arrival at it, so the selection stays as it was. */
+    private toCellAt(ref: string): void {
+        const control = this.controlFor(ref);
+        if (null === control) { this.keepKeys(); return; }
+        this.extendingFor = ref;
+        control.focus({ preventScroll: true });
+    }
+
+    // -- Where the person was ------------------------------------------------
+    //
+    // Kept by the application for the person and the file, never in the file: nothing here changes the workbook.
+
+    private readonly places = inject(EDITOR_PLACES, { optional: true });
+    /** Where the person left this workbook, asked for beside its content. */
+    private placeBefore: Promise<WorkbookPlace | null> | null = null;
+    /** The person has pressed, typed or scrolled since the content is there: they are no longer taken anywhere, and are followed. */
+    private moved = false;
+
+    private placeWidth(): EditorPlaceWidth {
+        // The element of the component is a line's own and has no width.
+        const width = this.host.nativeElement.querySelector('.sheet-editor')?.clientWidth ?? 0;
+
+        return width < 640 ? 'narrow' : 'wide';
+    }
+
+    /** Not once a copy is edited in place of the file opened: only that file's id is known here. */
+    private hasPlace(): boolean {
+        return this.inPlace() && this.target().path === this.node.path;
+    }
+
+    private askForPlace(): void {
+        const places = this.places;
+        this.placeBefore = null;
+        if (null === places || !this.hasPlace()) return;
+        // How wide the editor is shows once it is drawn, which is long before the content comes.
+        this.placeBefore = new Promise<void>(resolve => afterNextRender(() => resolve(), { injector: this.injector }))
+            .then(() => places.before<WorkbookPlace>(this.node.id, this.placeWidth()));
+    }
+
+    /** Where the person is now, as it is told: the corner is the first cell seen that is not held in place. */
+    protected readonly placeHere = computed((): WorkbookPlace | null => {
+        const sheet = this.activeSheet(), cell = this.activeRef(), held = this.frozen();
+        if (undefined === this.doc()?.sheets[sheet]) return null;
+        // A pixel further: the browser rounds where it scrolls to, and may stand just before the row.
+        const row = trackAt(this.scrollTop() + this.offsetOf(held.rows + 1) + 1, this.usualRowPx(), this.heightOverrides());
+        const column = trackAt(this.scrollLeft() + this.colOffsetOf(held.columns + 1) + 1, this.usualColumnPx(), this.widthOverrides());
+
+        return { sheet, ...('' === cell ? {} : { cell }), corner: indexToColumn(column) + row, zoom: Math.round(this.zoom() * 100) };
+    });
+
+    /** Follows the person from their first move on. */
+    private tellPlaces(): void {
+        const places = this.places;
+        if (null === places) return;
+        const host: HTMLElement = this.host.nativeElement;
+        const moved = (): void => { this.moved = true; };
+        this.zone.runOutsideAngular(() => {
+            for (const kind of ['pointerdown', 'touchstart', 'wheel', 'keydown']) host.addEventListener(kind, moved, { capture: true, passive: true });
+        });
+        effect(() => {
+            const place = this.placeHere();
+            if (null !== place && this.moved && this.hasPlace()) places.now(this.node.id, this.placeWidth(), place);
+        });
+    }
+
+    /** To where the person left the workbook. What the file no longer has is passed over; the cell and the corner go with their sheet. */
+    private comeBack({ sheet, cell, corner, zoom }: WorkbookPlace): void {
+        const doc = this.doc();
+        if (null === doc) return;
+        if (undefined !== zoom) this.applyZoom(zoom / 100, 0, 0);
+        if (undefined !== sheet && !shownSheetsOf(doc).includes(sheet)) return;
+        const hadKeys = this.leaveCells();
+        if (undefined !== sheet) this.selectSheet(sheet, null);
+        this.standAt(this.placeAt(cell, corner), hadKeys);
+    }
+
+    /** The place on the sheet on screen with this cell and this corner; rows and columns are added until both are there. */
+    private placeAt(cell = '', corner = ''): SheetPlace {
+        const [at, first, held, { rows, cols }] = [parseRef(cell), parseRef(corner), this.frozen(), this.extent()];
+        const [row, column] = [Math.max(first?.row ?? 1, held.rows + 1), Math.max(columnToIndex(first?.column ?? 'A'), held.columns + 1)];
+        // Scrolled to the corner, a whole window more has to be there: the browser's, since the grid comes with the content and is not measured yet.
+        // Counted in pixels: rows and columns that are hidden or small fill less of it than their number says.
+        const [top, left, zoom] = [this.offsetOf(row), this.colOffsetOf(column), this.zoom()];
+        const missing = (cell: number, there: number, px: number, usual: number): number => Math.max(0, cell - there, Math.ceil(px / usual));
+
+        return {
+            ref: cell, anchor: cell,
+            top: top - this.offsetOf(held.rows + 1), left: left - this.colOffsetOf(held.columns + 1),
+            rows: this.grownRows() + missing(at?.row ?? 1, rows, top + window.innerHeight / zoom - this.offsetOf(rows + 1), this.usualRowPx()),
+            cols: this.grownCols() + missing(columnToIndex(at?.column ?? 'A'), cols, left + window.innerWidth / zoom - this.colOffsetOf(cols + 1), this.usualColumnPx()),
+        };
+    }
+
     /** Where each sheet was left in this window: it comes back as it was, as in Excel. */
     private readonly leftAt = new Map<string, SheetPlace>();
 
@@ -3563,13 +3668,24 @@ export class SheetEditorDialogComponent {
         if (name === from) return;
         // The cell in work is left while its own sheet is on screen. Left later, when the grid takes it off the page, it
         // would give its text to the same cell of the sheet shown next.
-        const body = this.bodyBox()?.nativeElement, focused = document.activeElement;
-        const hadKeys = focused instanceof HTMLElement && true === body?.contains(focused);
-        if (hadKeys) focused.blur();
+        const hadKeys = this.leaveCells();
         if (undefined === this.doc()?.sheets[from]) this.leftAt.delete(from);
         else this.leftAt.set(from, this.placeNow());
 
         this.activeSheet.set(name);
+        this.standAt(back, hadKeys);
+    }
+
+    /** Takes the keys from the cell that has them, which stores its text; whether one had them. */
+    private leaveCells(): boolean {
+        const hadKeys = this.gridHasKeys();
+        if (hadKeys) (document.activeElement as HTMLElement).blur();
+
+        return hadKeys;
+    }
+
+    /** The sheet on screen stands at this place, or at its beginning; `hadKeys`: its cell gets the keys. */
+    private standAt(back: SheetPlace | null, hadKeys: boolean): void {
         // Growth belongs to a scroll session, not to the document -- carrying it
         // over would render extra blank columns onto a sheet just opened. The
         // scroll position goes with it, or the new sheet opens showing a
@@ -3586,12 +3702,10 @@ export class SheetEditorDialogComponent {
         this.focusCell(ref);
         if (ref === back?.ref) this.anchorRef.set(back.anchor);
         afterNextRender(() => {
+            const body = this.gridBody();
+            body?.style.setProperty('--sheet-zoom', String(zoom));
             body?.scrollTo(left, top);
-            if (!hadKeys || ref !== this.activeRef()) return;
-            const control = this.controlFor(ref);
-            if (null === control) this.keepKeys();
-            // The selection stays as it was: this is no arrival at the cell.
-            else { this.extendingFor = ref; control.focus({ preventScroll: true }); }
+            if (hadKeys && ref === this.activeRef()) this.toCellAt(ref);
         }, { injector: this.injector });
     }
 
@@ -7305,6 +7419,7 @@ export class SheetEditorDialogComponent {
 
     private load(): void {
         if (this.inPlace()) {
+            this.askForPlace();
             this.loadInPlace();
 
             return;
@@ -7370,14 +7485,21 @@ export class SheetEditorDialogComponent {
         this.rebase(doc);
         const shown = shownSheetsOf(doc);
         this.leftAt.clear();
+        this.activeRef.set('');
+        this.anchorRef.set('');
         this.activeSheet.set(shown.includes(front) ? front : shown[0] ?? sheetNamesOf(doc)[0] ?? '');
         this.unreadable.set(!ok);
         this.unanswered.set(false);
         this.loading.set(false);
+        // A press or a key while there was nothing to move is no move.
+        this.moved = false;
 
         this.measureViewport();
-        // The sheet opens on its first cell, ready for the keyboard, not on the sheet select.
-        if (ok) requestAnimationFrame(() => this.toFirstCell());
+        // Ready for the keyboard, in a cell and not on the sheet select: where the person left it, else in the first one.
+        if (ok) {
+            void this.placeBefore?.then(place => { if (null !== place && !this.moved) this.comeBack(place); });
+            requestAnimationFrame(() => this.toOwnCell());
+        }
 
         if (!ok) {
             this.toast.error(this.inPlace() ? 'This spreadsheet could not be read.' : 'This file is not a readable .dsheet.');
