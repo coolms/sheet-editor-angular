@@ -328,7 +328,6 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
         '(keydown.f11)': 'onFullScreenKey($event)',
         '(keydown.control.f)': 'onFindShortcut($event)',
         '(keydown.meta.f)': 'onFindShortcut($event)',
-        '(window:resize)': 'measureGrown()',
     },
     template: `
         <div class="sheet-editor" [class.sheet-editor--full]="fullScreen()" [class.sheet-editor--editing]="editingNow()"
@@ -1506,7 +1505,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                         @if (dirty()) {
                             <span class="sheet-editor__dirty">unsaved changes</span>
                         }
-                        <span class="sheet-editor__status">{{ statusText() }}</span>
+                        @if (statusText(); as status) { <span class="sheet-editor__status">{{ status }}</span> }
                     </div>
                 </cms-editor-statusbar>
             </div>
@@ -2142,7 +2141,7 @@ export class SheetEditorDialogComponent {
 
     private static readonly GROW_COLS = 8;
 
-    /** Distance from the edge, in px, at which more columns are added. */
+    /** Distance from the edge, in px, at which more rows and columns are added; so much of the grid stands beyond the window. */
     private static readonly GROW_THRESHOLD_PX = 240;
 
     /**
@@ -2203,6 +2202,55 @@ export class SheetEditorDialogComponent {
 
         return { rows: base.rows + this.grownRows(), cols: Math.max(1, Math.min(base.cols + this.grownCols(), end)) };
     });
+
+    /**
+     * How many rows and columns the grid is short of what the window shows and a margin beyond it. A step, not the sum: how
+     * wide the further ones are is known once they are there.
+     */
+    private readonly lacking = computed(() => {
+        const { rows, cols } = this.extent(), margin = SheetEditorDialogComponent.GROW_THRESHOLD_PX / this.zoom();
+        const from = this.doc()?.sheets[this.activeSheet()]?.hiddenColumnsFrom;
+        const short = (there: number, last: number, px: number, usual: number): number =>
+            there >= last || px <= 0 ? 0 : Math.min(last - there, Math.ceil(px / Math.max(1, usual)));
+
+        return {
+            rows: short(rows, LAST.row, this.scrollTop() + this.viewportHeight() + margin - this.totalHeight(), this.usualRowPx()),
+            cols: short(cols, undefined === from ? LAST.column : columnToIndex(from) - 1,
+                this.scrollLeft() + this.viewportWidth() + margin - this.totalWidth(), this.usualColumnPx()),
+        };
+    }, { equal: (a, b) => a.rows === b.rows && a.cols === b.cols });
+
+    /** The window is covered whatever made it larger than the grid: opening, another sheet, its size, the zoom, lines that were hidden. */
+    private readonly covered = effect(() => {
+        this.lacking();
+        untracked(() => this.cover());
+    });
+
+    /** Adds what is lacking; whether anything was. */
+    private cover(): boolean {
+        let added = false;
+        for (let { rows, cols } = this.lacking(); rows > 0 || cols > 0; { rows, cols } = this.lacking()) {
+            this.grow(rows, cols);
+            added = true;
+        }
+
+        return added;
+    }
+
+    /** More rows and columns. What is selected from end to end, a row, a column or the sheet, stays so. */
+    private grow(rows: number, cols: number): void {
+        if (0 === rows && 0 === cols) return;
+
+        const was = this.extent(), box = this.selectionBox(), anchor = parseRef(this.anchorRef());
+        this.grownRows.update((grown) => grown + rows);
+        this.grownCols.update((grown) => grown + cols);
+        if (null === box || null === anchor) return;
+
+        const now = this.extent();
+        const row = box.top <= 1 && box.bottom === was.rows && anchor.row === was.rows ? now.rows : anchor.row;
+        const column = box.left <= 1 && box.right === was.cols && columnToIndex(anchor.column) === was.cols ? indexToColumn(now.cols) : anchor.column;
+        if (row !== anchor.row || column !== anchor.column) this.anchorRef.set(column + row);
+    }
 
     /**
      * Rows that state a height, sorted -- the only rows whose position differs
@@ -2671,12 +2719,11 @@ export class SheetEditorDialogComponent {
         // rows cannot be aimed anyway. Growing keeps the sheet effectively
         // endless while the scrollbar stays usable -- which is what Sheets does,
         // and for the same reason.
-        if (el.scrollHeight - el.scrollTop - el.clientHeight < SheetEditorDialogComponent.GROW_THRESHOLD_PX) {
-            this.grownRows.update(n => n + SheetEditorDialogComponent.GROW_ROWS);
-        }
-        if (el.scrollWidth - el.scrollLeft - el.clientWidth < SheetEditorDialogComponent.GROW_THRESHOLD_PX) {
-            this.grownCols.update(n => n + SheetEditorDialogComponent.GROW_COLS);
-        }
+        const near = (left: number): boolean => left < SheetEditorDialogComponent.GROW_THRESHOLD_PX;
+        this.grow(
+            near(el.scrollHeight - el.scrollTop - el.clientHeight) ? SheetEditorDialogComponent.GROW_ROWS : 0,
+            near(el.scrollWidth - el.scrollLeft - el.clientWidth) ? SheetEditorDialogComponent.GROW_COLS : 0,
+        );
     }
 
     /**
@@ -2777,6 +2824,14 @@ export class SheetEditorDialogComponent {
     };
 
     private readonly bodyBox = viewChild<ElementRef<HTMLElement>>('bodyBox');
+
+    private readonly sized = effect((onCleanup) => {
+        const body = this.bodyBox()?.nativeElement;
+        if (undefined === body) return;
+        const sizes = new ResizeObserver(() => this.measureGrown());
+        sizes.observe(body);
+        onCleanup(() => sizes.disconnect());
+    });
     private readonly keysBox = viewChild<ElementRef<HTMLInputElement>>('keysBox');
 
     /**
@@ -2849,10 +2904,16 @@ export class SheetEditorDialogComponent {
         const left = body.scrollLeft;
         const top = body.scrollTop;
         const ratio = to / from;
+        const [toLeft, toTop] = [(left + anchorX) * ratio - anchorX, (top + anchorY) * ratio - anchorY];
+
+        // Zoomed out, the window shows more of the sheet than is drawn: it is drawn before the grid is asked to stand there.
+        this.scrollLeftPx.set(Math.max(0, toLeft));
+        this.scrollTopPx.set(Math.max(0, toTop));
+        if (this.cover()) this.changes.detectChanges();
 
         body.style.setProperty('--sheet-zoom', String(to));
-        body.scrollLeft = (left + anchorX) * ratio - anchorX;
-        body.scrollTop = (top + anchorY) * ratio - anchorY;
+        body.scrollLeft = toLeft;
+        body.scrollTop = toTop;
 
         // Read BACK rather than assumed: at the edges the browser clamps what
         // was asked for, and a window computed from the position we wanted
@@ -2869,9 +2930,8 @@ export class SheetEditorDialogComponent {
 
     protected readonly statusText = computed(() => {
         if (this.unreadable()) return 'Not opened';
-        const { rows, cols } = this.extent();
 
-        return `${rows} × ${cols}${this.endMode() ? ' · End mode' : ''}`;
+        return this.endMode() ? 'End mode' : null;
     });
 
     constructor() {
@@ -7569,10 +7629,11 @@ export class SheetEditorDialogComponent {
     }
 
     /**
-     * The window has another size. A smaller one takes nothing off the page: on a phone it is the keyboard coming up, and the
-     * cell it came up for may stand below the new edge. The next scroll measures both ways.
+     * The box of the grid has another size: the window has, or a panel beside it was closed. A smaller one takes nothing off
+     * the page: on a phone it is the keyboard coming up, and the cell it came up for may stand below the new edge. The next
+     * scroll measures both ways.
      */
-    protected measureGrown(): void {
+    private measureGrown(): void {
         this.measureViewport({ height: this.viewportHeightPx(), width: this.viewportWidthPx() });
     }
 

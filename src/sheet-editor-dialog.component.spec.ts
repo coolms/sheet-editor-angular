@@ -3205,7 +3205,7 @@ describe('SheetEditorDialogComponent', () => {
 
     it('goes on from End with an arrow or Home, and says that it waits for one', async () => {
         const fixture = await onScreen(BLOCK, 'A1');
-        const status = (): string => fixture.nativeElement.querySelector('.sheet-editor__status').textContent;
+        const status = (): string => fixture.nativeElement.querySelector('.sheet-editor__status')?.textContent ?? '';
         await pressing(fixture, ['End']);
         expect(cursor(fixture)).toBe('A1');
         expect(status()).toContain('End mode');
@@ -3373,7 +3373,7 @@ describe('SheetEditorDialogComponent', () => {
     it('shows what is hidden before the first header and after the last one, which no click can select', () => {
         const fixture = opened({ version: 1, sheets: { S: { cells: { B3: { value: 'x' } }, hiddenRows: [1, 2], hiddenColumnsFrom: 'C' } } });
         expect(heads(fixture, 'col'), 'the sheet ends where the rest is hidden').toEqual(['A', 'B']);
-        expect(fixture.nativeElement.querySelector('.sheet-editor__status').textContent, 'and says so').toMatch(/ 2$/);
+        expect(fixture.nativeElement.querySelector('.sheet-editor__status'), 'how large the grid is drawn is nothing to say').toBeNull();
 
         openHead(fixture, 'row', '3');
         choose(fixture, 'Unhide rows');
@@ -4679,6 +4679,77 @@ describe('SheetEditorDialogComponent', () => {
         return { fixture, settled };
     }
 
+    /** How far the cells reach beyond the right and the lower edge of the window of the grid; negative where it stays empty. */
+    function beyond(fixture: ReturnType<typeof makeFixture>): { right: number; below: number } {
+        const body: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body'), box = body.getBoundingClientRect();
+        const last = [...body.querySelectorAll<HTMLElement>('td.sheet-editor__cell')].map((cell) => cell.getBoundingClientRect());
+
+        return { right: Math.max(...last.map((cell) => cell.right)) - box.left - body.clientWidth, below: Math.max(...last.map((cell) => cell.bottom)) - box.top - body.clientHeight };
+    }
+
+    function zoomChosen(fixture: ReturnType<typeof makeFixture>, percent: number): void {
+        const select: HTMLSelectElement = fixture.nativeElement.querySelector('[data-test="cms-editor-statusbar-zoom"]');
+        select.value = String(percent);
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    describe('covers its window with cells before anything is scrolled', () => {
+        const TWO = { version: 1, sheets: { S: { cells: { A1: { value: 'x' } } }, T: { cells: { A1: { value: 'y' } } } } };
+
+        it('on opening, wider than the columns a sheet begins with, and on another sheet', async () => {
+            const { fixture, settled } = await atWidth(3000, TWO);
+            expect(beyond(fixture).right).toBeGreaterThanOrEqual(0);
+            fixture.nativeElement.querySelector('[data-test="sheet-tabs"] [role="tab"]:nth-of-type(2), [data-test="sheet-tabs"] [role="tab"][aria-selected="false"]').click();
+            await settled();
+            expect(cellInput(fixture, 'A1')!.value, 'the control: the other sheet').toBe('y');
+            expect(beyond(fixture).right).toBeGreaterThanOrEqual(0);
+        });
+
+        it('when it is made wider, by the window or by a panel that is closed beside it', async () => {
+            const { fixture, settled } = await atWidth(900, TWO);
+            fixture.nativeElement.querySelector('.sheet-editor').style.width = '2600px';
+            await settled();
+            expect(beyond(fixture).right).toBeGreaterThanOrEqual(0);
+        });
+
+        it('when it is zoomed out, and the first cell seen stays the first one', async () => {
+            const { fixture, settled } = await atWidth(1500, TWO), body: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
+            zoomChosen(fixture, 50);
+            await settled();
+            expect(Math.min(...Object.values(beyond(fixture))), JSON.stringify(beyond(fixture))).toBeGreaterThanOrEqual(0);
+
+            zoomChosen(fixture, 100);
+            await settled();
+            body.scrollLeft = body.scrollWidth;
+            body.dispatchEvent(new Event('scroll'));
+            await settled();
+            const from = body.scrollLeft;
+            expect(from, 'the control: it is scrolled').toBeGreaterThan(0);
+            zoomChosen(fixture, 50);
+            await settled();
+            expect(Math.abs(body.scrollLeft - from / 2)).toBeLessThanOrEqual(1);
+            expect(beyond(fixture).right).toBeGreaterThanOrEqual(0);
+        });
+
+        it('with nearly every row hidden, and the columns narrow', async () => {
+            const hiddenRows = Array.from({ length: 990 }, (_, at) => at + 5);
+            const { fixture } = await atWidth(1200, { version: 1, sheets: { S: { cells: { A1: { value: 'x' } }, hiddenRows, defaultColumnWidth: 1 } } });
+            expect(Math.min(...Object.values(beyond(fixture))), JSON.stringify(beyond(fixture))).toBeGreaterThanOrEqual(0);
+        });
+
+        it('and a row chosen whole stays chosen whole', async () => {
+            const { fixture, settled } = await atWidth(1500, TWO);
+            const head = (): HTMLElement => fixture.nativeElement.querySelector('.sheet-editor__row-head[aria-label$=" 3"]');
+            head().dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            await settled();
+            const chosen = head().className;
+            expect(chosen).toContain('selected');
+            zoomChosen(fixture, 50);
+            await settled();
+            expect(head().className).toBe(chosen);
+        });
+    });
+
     it('fills the window with cells when it grows, before anything is scrolled', async () => {
         const { fixture, settled } = await atWidth(1200);
         const body: HTMLElement = fixture.nativeElement.querySelector('.sheet-editor__body');
@@ -4686,7 +4757,6 @@ describe('SheetEditorDialogComponent', () => {
         const drawnTo = (): number => Math.max(...Array.from<HTMLElement>(body.querySelectorAll('tbody tr')).map(row => row.getBoundingClientRect().bottom)) - body.getBoundingClientRect().top;
         const sized = async (px: number): Promise<void> => {
             body.style.height = px + 'px';
-            window.dispatchEvent(new Event('resize'));
             await settled();
         };
         await sized(200);
@@ -4703,7 +4773,6 @@ describe('SheetEditorDialogComponent', () => {
         body.style.flex = 'none';
         const sized = async (px: number): Promise<void> => {
             body.style.height = px + 'px';
-            window.dispatchEvent(new Event('resize'));
             await settled();
         };
         await sized(1500);
