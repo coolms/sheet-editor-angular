@@ -497,10 +497,10 @@ describe('SheetEditorDialogComponent', () => {
                 expect(cellInput(fixture, 'A10')!.value).toBe('7');
             });
 
-            it('asks for no date format where no cell shows the short date', async () => {
+            it('asks for the date format at the opening, before a date can be typed', async () => {
                 open({ cells: { A1: { value: '45103', numberFormat: 'dd/mm/yyyy' } } }, calibri);
                 await Promise.resolve();
-                expect(calendar.ensureLoaded).not.toHaveBeenCalled();
+                expect(calendar.ensureLoaded).toHaveBeenCalledTimes(1);
             });
 
             describe('a full date typed into a cell without a format', () => {
@@ -540,6 +540,16 @@ describe('SheetEditorDialogComponent', () => {
                     const { cells } = await typed(fixture, texts);
                     expect(Object.fromEntries(Object.keys(texts).map(ref => [ref, cells[ref].value]))).toEqual(texts);
                     expect([cells['A8'].numberFormat, cells['B3'].numberFormat]).toEqual([undefined, '@']);
+                });
+
+                it('is a date in the first cell too, typed and left at once: the format was asked for at the opening', async () => {
+                    calendar.dateFormat.set('dd.MM.yyyy');
+                    const fixture = open(purchases(), calibri);
+                    const input = go(fixture, 'A6');
+                    await Promise.resolve();
+                    typeInto(fixture, input, '26.06.2023');
+                    go(fixture, 'A1');
+                    expect(sheetOf(fixture).cells['A6']).toEqual({ value: '45103', numberFormat: 'mm-dd-yy' });
                 });
 
                 it('stays text where it is pasted over a cell', async () => {
@@ -1795,6 +1805,51 @@ describe('SheetEditorDialogComponent', () => {
         expect(mergeButton(fixture).title, 'the range must start where the author last clicked')
             
             .toContain('B3:D3');
+    });
+
+    describe('a press on the line between two cells', () => {
+        const press = (fixture: ReturnType<typeof makeFixture>, ref: string, init: MouseEventInit = {}): MouseEvent => {
+            const event = mousedown(cellInput(fixture, ref)!.closest('td')!, init);
+            document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+            fixture.detectChanges();
+
+            return event;
+        };
+        const opened = (): ReturnType<typeof makeFixture> => {
+            const fixture = makeFixture();
+            respondWith(SMALL);
+            fixture.detectChanges();
+
+            return fixture;
+        };
+
+        it('chooses the cell whose line it is, ready to be typed into', () => {
+            const fixture = opened();
+            const event = press(fixture, 'C4');
+
+            expect(event.defaultPrevented, 'the browser would take the focus away from the sheet').toBe(true);
+            expect(document.activeElement).toBe(cellInput(fixture, 'C4'));
+            expect(fixture.nativeElement.querySelector('.sheet-editor__cell--active input').getAttribute('aria-label')).toBe('C4');
+        });
+
+        it('extends the selection with Shift, as a press in the cell does', () => {
+            const fixture = opened();
+            cellInput(fixture, 'A1')!.focus();
+            fixture.detectChanges();
+            press(fixture, 'C1', { shiftKey: true });
+
+            expect(mergeButton(fixture).title).toContain('A1:C1');
+            expect(document.activeElement).toBe(cellInput(fixture, 'A1'));
+        });
+
+        it('leaves the right button to the menu', () => {
+            const fixture = opened();
+            cellInput(fixture, 'A1')!.focus();
+            fixture.detectChanges();
+            press(fixture, 'C4', { button: 2 });
+
+            expect(document.activeElement).toBe(cellInput(fixture, 'A1'));
+        });
     });
 
     // ---- Form elements -----------------------------------------------------
