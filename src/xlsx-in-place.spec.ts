@@ -269,6 +269,16 @@ describe('The sheet editor edits an .xlsx in place', () => {
             fixture.detectChanges();
         }
 
+        /** The tools stand on tabs: Undo on Home, the filter's on Data. */
+        function onTab(fixture: ReturnType<typeof open>, name: 'home' | 'data'): void {
+            fixture.nativeElement.querySelector(`[data-tab="${name}"]`).click();
+            fixture.detectChanges();
+        }
+        function removeFilter(fixture: ReturnType<typeof open>): void {
+            onTab(fixture, 'data');
+            click(fixture, 'Remove filter');
+        }
+
         const lossBlock = (fixture: ReturnType<typeof open>): HTMLElement | null =>
             fixture.nativeElement.querySelector('[data-test="xlsx-losses"]');
 
@@ -344,9 +354,9 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
                 return fixture;
             };
-            const front = (fixture: ReturnType<typeof open>): string => fixture.nativeElement.querySelector('[role="tab"][aria-selected="true"]').textContent.trim();
+            const front = (fixture: ReturnType<typeof open>): string => fixture.nativeElement.querySelector('[data-test="sheet-tabs"] [role="tab"][aria-selected="true"]').textContent.trim();
             const choose = (fixture: ReturnType<typeof open>, name: string): void => {
-                Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]')).find(tab => name === tab.textContent!.trim())!.click();
+                Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[data-test="sheet-tabs"] [role="tab"]')).find(tab => name === tab.textContent!.trim())!.click();
                 fixture.detectChanges();
             };
             const isChanged = (fixture: ReturnType<typeof open>): boolean => fixture.componentInstance['dirty']();
@@ -384,7 +394,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
             it('goes by its new name, and is in a copy', async () => {
                 const fixture = opened('Rent');
                 copyName = 'Lease';
-                fixture.nativeElement.querySelector('[role="tab"][aria-selected="true"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+                fixture.nativeElement.querySelector('[data-test="sheet-tabs"] [role="tab"][aria-selected="true"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
                 await new Promise(done => setTimeout(done));
                 fixture.detectChanges();
                 expect(front(fixture), 'the subject').toBe('Lease');
@@ -444,7 +454,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
             const read = (book: object = BOOK): void => httpMock.expectOne(READ).flush({ sheet: book, contentHash: 'v1', source: 'part', losses: [] });
             const pane = (fixture: ReturnType<typeof open>): HTMLElement => fixture.nativeElement.querySelector('.sheet-editor__body');
             const cell = (fixture: ReturnType<typeof open>, ref: string): HTMLInputElement | null => fixture.nativeElement.querySelector(`input[aria-label="${ref}"]`);
-            const front = (fixture: ReturnType<typeof open>): string => fixture.nativeElement.querySelector('[role="tab"][aria-selected="true"]').textContent.trim();
+            const front = (fixture: ReturnType<typeof open>): string => fixture.nativeElement.querySelector('[data-test="sheet-tabs"] [role="tab"][aria-selected="true"]').textContent.trim();
             const at = (fixture: ReturnType<typeof open>): unknown[] => [front(fixture), fixture.componentInstance['activeRef'](), Math.round(pane(fixture).scrollTop), fixture.componentInstance['zoom']()];
             /** The usual row of a workbook that states none. */
             const ROW = 20;
@@ -559,7 +569,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
                 await frames(fixture);
                 expect(told.at(-1)!.zoom).toBe(113);
 
-                Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]')).find(tab => 'Rent' === tab.textContent!.trim())!.click();
+                Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[data-test="sheet-tabs"] [role="tab"]')).find(tab => 'Rent' === tab.textContent!.trim())!.click();
                 await frames(fixture);
                 expect(told.at(-1)).toEqual({ sheet: 'Rent', cell: 'A1', corner: 'B3', zoom: 113 });
                 expect(fixture.componentInstance['dirty']()).toBe(false);
@@ -592,7 +602,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
 
             it('is asked for again by Reload, and is the one the person was at', async () => {
                 const fixture = await opened({ sheet: 'Costs', cell: 'A4' });
-                const tab = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]')).find(one => 'Rent' === one.textContent!.trim())!;
+                const tab = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[data-test="sheet-tabs"] [role="tab"]')).find(one => 'Rent' === one.textContent!.trim())!;
                 tab.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
                 tab.click();
                 await frames(fixture);
@@ -673,9 +683,10 @@ describe('The sheet editor edits an .xlsx in place', () => {
                     httpMock.expectOne(READ).flush({ sheet: { version: 1, sheets: { S: list } }, contentHash: 'v1', source: 'package', losses: [], ...(filtered ? { filtered } : {}) });
                     fixture.detectChanges();
                     expect(rows(fixture)).toEqual(['A2', 'A5']);
-                    click(fixture, 'Remove filter');
+                    removeFilter(fixture);
                     fixture.detectChanges();
                     expect(rows(fixture), JSON.stringify(filtered)).toEqual(after);
+                    onTab(fixture, 'home');
                     (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('button[aria-label="Undo"]')!.click();
                     fixture.detectChanges();
                     expect(rows(fixture)).toEqual(['A2', 'A5']);
@@ -686,7 +697,7 @@ describe('The sheet editor edits an .xlsx in place', () => {
                     expect([sent.hiddenRows, sent.autoFilter, 'filterHides' in sent], 'with the filter').toEqual([[3, 4], 'A1:A5', false]);
                     kept.flush({ contentHash: 'v2' });
                     fixture.detectChanges();
-                    click(fixture, 'Remove filter');
+                    removeFilter(fixture);
                     click(fixture, 'Save');
                     const save = httpMock.expectOne(r => r.method === 'PUT');
                     const { S } = save.request.body.sheet.sheets;

@@ -22,7 +22,7 @@ import { FLOATING_BELOW_THEN_ABOVE } from '@coolms/ui-angular';
         <button #button type="button" class="cms-tool cms-tool--words" cdkOverlayOrigin #anchor="cdkOverlayOrigin"
                 [title]="tip() || label()" [attr.aria-label]="label()" aria-haspopup="true" [attr.aria-expanded]="open()"
                 [disabled]="off()" (click)="toggle($event)">
-            <ng-content />
+            <ng-content /><span class="sheet-tool-menu__name">{{ label() }}</span>
             <i class="bi bi-caret-down-fill" aria-hidden="true"></i>
         </button>
         <ng-template cdkConnectedOverlay
@@ -40,6 +40,9 @@ import { FLOATING_BELOW_THEN_ABOVE } from '@coolms/ui-angular';
     `,
     styles: [`
         button, .sheet-tool-menu { font-variant-ligatures: none; }
+        /* Its picture in the row; in the "..." menu its name beside it, as every tool there says its own. */
+        .sheet-tool-menu__name { display: none; }
+        :host-context(.cms-toolbar-row__menu) .sheet-tool-menu__name { display: inline; font-size: .875rem; }
         .sheet-tool-menu {
             display: flex; flex-direction: column; gap: var(--cms-space-1);
             max-width: 90vw; padding: var(--cms-space-2);

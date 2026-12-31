@@ -8,11 +8,11 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
-import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, CmsToolbarRowComponent, EDITOR_HOST, EDITOR_PLACES, HostedSaveRefused, fileWithChanges, type EditorPlaceWidth, type HostedCopy, type WorkbookPlace } from '@coolms/ui-angular';
+import { CmsEditorStatusbarComponent, CmsToolbarEntryDirective, EDITOR_HOST, EDITOR_PLACES, HostedSaveRefused, fileWithChanges, type EditorPlaceWidth, type HostedCopy, type WorkbookPlace } from '@coolms/ui-angular';
 import { drawPinchOf } from './grid-pinch';
 import { followPagePinch, type PinchCame, SIDE_PANEL_RANGE } from '@coolms/ui-client';
 import { Store } from '@ngxs/store';
-import { AppConfigState, CmsSidePanelComponent, CmsSidePanelPictureDirective, FloatingMenus, isRefusal, refusalWords, SidePanelKeeper } from '@coolms/core-angular';
+import { AppConfigState, CmsSidePanelComponent, CmsSidePanelPictureDirective, CmsToolbarTabComponent, CmsToolbarTabsComponent, FloatingMenus, isRefusal, refusalWords, SidePanelKeeper } from '@coolms/core-angular';
 import type { SidePanelEntry, SidePanelRange, SidePanelState } from '@coolms/ui-client';
 import { choiceKey, countsWithoutFiltered, rowsChosenAway, withoutChoices, withRowsFiltered, type FilterChoices } from './filter-choices';
 import { countsTheSame, sameRowsAway } from './formula/counted';
@@ -313,7 +313,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
 @Component({
     selector: 'app-sheet-editor',
     standalone: true,
-    imports: [CmsLoaderComponent, NgStyle, NgTemplateOutlet, CdkConnectedOverlay, CdkScrollable, CmsToolbarRowComponent, CmsToolbarEntryDirective,
+    imports: [CmsLoaderComponent, NgStyle, NgTemplateOutlet, CdkConnectedOverlay, CdkScrollable, CmsToolbarTabsComponent, CmsToolbarTabComponent, CmsToolbarEntryDirective,
         CmsEditorStatusbarComponent, CmsSidePanelComponent, CmsSidePanelPictureDirective, SheetToolMenuComponent, SheetTabsComponent, SheetLinkCardComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     // On the HOST, not the document: the shortcut belongs to this dialog while
@@ -360,351 +360,364 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
             </div>
             }
 
-            <!-- One row: what does not fit waits behind "...", which opens it over the sheet. -->
+            <!-- The tools on tabs, one row under their names; what a row has no room for opens from "..." over the sheet. -->
             <div class="sheet-editor__toolbar" [hidden]="readOnly()">
-                <span class="sheet-editor__active">{{ activeRef() || '-' }}</span>
-                <cms-toolbar-row class="sheet-editor__row" label="Format">
-                    <ng-template cmsToolbarEntry="history">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-tool"
-                                    type="button"
-                                    title="Undo (Ctrl+Z)"
-                                    aria-label="Undo"
-                                    [disabled]="undoDepth() === 0 && !editingNow()"
-                                    (click)="undo()">
-                                <i class="bi bi-arrow-counterclockwise"></i>
-                            </button>
-                            <button class="cms-tool"
-                                    type="button"
-                                    title="Redo (Ctrl+Y)"
-                                    aria-label="Redo"
-                                    [disabled]="redoDepth() === 0"
-                                    (click)="redo()">
-                                <i class="bi bi-arrow-clockwise"></i>
-                            </button>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="font">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <label class="sheet-editor__tool">
-                                <!-- Per-OPTION selection, like the number format and for the same
-                                     reason: a [value] binding resolves before @for has
-                                     attached the options and silently falls back to ''. -->
-                                <select class="cms-tool-field sheet-editor__font" title="Font" aria-label="Font"
-                                        [disabled]="!activeRef()"
-                                        (change)="applyFamily($any($event.target).value)">
-                                    @for (family of familiesOffered(); track family) {
-                                        <option [value]="family" [selected]="activeFamily() === family">{{ family }}</option>
-                                    }
-                                </select>
-                            </label>
-                            <input class="cms-tool-field sheet-editor__size"
-                                   type="number" min="1" max="409" step="0.5"
-                                   aria-label="Font size in points"
-                                   [disabled]="!activeRef()"
-                                   [value]="activeSize()"
-                                   (change)="applySize($any($event.target))" />
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="text">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-tool"
-                                    title="Bold"
-                                    [attr.aria-pressed]="activeBold()"
-                                    [disabled]="!activeRef()"
-                                    (click)="toggleBold()">
-                                <i class="bi bi-type-bold"></i>
-                            </button>
-                            <button class="cms-tool"
-                                    title="Italic"
-                                    [attr.aria-pressed]="activeItalic()"
-                                    [disabled]="!activeRef()"
-                                    (click)="toggleItalic()">
-                                <i class="bi bi-type-italic"></i>
-                            </button>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="colour">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <label class="sheet-editor__tool" title="Text colour">
-                                <i class="bi bi-fonts"></i>
-                                <input class="cms-tool-colour"
-                                       type="color"
-                                       aria-label="Text colour"
-                                       [disabled]="!activeRef()"
-                                       [value]="activeStyle('color') || '#000000'"
-                                       (change)="applyStyle('color', $any($event.target).value)" />
-                            </label>
-                            <label class="sheet-editor__tool" title="Fill colour">
-                                <i class="bi bi-paint-bucket"></i>
-                                <input class="cms-tool-colour"
-                                       type="color"
-                                       aria-label="Fill colour"
-                                       [class.sheet-editor__swatch--none]="activeStyle('background') === ''"
-                                       [disabled]="!activeRef()"
-                                       [value]="activeStyle('background') || '#ffffff'"
-                                       (change)="applyStyle('background', $any($event.target).value)" />
-                            </label>
-                            <button class="cms-tool"
-                                    title="Clear colours"
-                                    [disabled]="!activeRef()"
-                                    (click)="clearColours()">
-                                <i class="bi bi-eraser"></i>
-                            </button>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="align">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            @for (option of alignments; track option.value) {
+                <cms-toolbar-tabs label="Spreadsheet tools" [(chosen)]="tab" [(folded)]="toolsHidden">
+                    <span cmsToolbarTabsEnd class="sheet-editor__active" title="The selected cell">{{ activeRef() || '-' }}</span>
+                    <cms-toolbar-tab name="home" label="Home" [leaves]="LEAVES.home">
+                        <ng-template cmsToolbarEntry="history">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
                                 <button class="cms-tool"
-                                        [title]="option.label"
-                                        [attr.aria-pressed]="activeStyle('align') === option.value"
-                                        [disabled]="!activeRef()"
-                                        (click)="applyStyle('align', option.value)">
-                                    <i class="bi" [class]="option.icon"></i>
+                                        type="button"
+                                        title="Undo (Ctrl+Z)"
+                                        aria-label="Undo"
+                                        [disabled]="undoDepth() === 0 && !editingNow()"
+                                        (click)="undo()">
+                                    <i class="bi bi-arrow-counterclockwise"></i>
                                 </button>
-                            }
-                            <button class="cms-tool"
-                                    title="Wrap text"
-                                    [attr.aria-pressed]="activeWrap()"
-                                    [disabled]="!activeRef()"
-                                    (click)="toggleWrap()">
-                                <i class="bi bi-text-wrap"></i>
-                            </button>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="number">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <label class="sheet-editor__tool">
-                                <!-- Selection is expressed per-OPTION, not as [value] on the
-                                     select. A [value] binding is applied before the @if
-                                     below has attached the custom option, so the browser
-                                     finds no match and resets to '' — which showed a
-                                     hand-written currency code as "General" and would have
-                                     overwritten it on the next toolbar use. -->
-                                <select class="cms-tool-field sheet-editor__format"
-                                        aria-label="Number format"
-                                        title="Text (&#64;) keeps a value from becoming a number."
+                                <button class="cms-tool"
+                                        type="button"
+                                        title="Redo (Ctrl+Y)"
+                                        aria-label="Redo"
+                                        [disabled]="redoDepth() === 0"
+                                        (click)="redo()">
+                                    <i class="bi bi-arrow-clockwise"></i>
+                                </button>
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="font" cmsToolbarEntryLabel="Font">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <label class="sheet-editor__tool">
+                                    <!-- Per-OPTION selection, like the number format and for the same
+                                         reason: a [value] binding resolves before @for has
+                                         attached the options and silently falls back to ''. -->
+                                    <select class="cms-tool-field sheet-editor__font" title="Font" aria-label="Font"
+                                            [disabled]="!activeRef()"
+                                            (change)="applyFamily($any($event.target).value)">
+                                        @for (family of familiesOffered(); track family) {
+                                            <option [value]="family" [selected]="activeFamily() === family">{{ family }}</option>
+                                        }
+                                    </select>
+                                </label>
+                                <input class="cms-tool-field sheet-editor__size"
+                                       type="number" min="1" max="409" step="0.5"
+                                       aria-label="Font size in points"
+                                       [disabled]="!activeRef()"
+                                       [value]="activeSize()"
+                                       (change)="applySize($any($event.target))" />
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="text">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <button class="cms-tool"
+                                        title="Bold"
+                                        [attr.aria-pressed]="activeBold()"
                                         [disabled]="!activeRef()"
-                                        (change)="applyFormat($any($event.target).value)">
-                                    @for (option of formats; track option.label) {
-                                        <option [value]="option.code ?? ''"
-                                                [selected]="(activeFormat() ?? '') === (option.code ?? '')">
-                                            {{ option.label }}
-                                        </option>
-                                    }
-                                    @if (hasCustomFormat()) {
-                                        <!-- A code the menu does not list, shown verbatim so an
-                                             author who hand-wrote it in the JSON can SEE it
-                                             rather than have it read as General and lost on the
-                                             next unrelated change. -->
-                                        <option [value]="activeFormat()" [selected]="true">Custom: {{ activeFormat() }}</option>
-                                    }
-                                </select>
-                            </label>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="cells">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <app-sheet-tool-menu label="Borders" tip="Rule the edges of the selected cells" [off]="!activeRef()" (opened)="readBorders()">
-                                <i class="bi bi-border-all" aria-hidden="true"></i>
-                                <ng-template>
-                                        <!-- Pressed marks what the SELECTION already has,
-                                             which is the half a select could not show. -->
-                                        <div class="sheet-editor__border-row">
-                                            @for (shape of borderShapes; track shape.value) {
-                                                <button class="cms-tool"
-                                                        type="button"
-                                                        [title]="shape.label"
-                                                        [attr.aria-label]="shape.label"
-                                                        [attr.aria-pressed]="borderState().preset === shape.value"
-                                                        (click)="applyBorders(shape.value)">
-                                                    <i [class]="'bi ' + shape.icon"></i>
-                                                </button>
-                                            }
-                                        </div>
-                                        <div class="sheet-editor__border-row">
-                                            @for (side of borderSides; track side.value) {
-                                                <button class="cms-tool"
-                                                        type="button"
-                                                        [title]="side.label"
-                                                        [attr.aria-label]="side.label"
-                                                        [attr.aria-pressed]="borderState().preset === side.value"
-                                                        (click)="applyBorders(side.value)">
-                                                    <i [class]="'bi ' + side.icon"></i>
-                                                </button>
-                                            }
-                                        </div>
-                                        <label class="sheet-editor__tool">
-                                            Line
-                                            <!-- Per-OPTION selection, not [value] on the
-                                                 select: the same lesson the Format control
-                                                 records one screen up. -->
-                                            <select class="cms-tool-field sheet-editor__insert"
-                                                    aria-label="Border line"
-                                                    (change)="borderStyle.set($any($event.target).value)">
-                                                @for (line of borderLines; track line.value) {
-                                                    <option [value]="line.value"
-                                                            [selected]="line.value === borderStyle()">{{ line.label }}</option>
+                                        (click)="toggleBold()">
+                                    <i class="bi bi-type-bold"></i>
+                                </button>
+                                <button class="cms-tool"
+                                        title="Italic"
+                                        [attr.aria-pressed]="activeItalic()"
+                                        [disabled]="!activeRef()"
+                                        (click)="toggleItalic()">
+                                    <i class="bi bi-type-italic"></i>
+                                </button>
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="colour">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <label class="sheet-editor__tool" title="Text colour">
+                                    <i class="bi bi-fonts"></i>
+                                    <input class="cms-tool-colour"
+                                           type="color"
+                                           aria-label="Text colour"
+                                           [disabled]="!activeRef()"
+                                           [value]="activeStyle('color') || '#000000'"
+                                           (change)="applyStyle('color', $any($event.target).value)" />
+                                </label>
+                                <label class="sheet-editor__tool" title="Fill colour">
+                                    <i class="bi bi-paint-bucket"></i>
+                                    <input class="cms-tool-colour"
+                                           type="color"
+                                           aria-label="Fill colour"
+                                           [class.sheet-editor__swatch--none]="activeStyle('background') === ''"
+                                           [disabled]="!activeRef()"
+                                           [value]="activeStyle('background') || '#ffffff'"
+                                           (change)="applyStyle('background', $any($event.target).value)" />
+                                </label>
+                                <button class="cms-tool"
+                                        title="Clear colours"
+                                        [disabled]="!activeRef()"
+                                        (click)="clearColours()">
+                                    <i class="bi bi-eraser"></i>
+                                </button>
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="align">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                @for (option of alignments; track option.value) {
+                                    <button class="cms-tool"
+                                            [title]="option.label"
+                                            [attr.aria-pressed]="activeStyle('align') === option.value"
+                                            [disabled]="!activeRef()"
+                                            (click)="applyStyle('align', option.value)">
+                                        <i class="bi" [class]="option.icon"></i>
+                                    </button>
+                                }
+                                <button class="cms-tool"
+                                        title="Wrap text"
+                                        [attr.aria-pressed]="activeWrap()"
+                                        [disabled]="!activeRef()"
+                                        (click)="toggleWrap()">
+                                    <i class="bi bi-text-wrap"></i>
+                                </button>
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="middle">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                @for (option of verticalAlignments; track option.value) {
+                                    <button class="cms-tool"
+                                            [title]="option.label"
+                                            [attr.aria-pressed]="activeStyle('valign') === option.value"
+                                            [disabled]="!activeRef()"
+                                            (click)="applyStyle('valign', option.value)">
+                                        <i class="bi" [class]="option.icon"></i>
+                                    </button>
+                                }
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="number" cmsToolbarEntryLabel="Number format">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <label class="sheet-editor__tool">
+                                    <!-- Selection is expressed per-OPTION, not as [value] on the
+                                         select. A [value] binding is applied before the @if
+                                         below has attached the custom option, so the browser
+                                         finds no match and resets to '' — which showed a
+                                         hand-written currency code as "General" and would have
+                                         overwritten it on the next toolbar use. -->
+                                    <select class="cms-tool-field sheet-editor__format"
+                                            aria-label="Number format"
+                                            title="Text (&#64;) keeps a value from becoming a number."
+                                            [disabled]="!activeRef()"
+                                            (change)="applyFormat($any($event.target).value)">
+                                        @for (option of formats; track option.label) {
+                                            <option [value]="option.code ?? ''"
+                                                    [selected]="(activeFormat() ?? '') === (option.code ?? '')">
+                                                {{ option.label }}
+                                            </option>
+                                        }
+                                        @if (hasCustomFormat()) {
+                                            <!-- A code the menu does not list, shown verbatim so an
+                                                 author who hand-wrote it in the JSON can SEE it
+                                                 rather than have it read as General and lost on the
+                                                 next unrelated change. -->
+                                            <option [value]="activeFormat()" [selected]="true">Custom: {{ activeFormat() }}</option>
+                                        }
+                                    </select>
+                                </label>
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="cells">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <app-sheet-tool-menu label="Borders" tip="Rule the edges of the selected cells" [off]="!activeRef()" (opened)="readBorders()">
+                                    <i class="bi bi-border-all" aria-hidden="true"></i>
+                                    <ng-template>
+                                            <!-- Pressed marks what the SELECTION already has,
+                                                 which is the half a select could not show. -->
+                                            <div class="sheet-editor__border-row">
+                                                @for (shape of borderShapes; track shape.value) {
+                                                    <button class="cms-tool"
+                                                            type="button"
+                                                            [title]="shape.label"
+                                                            [attr.aria-label]="shape.label"
+                                                            [attr.aria-pressed]="borderState().preset === shape.value"
+                                                            (click)="applyBorders(shape.value)">
+                                                        <i [class]="'bi ' + shape.icon"></i>
+                                                    </button>
                                                 }
-                                            </select>
-                                        </label>
-                                        <label class="sheet-editor__tool">
-                                            Colour
-                                            <input class="cms-tool-colour"
-                                                   type="color"
-                                                   aria-label="Border colour"
-                                                   [value]="borderColour()"
-                                                   (change)="borderColour.set($any($event.target).value)" />
-                                        </label>
-                                </ng-template>
-                            </app-sheet-tool-menu>
-                            <button class="cms-tool cms-tool--words"
-                                    [class.cms-tool--on]="mergeAtActive()"
-                                    [disabled]="!canMerge() && !mergeAtActive()"
-                                    [title]="mergeAtActive() ? 'Unmerge ' + mergeAtActive() : 'Merge ' + (selectionRange() ?? '')"
-                                    (click)="toggleMerge()">
-                                <i class="bi" [class.bi-union]="!mergeAtActive()" [class.bi-subtract]="mergeAtActive()"></i>
-                                {{ mergeAtActive() ? 'Unmerge' : 'Merge' }}
-                            </button>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="functions">
-                        <span class="sheet-editor__tools">
-                            <button class="cms-tool" type="button" title="Functions" aria-label="Functions" [attr.aria-pressed]="sidePanel().open"
-                                    (click)="side.toggle($event)">
-                                <span class="sheet-editor__sigma" aria-hidden="true">&#931;</span>
-                            </button>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="middle">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            @for (option of verticalAlignments; track option.value) {
-                                <button class="cms-tool"
-                                        [title]="option.label"
-                                        [attr.aria-pressed]="activeStyle('valign') === option.value"
-                                        [disabled]="!activeRef()"
-                                        (click)="applyStyle('valign', option.value)">
-                                    <i class="bi" [class]="option.icon"></i>
+                                            </div>
+                                            <div class="sheet-editor__border-row">
+                                                @for (side of borderSides; track side.value) {
+                                                    <button class="cms-tool"
+                                                            type="button"
+                                                            [title]="side.label"
+                                                            [attr.aria-label]="side.label"
+                                                            [attr.aria-pressed]="borderState().preset === side.value"
+                                                            (click)="applyBorders(side.value)">
+                                                        <i [class]="'bi ' + side.icon"></i>
+                                                    </button>
+                                                }
+                                            </div>
+                                            <label class="sheet-editor__tool">
+                                                Line
+                                                <!-- Per-OPTION selection, not [value] on the
+                                                     select: the same lesson the Format control
+                                                     records one screen up. -->
+                                                <select class="cms-tool-field sheet-editor__insert"
+                                                        aria-label="Border line"
+                                                        (change)="borderStyle.set($any($event.target).value)">
+                                                    @for (line of borderLines; track line.value) {
+                                                        <option [value]="line.value"
+                                                                [selected]="line.value === borderStyle()">{{ line.label }}</option>
+                                                    }
+                                                </select>
+                                            </label>
+                                            <label class="sheet-editor__tool">
+                                                Colour
+                                                <input class="cms-tool-colour"
+                                                       type="color"
+                                                       aria-label="Border colour"
+                                                       [value]="borderColour()"
+                                                       (change)="borderColour.set($any($event.target).value)" />
+                                            </label>
+                                    </ng-template>
+                                </app-sheet-tool-menu>
+                                <button class="cms-tool cms-tool--words"
+                                        [class.cms-tool--on]="mergeAtActive()"
+                                        [disabled]="!canMerge() && !mergeAtActive()"
+                                        [title]="mergeAtActive() ? 'Unmerge ' + mergeAtActive() : 'Merge ' + (selectionRange() ?? '')"
+                                        (click)="toggleMerge()">
+                                    <i class="bi" [class.bi-union]="!mergeAtActive()" [class.bi-subtract]="mergeAtActive()"></i>
+                                    {{ mergeAtActive() ? 'Unmerge' : 'Merge' }}
                                 </button>
-                            }
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="data">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-tool cms-tool--words"
-                                    [class.cms-tool--on]="activeFilter()"
-                                    [disabled]="!canFilter()"
-                                    [title]="activeFilter()
-                                        ? 'Remove the filter on ' + activeFilter()
-                                        : 'Filter ' + (selectionRange() ?? '') + ' — its top row becomes the header'"
-                                    (click)="toggleFilter()">
-                                <i class="bi" [class.bi-funnel]="!activeFilter()" [class.bi-funnel-fill]="activeFilter()"></i>
-                                {{ activeFilter() ? 'Remove filter' : 'Filter' }}
-                            </button>
-                            <button class="cms-tool cms-tool--words"
-                                    type="button"
-                                    [class.cms-tool--on]="isFrozen()"
-                                    [disabled]="!activeRef() && !isFrozen()"
-                                    [title]="isFrozen()
-                                        ? 'Unfreeze the panes'
-                                        : 'Freeze the rows above and the columns left of ' + (activeRef() || 'the selected cell')"
-                                    (click)="toggleFreeze()">
-                                <i class="bi" [class.bi-pin-angle]="!isFrozen()" [class.bi-pin-angle-fill]="isFrozen()"></i>
-                                {{ isFrozen() ? 'Unfreeze' : 'Freeze' }}
-                            </button>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="find">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-tool"
-                                    type="button"
-                                    title="Find and replace (Ctrl+F)"
-                                    aria-label="Find and replace"
-                                    [attr.aria-pressed]="findOpen()"
-                                    (click)="toggleFind()">
-                                <i class="bi bi-search"></i>
-                            </button>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="link">
-                        <span class="sheet-editor__tools sheet-editor__link-tool" (mousedown)="storeTyped()">
-                            <input class="cms-tool-field sheet-editor__link"
-                                   autocorrect="off" autocapitalize="off" spellcheck="false"
-                                   type="text"
-                                   [title]="linkRefused()?.why ?? linkHint"
-                                   placeholder="Link"
-                                   aria-label="Link"
-                                   data-test="cell-link"
-                                   [disabled]="!activeRef()"
-                                   [attr.aria-invalid]="linkRefused() === null ? null : true"
-                                   [value]="linkRefused()?.typed ?? activeStyle('link')"
-                                   (change)="applyLink($any($event.target))" />
-                            @if (linkRefused(); as refused) {
-                                <span class="sheet-editor__link-why" data-test="link-refused-here">{{ refused.why }}.</span>
-                            }
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="form">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <label class="sheet-editor__tool" title="Insert a form element into the selected cells">
-                                <!-- Resets to '' after every choice, so it reads "Form
-                                     element" rather than showing a stale pick as if it
-                                     were the cell's current state. -->
-                                <select class="cms-tool-field sheet-editor__insert"
-                                        aria-label="Insert form element"
-                                        [disabled]="!activeRef()"
-                                        (change)="insertControl($any($event.target).value); $any($event.target).value = ''">
-                                    <option value="" selected>Form element…</option>
-                                    <option value="list">Dropdown…</option>
-                                    <option value="checkbox">Checkbox</option>
-                                    @if (validationAtActive()) {
-                                        <option value="remove">Remove</option>
-                                    }
-                                </select>
-                            </label>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="rules">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <button class="cms-tool"
-                                    type="button"
-                                    title="Colour cells by what is in them"
-                                    aria-label="Conditional formatting"
-                                    [attr.aria-pressed]="rulesOpen()"
-                                    [disabled]="!activeRef()"
-                                    (click)="toggleRules()">
-                                <i class="bi bi-palette"></i>
-                            </button>
-                            <button class="cms-tool cms-tool--words"
-                                    [attr.aria-pressed]="namesOpen()"
-                                    [title]="'Name ' + (selectionRange() ?? activeRef())
-                                        + ' so a total can refer to it by name and follow it when rows are generated'"
-                                    (click)="toggleNames()">
-                                <i class="bi bi-bookmark"></i>
-                                Names
-                            </button>
-                        </span>
-                    </ng-template>
-                    <ng-template cmsToolbarEntry="width">
-                        <span class="sheet-editor__tools" (mousedown)="storeTyped()">
-                            <label class="sheet-editor__tool">
-                                Width
-                                <!-- Bound with [value] rather than per-option like the format
-                                     select above: this is a plain number input with no
-                                     dynamically-added children, so nothing can attach after
-                                     the binding is applied. -->
-                                <input class="cms-tool-field sheet-editor__width"
-                                       type="number" min="1" step="0.5"
-                                       placeholder="auto"
-                                       [attr.aria-label]="'Width of column ' + (activeColumn() || '—')"
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="width">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <label class="sheet-editor__tool">
+                                    Width
+                                    <!-- Bound with [value] rather than per-option like the format
+                                         select above: this is a plain number input with no
+                                         dynamically-added children, so nothing can attach after
+                                         the binding is applied. -->
+                                    <input class="cms-tool-field sheet-editor__width"
+                                           type="number" min="1" step="0.5"
+                                           placeholder="auto"
+                                           [attr.aria-label]="'Width of column ' + (activeColumn() || '—')"
+                                           [disabled]="!activeRef()"
+                                           [value]="activeWidth()"
+                                           (change)="applyWidth($any($event.target).value)" />
+                                </label>
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="find">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <button class="cms-tool"
+                                        type="button"
+                                        title="Find and replace (Ctrl+F)"
+                                        aria-label="Find and replace"
+                                        [attr.aria-pressed]="findOpen()"
+                                        (click)="toggleFind()">
+                                    <i class="bi bi-search"></i>
+                                </button>
+                            </span>
+                        </ng-template>
+                    </cms-toolbar-tab>
+                    <cms-toolbar-tab name="insert" label="Insert">
+                        <ng-template cmsToolbarEntry="link">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <input class="cms-tool-field sheet-editor__link"
+                                       autocorrect="off" autocapitalize="off" spellcheck="false"
+                                       type="text"
+                                       [title]="linkRefused()?.why ?? linkHint"
+                                       placeholder="Link"
+                                       aria-label="Link"
+                                       data-test="cell-link"
                                        [disabled]="!activeRef()"
-                                       [value]="activeWidth()"
-                                       (change)="applyWidth($any($event.target).value)" />
-                            </label>
-                        </span>
-                    </ng-template>
-                </cms-toolbar-row>
+                                       [attr.aria-invalid]="linkRefused() === null ? null : true"
+                                       [value]="linkRefused()?.typed ?? activeStyle('link')"
+                                       (change)="applyLink($any($event.target))" />
+                            </span>
+                        </ng-template>
+                    </cms-toolbar-tab>
+                    <cms-toolbar-tab name="data" label="Data" [leaves]="LEAVES.data">
+                        <ng-template cmsToolbarEntry="filter">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <button class="cms-tool cms-tool--words"
+                                        [class.cms-tool--on]="activeFilter()"
+                                        [disabled]="!canFilter()"
+                                        [title]="activeFilter()
+                                            ? 'Remove the filter on ' + activeFilter()
+                                            : 'Filter ' + (selectionRange() ?? '') + ' — its top row becomes the header'"
+                                        (click)="toggleFilter()">
+                                    <i class="bi" [class.bi-funnel]="!activeFilter()" [class.bi-funnel-fill]="activeFilter()"></i>
+                                    {{ activeFilter() ? 'Remove filter' : 'Filter' }}
+                                </button>
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="freeze">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <button class="cms-tool cms-tool--words"
+                                        type="button"
+                                        [class.cms-tool--on]="isFrozen()"
+                                        [disabled]="!activeRef() && !isFrozen()"
+                                        [title]="isFrozen()
+                                            ? 'Unfreeze the panes'
+                                            : 'Freeze the rows above and the columns left of ' + (activeRef() || 'the selected cell')"
+                                        (click)="toggleFreeze()">
+                                    <i class="bi" [class.bi-pin-angle]="!isFrozen()" [class.bi-pin-angle-fill]="isFrozen()"></i>
+                                    {{ isFrozen() ? 'Unfreeze panes' : 'Freeze panes' }}
+                                </button>
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="names">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <button class="cms-tool cms-tool--words"
+                                        [attr.aria-pressed]="namesOpen()"
+                                        [title]="'Name ' + (selectionRange() ?? activeRef())
+                                            + ' so a total can refer to it by name and follow it when rows are generated'"
+                                        (click)="toggleNames()">
+                                    <i class="bi bi-bookmark"></i>
+                                    Names
+                                </button>
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="form">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <label class="sheet-editor__tool">
+                                    <!-- Resets to '' after every choice, so it reads "Form
+                                         element" rather than showing a stale pick as if it
+                                         were the cell's current state. -->
+                                    <select class="cms-tool-field sheet-editor__insert"
+                                            title="Insert a form element into the selected cells" aria-label="Insert form element"
+                                            [disabled]="!activeRef()"
+                                            (change)="insertControl($any($event.target).value); $any($event.target).value = ''">
+                                        <option value="" selected>Form element…</option>
+                                        <option value="list">Dropdown…</option>
+                                        <option value="checkbox">Checkbox</option>
+                                        @if (validationAtActive()) {
+                                            <option value="remove">Remove</option>
+                                        }
+                                    </select>
+                                </label>
+                            </span>
+                        </ng-template>
+                        <ng-template cmsToolbarEntry="rules">
+                            <span class="sheet-editor__tools" (mousedown)="storeTyped()">
+                                <button class="cms-tool cms-tool--words"
+                                        type="button"
+                                        title="Colour cells by what is in them"
+                                        [attr.aria-pressed]="rulesOpen()"
+                                        [disabled]="!activeRef()"
+                                        (click)="toggleRules()">
+                                    <i class="bi bi-palette"></i>
+                                    Conditional formatting
+                                </button>
+                            </span>
+                        </ng-template>
+                    </cms-toolbar-tab>
+                    <cms-toolbar-tab name="view" label="View">
+                        <ng-template cmsToolbarEntry="functions">
+                            <span class="sheet-editor__tools">
+                                <button class="cms-tool cms-tool--words" type="button" title="Functions, with a short description of each" [attr.aria-pressed]="sidePanel().open"
+                                        (click)="side.toggle($event)">
+                                    <span class="sheet-editor__sigma" aria-hidden="true">&#931;</span>Functions
+                                </button>
+                            </span>
+                        </ng-template>
+                    </cms-toolbar-tab>
+                </cms-toolbar-tabs>
             </div>
 
             @if (rulesOpen()) {
@@ -1567,15 +1580,15 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
         }
         .sheet-editor__note { padding: 16px; color: var(--cms-text-muted); }
 
-        .sheet-editor__toolbar:not([hidden]) {
-            display: flex; align-items: center; gap: 8px; flex-shrink: 0; min-width: 0;
-            padding: 0 8px; border-bottom: 1px solid var(--cms-border); background: var(--cms-bg); font-size: .8125rem;
-        }
-        .sheet-editor__row { flex: 1 1 auto; min-width: 0; }
+        /* No box of its own: on a phone the names of the tabs stand at the bottom of the editor. */
+        .sheet-editor__toolbar:not([hidden]) { display: contents; font-size: .8125rem; }
         .sheet-editor__tools { display: flex; align-items: center; gap: 4px; }
+        /* In the menu of what the row has no room for, a colour says its name as a button does, and a group may take two lines. */
+        ::ng-deep .cms-toolbar-row__menu .sheet-editor__tools { flex-wrap: wrap; }
+        ::ng-deep .cms-toolbar-row__menu .sheet-editor__tool[title]::after { content: attr(title); font-size: .875rem; }
         .sheet-editor__active {
-            font-weight: 700; min-width: 3.5em;
-            font-family: 'Courier New', monospace;
+            align-self: center; padding: 0 8px; font-weight: 700; min-width: 3.5em; text-align: end;
+            font-family: 'Courier New', monospace; font-size: .8125rem;
         }
         .sheet-editor__tool { display: flex; align-items: center; gap: 6px; }
         .sheet-editor__width { width: 5.5rem; }
@@ -1761,14 +1774,6 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
         /* Wide enough for a short URL or a token, narrow enough to leave
            the toolbar's buttons on one line. */
         .sheet-editor__link { width: 160px; }
-        /* Why a link was refused, once more under its box: on a phone the menu the box stands in covers the line over the
-           grid. The menu is drawn outside this element; in the row the line can be seen and the box says nothing more. */
-        .sheet-editor__link-tool { flex-wrap: wrap; }
-        .sheet-editor__link-why {
-            flex-basis: 100%; max-width: 18rem; padding: 4px 8px; border-radius: var(--cms-radius-control);
-            background: var(--cms-warning-light); color: var(--cms-warning-text); font-size: .8125rem;
-        }
-        :host .sheet-editor__link-why { display: none; }
 
         .sheet-editor__input--wrap {
             padding-top: 0; resize: none; overflow: hidden;
@@ -5411,6 +5416,15 @@ export class SheetEditorDialogComponent {
     protected readonly functionsRange = FUNCTIONS_RANGE;
     private readonly keeper = inject(SidePanelKeeper);
     protected readonly sidePanel = signal<SidePanelState>(this.keeper.read('sheet', 'list'));
+
+    /** The tab a person chose last, and whether the tools under the tabs are hidden. */
+    protected readonly tab = signal<string | null>(null);
+    protected readonly toolsHidden = signal(false);
+    /** The groups that leave a row without room, the rare first. Undo, bold and italic are not named: they leave last. */
+    protected readonly LEAVES = {
+        home: ['width', 'middle', 'find', 'cells', 'align', 'number', 'colour', 'font'],
+        data: ['names', 'form', 'rules'],
+    } as const;
 
     protected keepSidePanel(state: SidePanelState): void {
         this.sidePanel.set(state);

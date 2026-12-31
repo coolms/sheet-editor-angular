@@ -76,6 +76,19 @@ describe('SheetEditorDialogComponent', () => {
         return save;
     }
 
+    /** The tab a tool stands on, opened where it is not; gives the editor's element. */
+    function onTab(fixture: ReturnType<typeof makeFixture>, name: 'home' | 'insert' | 'data' | 'view'): HTMLElement {
+        const root = fixture.nativeElement as HTMLElement;
+        const tab = root.querySelector<HTMLElement>(`[data-tab="${name}"]`);
+        if (tab === null) throw new Error(`no ${name} tab rendered`);
+        if (tab.getAttribute('aria-selected') !== 'true') {
+            tab.click();
+            fixture.detectChanges();
+        }
+
+        return root;
+    }
+
     /** What the toolbar reports as the active cell. */
     function activeRef(fixture: ReturnType<typeof makeFixture>): string {
         return fixture.nativeElement.querySelector('.sheet-editor__active')?.textContent?.trim() ?? '';
@@ -90,7 +103,7 @@ describe('SheetEditorDialogComponent', () => {
 
     /** As {@link saveButton} -- by label, never by index. */
     function mergeButton(fixture: ReturnType<typeof makeFixture>): HTMLButtonElement {
-        const buttons: HTMLButtonElement[] = Array.from(fixture.nativeElement.querySelectorAll('button'));
+        const buttons: HTMLButtonElement[] = Array.from(onTab(fixture, 'home').querySelectorAll('button'));
         const merge = buttons.find(b => (b.textContent ?? '').trim().startsWith('Merge')
             || (b.textContent ?? '').trim().startsWith('Unmerge'));
         if (!merge) throw new Error('no Merge button rendered');
@@ -1855,7 +1868,7 @@ describe('SheetEditorDialogComponent', () => {
     // ---- Form elements -----------------------------------------------------
 
     function insertSelect(fixture: ReturnType<typeof makeFixture>): HTMLSelectElement {
-        const select = fixture.nativeElement.querySelector('select[aria-label="Insert form element"]');
+        const select = onTab(fixture, 'data').querySelector('select[aria-label="Insert form element"]');
         if (!(select instanceof HTMLSelectElement)) throw new Error('no Insert control rendered');
 
         return select;
@@ -2052,7 +2065,7 @@ describe('SheetEditorDialogComponent', () => {
     it('writes no reference into a formula left for a box of the toolbar', async () => {
         const { fixture } = await atWidth(EVERY_TOOL, SMALL);
         const input = typeFormula(fixture, 'D1', '=A1+');
-        (fixture.nativeElement.querySelector('[data-test="cell-link"]') as HTMLInputElement).focus();
+        onTab(fixture, 'insert').querySelector<HTMLInputElement>('[data-test="cell-link"]')!.focus();
         fixture.detectChanges();
         expect(document.activeElement, 'the formula has not the focus').not.toBe(input);
 
@@ -2770,16 +2783,16 @@ describe('SheetEditorDialogComponent', () => {
 
     /** The sheets there are to choose from. */
     function sheetsIn(fixture: ReturnType<typeof makeFixture>): string[] {
-        return Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]')).map(tab => tab.textContent!.trim());
+        return Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[data-test="sheet-tabs"] [role="tab"]')).map(tab => tab.textContent!.trim());
     }
 
     /** The one on screen. */
     function sheetShown(fixture: ReturnType<typeof makeFixture>): string {
-        return fixture.nativeElement.querySelector('[role="tab"][aria-selected="true"]').textContent.trim();
+        return fixture.nativeElement.querySelector('[data-test="sheet-tabs"] [role="tab"][aria-selected="true"]').textContent.trim();
     }
 
     function chooseSheet(fixture: ReturnType<typeof makeFixture>, sheet: string): void {
-        Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]')).find(tab => sheet === tab.textContent!.trim())!.click();
+        Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[data-test="sheet-tabs"] [role="tab"]')).find(tab => sheet === tab.textContent!.trim())!.click();
         fixture.detectChanges();
     }
 
@@ -3280,7 +3293,7 @@ describe('SheetEditorDialogComponent', () => {
     };
 
     function linkBox(fixture: ReturnType<typeof makeFixture>): HTMLInputElement {
-        return fixture.nativeElement.querySelector('[data-test="cell-link"]');
+        return onTab(fixture, 'insert').querySelector<HTMLInputElement>('[data-test="cell-link"]')!;
     }
 
     /** Ctrl+click, as a mouse does it: the cell takes the focus first. */
@@ -3668,7 +3681,7 @@ describe('SheetEditorDialogComponent', () => {
         const pane = fixture.nativeElement.querySelector('.sheet-editor__body') as HTMLElement;
         // As the mouse does it: the tab takes the keys.
         const press = async (name: string): Promise<void> => {
-            Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]')).find(tab => name === tab.textContent!.trim())!.focus();
+            Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[data-test="sheet-tabs"] [role="tab"]')).find(tab => name === tab.textContent!.trim())!.focus();
             chooseSheet(fixture, name);
             await settled(fixture);
             expect(document.activeElement!.getAttribute('role'), 'the keys stay on the tab').toBe('tab');
@@ -3706,7 +3719,7 @@ describe('SheetEditorDialogComponent', () => {
         cellInput(fixture, 'B2')!.focus();
         fixture.detectChanges();
         vi.spyOn(TestBed.inject(NativeDialogService), 'input').mockResolvedValue(name + ' new');
-        fixture.nativeElement.querySelector('[role="tab"][aria-selected="true"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        fixture.nativeElement.querySelector('[data-test="sheet-tabs"] [role="tab"][aria-selected="true"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
         await settled(fixture);
         expect([sheetShown(fixture), fixture.componentInstance['activeRef']()]).toEqual([name + ' new', 'B2']);
     });
@@ -3964,7 +3977,7 @@ describe('SheetEditorDialogComponent', () => {
 
     /** As {@link saveButton} -- by label, never by index. */
     function filterButton(fixture: ReturnType<typeof makeFixture>): HTMLButtonElement {
-        const buttons: HTMLButtonElement[] = Array.from(fixture.nativeElement.querySelectorAll('button'));
+        const buttons: HTMLButtonElement[] = Array.from(onTab(fixture, 'data').querySelectorAll('button'));
         const filter = buttons.find(b => ['Filter', 'Remove filter'].includes((b.textContent ?? '').trim()));
         if (!filter) throw new Error('no Filter button rendered');
 
@@ -4412,7 +4425,7 @@ describe('SheetEditorDialogComponent', () => {
 
     /** The toolbar toggle, by label. */
     function bordersButton(fixture: ReturnType<typeof makeFixture>): HTMLButtonElement {
-        const button = fixture.nativeElement.querySelector('button[aria-label="Borders"]');
+        const button = onTab(fixture, 'home').querySelector('button[aria-label="Borders"]');
         if (!(button instanceof HTMLButtonElement)) throw new Error('no Borders button rendered');
 
         return button;
@@ -4565,20 +4578,23 @@ describe('SheetEditorDialogComponent', () => {
         }
     });
 
-    it('keeps the toolbar to one row, and opens what does not fit over the sheet', async () => {
-        const heightOf = (within: HTMLElement, part = '.sheet-editor__toolbar'): number => within.querySelector<HTMLElement>(part)!.offsetHeight;
-        const first: HTMLElement = (await atWidth(EVERY_TOOL)).fixture.nativeElement;
-        const wide = heightOf(first), row = heightOf(first, '[data-test="cms-toolbar-row"]');
-        expect(row).toBeGreaterThan(0);
-        const { fixture, settled } = await atWidth(480);
+    it('keeps the tools of every tab to one row, and opens what does not fit over the sheet', async () => {
+        const row = (within: HTMLElement): number => within.querySelector<HTMLElement>('.cms-toolbar-tabs__tools')!.offsetHeight;
+        const { fixture, settled } = await atWidth(700);
         const root: HTMLElement = fixture.nativeElement;
+        expect(Array.from(root.querySelectorAll('.cms-toolbar-tabs__names [role="tab"]')).map((tab) => tab.textContent!.trim())).toEqual(['Home', 'Insert', 'Data', 'View']);
         const gridAt = (): number => root.querySelector('.sheet-editor__body')!.getBoundingClientRect().top;
         const before = gridAt();
+        for (const name of ['insert', 'data', 'view', 'home'] as const) {
+            onTab(fixture, name);
+            await settled();
+            expect(gridAt(), `${name}: the sheet stays`).toBe(before);
+            expect(row(root), name).toBeLessThan(48);
+        }
         const more = root.querySelector<HTMLElement>('[data-test="cms-toolbar-row-more"]')!;
-        // The button is as high as a finger needs, which is more than the tools: the row takes that height, and no second row.
-        expect(heightOf(root)).toBe(wide - row + Math.max(row, more.offsetHeight));
-
         const place = more.getBoundingClientRect().left;
+        const stays = Array.from(root.querySelectorAll<HTMLElement>('.cms-toolbar-row__entry:not([inert]) button')).map((tool) => tool.title);
+        expect(stays, 'used most, last to leave').toEqual(expect.arrayContaining(['Undo (Ctrl+Z)', 'Bold', 'Italic']));
         more.click();
         await settled();
         const menu = document.querySelector<HTMLElement>('[data-test="cms-toolbar-row-menu"]')!;
@@ -4586,38 +4602,43 @@ describe('SheetEditorDialogComponent', () => {
         expect([gridAt(), more.getBoundingClientRect().left], 'nothing moves for it').toEqual([before, place]);
     });
 
-    it('says why a link was refused where it was typed, when its box stands in the menu', async () => {
-        const { fixture, settled } = await atWidth(480);
+    it('has its tabs under the sheet on a phone, and draws the tools sideways', async () => {
+        const { fixture, settled } = await atWidth(390);
         const root: HTMLElement = fixture.nativeElement;
-        const seen = (within: ParentNode): string[] => Array.from(within.querySelectorAll<HTMLElement>('[data-test="link-refused-here"]'))
-            .filter((one) => one.getClientRects().length > 0).map((one) => one.textContent!.trim());
-        cellInput(fixture, 'B2')!.focus();
-        await settled();
-        root.querySelector<HTMLElement>('[data-test="cms-toolbar-row-more"]')!.click();
-        await settled();
-        const menu = document.querySelector<HTMLElement>('[data-test="cms-toolbar-row-menu"]')!;
-        const box = menu.querySelector<HTMLInputElement>('[data-test="cell-link"]')!;
-        const type = async (text: string): Promise<void> => {
-            box.value = text;
-            box.dispatchEvent(new Event('change'));
+        const box = (part: string): DOMRect => root.querySelector(part)!.getBoundingClientRect();
+        expect(box('.cms-toolbar-tabs__names').top).toBeGreaterThanOrEqual(box('.sheet-editor__body').bottom - 1);
+        expect(box('.cms-toolbar-tabs__tools').bottom).toBeLessThanOrEqual(box('.sheet-editor__body').top + 1);
+        for (const name of ['home', 'insert', 'data', 'view'] as const) {
+            onTab(fixture, name);
             await settled();
-        };
-        expect(seen(document)).toEqual([]);
-        await type('example.test');
-        expect(seen(menu)).toEqual(['Start the address with https://, or with # for a cell or a name in this workbook.']);
-        expect(seen(root), 'the row keeps its width').toEqual([]);
-        await type('https://example.test/a');
-        expect(seen(document)).toEqual([]);
+            expect(root.querySelectorAll('.cms-toolbar-row__entry[inert]').length, `${name}: none behind a menu`).toBe(0);
+        }
+    });
+
+    it('hides the tools and shows them on a press on a tab', async () => {
+        const { fixture, settled } = await atWidth(1200);
+        const root: HTMLElement = fixture.nativeElement;
+        const tools = (): Element | null => root.querySelector('.cms-toolbar-tabs__tools');
+        const height = root.querySelector<HTMLElement>('.sheet-editor__body')!.offsetHeight;
+        root.querySelector<HTMLElement>('[data-test="cms-toolbar-tabs-fold"]')!.click();
+        await settled();
+        expect(tools()).toBeNull();
+        expect(root.querySelector<HTMLElement>('.sheet-editor__body')!.offsetHeight, 'the sheet has the room').toBeGreaterThan(height);
+        onTab(fixture, 'data');
+        expect(tools()?.textContent).toContain('Freeze panes');
     });
 
     it('rules cells from the palette of a narrow window, which stands on the menu it was opened in', async () => {
-        const { fixture, settled } = await atWidth(480);
+        const { fixture, settled } = await atWidth(660);
         cellInput(fixture, 'B2')!.focus();
         await settled();
         fixture.nativeElement.querySelector('[data-test="cms-toolbar-row-more"]').click();
         await settled();
         const menu = (): HTMLElement | null => document.querySelector('[data-test="cms-toolbar-row-menu"]');
-        menu()!.querySelector<HTMLElement>('button[aria-label="Borders"]')!.click();
+        const borders = menu()!.querySelector<HTMLElement>('button[aria-label="Borders"]')!;
+        expect(borders.innerText.trim(), 'in the menu it says its name').toBe('Borders');
+        expect(getComputedStyle(fixture.nativeElement.querySelector('button[aria-label="Borders"] .sheet-tool-menu__name')).display, 'in the row it is a picture').toBe('none');
+        borders.click();
         await settled();
         expect(document.querySelectorAll('.sheet-tool-menu').length, 'one palette').toBe(1);
         expect(menu(), 'the menu under it stays').not.toBeNull();
@@ -4697,7 +4718,7 @@ describe('SheetEditorDialogComponent', () => {
         await settled();
         expect([document.querySelector('.sheet-tabs__menu'), document.activeElement]).toEqual([null, more]);
 
-        const functions: HTMLElement = fixture.nativeElement.querySelector('button[aria-label="Functions"]');
+        const functions = functionsButton(fixture);
         functions.focus();
         functions.click();
         await settled();
@@ -4720,7 +4741,7 @@ describe('SheetEditorDialogComponent', () => {
     it('shows its sheets as tabs: a click goes to one, a double click renames, the menu moves it', async () => {
         const { fixture, settled } = await atWidth(1200, BOOK);
         const asked = vi.spyOn(TestBed.inject(NativeDialogService), 'input').mockResolvedValue('Totals');
-        const tab = (name: string): HTMLElement => Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]'))
+        const tab = (name: string): HTMLElement => Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[data-test="sheet-tabs"] [role="tab"]'))
             .find(one => name === one.textContent!.trim())!;
         expect([sheetsIn(fixture), sheetShown(fixture)]).toEqual([['Sum', 'Data'], 'Sum']);
         expect(sheetAction(fixture, 'Move left').disabled, 'the first of those shown').toBe(true);
@@ -4756,7 +4777,7 @@ describe('SheetEditorDialogComponent', () => {
         chooseSheet(fixture, 'Month 24');
         await settled();
         const row = root.querySelector('[data-test="sheet-tabs"]')!.getBoundingClientRect();
-        const last = root.querySelector('[role="tab"][aria-selected="true"]')!.getBoundingClientRect();
+        const last = root.querySelector('[data-test="sheet-tabs"] [role="tab"][aria-selected="true"]')!.getBoundingClientRect();
         expect([last.right <= row.right + 1, last.right > row.left, zoomAt()]).toEqual([true, true, before]);
     });
 
@@ -4921,7 +4942,7 @@ describe('SheetEditorDialogComponent', () => {
 
     /** The toolbar toggle, by label. */
     function functionsButton(fixture: ReturnType<typeof makeFixture>): HTMLButtonElement {
-        const button = fixture.nativeElement.querySelector('button[aria-label="Functions"]');
+        const button = onTab(fixture, 'view').querySelector('button[title^="Functions"]');
         if (!(button instanceof HTMLButtonElement)) throw new Error('no Functions button rendered');
 
         return button;
@@ -5035,11 +5056,18 @@ describe('SheetEditorDialogComponent', () => {
     });
 
     it('draws its tools by the one look of the toolbar row, and says which are pressed', async () => {
-        const { fixture } = await atWidth(EVERY_TOOL);
+        const { fixture, settled } = await atWidth(EVERY_TOOL);
+        const drawn: HTMLElement[] = [], fields: HTMLElement[] = [];
+        for (const name of ['insert', 'data', 'view', 'home'] as const) {
+            const tools = onTab(fixture, name).querySelector<HTMLElement>('cms-toolbar-row')!;
+            await settled();
+            drawn.push(...tools.querySelectorAll<HTMLElement>('button:not(.cms-toolbar-row__more)'));
+            fields.push(...tools.querySelectorAll<HTMLElement>('input, select'));
+        }
         const row: HTMLElement = fixture.nativeElement.querySelector('cms-toolbar-row');
-        const buttons = [...row.querySelectorAll('button:not(.cms-toolbar-row__more)')], fields = [...row.querySelectorAll('input, select')];
-        expect(buttons.length).toBeGreaterThan(15);
-        expect(buttons.filter(one => !one.classList.contains('cms-tool')).map(one => one.outerHTML.slice(0, 80))).toEqual([]);
+        expect(drawn.length).toBeGreaterThan(15);
+        expect(drawn.filter(one => !one.classList.contains('cms-tool')).map(one => one.outerHTML.slice(0, 80))).toEqual([]);
+        expect(drawn.filter(one => one.title === '').map(one => one.outerHTML.slice(0, 80)), 'every one has a hint').toEqual([]);
         expect(fields.length).toBeGreaterThan(6);
         expect(fields.filter(one => !one.matches('.cms-tool-field, .cms-tool-colour')).map(one => one.outerHTML.slice(0, 80))).toEqual([]);
 
@@ -5107,7 +5135,7 @@ describe('SheetEditorDialogComponent', () => {
                 await settled(fixture);
                 const input = typeFormula(fixture, 'C3', typed);
                 input.setSelectionRange(caret, caret);
-                // Whatever of the toolbar is pressed takes the focus; in a narrow window this button waits behind the "..." button.
+                // Whatever of the toolbar is pressed takes the focus.
                 input.blur();
                 functionsButton(fixture).dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
                 // As in a page: what the panel does once it is drawn is done before a person can press an entry.
@@ -7242,8 +7270,8 @@ describe('SheetEditorDialogComponent', () => {
     // ---- Freezing panes ----------------------------------------------------
 
     function freezeButton(fixture: ReturnType<typeof makeFixture>): HTMLButtonElement {
-        const buttons: HTMLButtonElement[] = Array.from(fixture.nativeElement.querySelectorAll('button'));
-        const freeze = buttons.find(b => /^(Freeze|Unfreeze)$/.test((b.textContent ?? '').trim()));
+        const buttons: HTMLButtonElement[] = Array.from(onTab(fixture, 'data').querySelectorAll('button'));
+        const freeze = buttons.find(b => /^(Freeze|Unfreeze) panes$/.test((b.textContent ?? '').trim()));
         if (!freeze) throw new Error('no Freeze button rendered');
 
         return freeze;
@@ -7256,12 +7284,12 @@ describe('SheetEditorDialogComponent', () => {
 
         cellInput(fixture, 'B2')!.focus();
         fixture.detectChanges();
-        expect(freezeButton(fixture).textContent!.trim()).toBe('Freeze');
+        expect(freezeButton(fixture).textContent!.trim()).toBe('Freeze panes');
 
         freezeButton(fixture).click();
         fixture.detectChanges();
 
-        expect(freezeButton(fixture).textContent!.trim()).toBe('Unfreeze');
+        expect(freezeButton(fixture).textContent!.trim()).toBe('Unfreeze panes');
         expect(savedSheet(fixture).freeze).toBe('B2');
     });
 
@@ -7701,10 +7729,14 @@ describe('SheetEditorDialogComponent', () => {
         return fixture.nativeElement.querySelector('.sheet-editor__rules');
     }
 
+    function rulesButton(fixture: ReturnType<typeof makeFixture>): HTMLButtonElement {
+        return onTab(fixture, 'data').querySelector<HTMLButtonElement>('button[title="Colour cells by what is in them"]')!;
+    }
+
     function openRules(fixture: ReturnType<typeof makeFixture>, ref: string): void {
         cellInput(fixture, ref)!.focus();
         fixture.detectChanges();
-        fixture.nativeElement.querySelector('button[aria-label="Conditional formatting"]').click();
+        rulesButton(fixture).click();
         fixture.detectChanges();
     }
 
@@ -7756,7 +7788,7 @@ describe('SheetEditorDialogComponent', () => {
         cellInput(fixture, 'B2')!.focus();
         shiftClick(cellInput(fixture, 'B3')!);
         fixture.detectChanges();
-        fixture.nativeElement.querySelector('button[aria-label="Conditional formatting"]').click();
+        rulesButton(fixture).click();
         fixture.detectChanges();
 
         addRule(fixture, 'greaterThan', '90', '#ffcccc');
@@ -7793,7 +7825,7 @@ describe('SheetEditorDialogComponent', () => {
         cellInput(fixture, 'B2')!.focus();
         shiftClick(cellInput(fixture, 'B3')!);
         fixture.detectChanges();
-        fixture.nativeElement.querySelector('button[aria-label="Conditional formatting"]').click();
+        rulesButton(fixture).click();
         fixture.detectChanges();
         addRule(fixture, 'greaterThan', '=$D$1', '#ffcccc');
         const filled = (): boolean[] => ['B2', 'B3'].map(ref => cellInput(fixture, ref)!.closest('td')!.style.background.includes('rgb(255, 204, 204)'));
@@ -7812,7 +7844,7 @@ describe('SheetEditorDialogComponent', () => {
         cellInput(fixture, 'B2')!.focus();
         shiftClick(cellInput(fixture, 'B3')!);
         fixture.detectChanges();
-        fixture.nativeElement.querySelector('button[aria-label="Conditional formatting"]').click();
+        rulesButton(fixture).click();
         fixture.detectChanges();
         const rules = (): ConditionalDto[] | undefined => fixture.componentInstance['doc']()!.sheets['S'].conditionals?.['B2:B3'];
         const alert = (): string | undefined => rulesPanel(fixture)!.querySelector('[role="alert"]')?.textContent?.trim();
@@ -7877,7 +7909,7 @@ describe('SheetEditorDialogComponent', () => {
         fixture.detectChanges();
         cellInput(fixture, 'B2')!.focus();
         fixture.detectChanges();
-        fixture.nativeElement.querySelector('button[aria-label="Conditional formatting"]').click();
+        rulesButton(fixture).click();
         fixture.detectChanges();
         addRule(fixture, 'equal', 'true', '#ffcccc');
         fixture.detectChanges();
@@ -7896,7 +7928,7 @@ describe('SheetEditorDialogComponent', () => {
         cellInput(fixture, 'B2')!.focus();
         shiftClick(cellInput(fixture, 'B3')!);
         fixture.detectChanges();
-        fixture.nativeElement.querySelector('button[aria-label="Conditional formatting"]').click();
+        rulesButton(fixture).click();
         fixture.detectChanges();
         addRule(fixture, 'greaterThan', '25.06.2023', '#ffcccc');
 
@@ -7966,7 +7998,7 @@ describe('SheetEditorDialogComponent', () => {
      * ACTIVE CELL rather than the selection an author had highlighted.
      */
     function openNames(fixture: ReturnType<typeof makeFixture>): void {
-        const buttons: HTMLButtonElement[] = Array.from(fixture.nativeElement.querySelectorAll('button'));
+        const buttons: HTMLButtonElement[] = Array.from(onTab(fixture, 'data').querySelectorAll('button'));
         const names = buttons.find(b => (b.textContent ?? '').trim() === 'Names');
         if (!names) throw new Error('no Names button rendered');
         names.click();
