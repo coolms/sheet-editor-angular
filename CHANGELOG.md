@@ -11,6 +11,8 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A text that a formula gives is shown as it is**: `TEXT(1234.5,"0.00")` showed 1234.5 and `LEFT("00712",3)` showed 7, as the
+  text was drawn as a number once more. The number format of the cell says nothing about a text, as in Excel.
 - **A press exactly on the line between two cells chooses the cell**: it chose none, and what was typed next was lost.
 - **The first date typed after a workbook is opened is a date, however quickly it is typed**: the person's date format was asked
   for while the first cell was typed, and a date left before the answer stayed text. It is asked for at the opening.

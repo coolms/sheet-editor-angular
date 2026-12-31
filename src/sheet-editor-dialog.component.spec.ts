@@ -218,6 +218,17 @@ describe('SheetEditorDialogComponent', () => {
             expect(cellInput(fixture, 'A5')!.value, 'as it was typed').toBe('007');
         });
 
+        it('shows the digits of a text that a formula gives, every one of them', () => {
+            const fixture = open({
+                cells: {
+                    A1: { formula: 'TEXT(1234.5,"0.00")' }, A2: { formula: 'LEFT("00712",3)' }, A3: { formula: 'TEXT(5,"000")', numberFormat: '#,##0.00' },
+                    A4: { formula: 'LEFT("45103x",5)', numberFormat: 'dd/mm/yyyy' }, A5: { formula: '1234.5*1', numberFormat: '0.00' },
+                },
+            });
+            expect(['A1', 'A2', 'A3', 'A4'].map(ref => cellInput(fixture, ref)!.value)).toEqual(['1234.50', '007', '005', '45103']);
+            expect(cellInput(fixture, 'A5')!.value, 'a number still takes the format').toBe('1234.50');
+        });
+
         describe('with the characters it has', () => {
             const TEXTS = ['14x2.5', 'M11x1,5x90', 'M8X20', '"quoted"', "it's", '1/2', '3/4', '--', '...', '->', '=>', '(c)', '(tm)', '+-', '10:30'];
             const cells = Object.fromEntries(TEXTS.map((value, i) => [`A${i + 1}`, { value }]));
