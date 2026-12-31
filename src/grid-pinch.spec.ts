@@ -39,7 +39,7 @@ describe('SheetEditorDialogComponent -- two fingers on the grid', () => {
         TestBed.inject(HttpTestingController).expectOne(URL).flush({ sheet: { version: 1, sheets: { Sheet1: { cells: { A1: { value: 'x' } } } } }, contentHash: 'v1' });
         fixture.detectChanges();
         const body = root.querySelector<HTMLElement>('.sheet-editor__body')!;
-        const bars = (): number[] => ['.sheet-editor__toolbar', '.sheet-editor__footer'].map(s => root.querySelector<HTMLElement>(s)!.offsetHeight);
+        const bars = (): number[] => ['.cms-toolbar-tabs__names', '.cms-toolbar-tabs__tools', '.sheet-editor__footer'].map(s => root.querySelector<HTMLElement>(s)!.offsetHeight);
         const cell = (): DOMRect => root.querySelector('input[aria-label="B3"]')!.getBoundingClientRect();
         const before = { bars: bars(), cell: cell() };
         const at = { x: before.cell.left + 10, y: before.cell.top + 5 };
