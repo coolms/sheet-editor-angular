@@ -11,6 +11,9 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A workbook opens where the person left it**: the sheet, the cell, how far it was scrolled and the zoom, for reading as for
+  editing, on a phone and in a wide window each its own. Where the application remembers places (`EDITOR_PLACES`); it is kept
+  for the person and never in the file, so it is no change. Somebody who moves before the place is known stays where they are.
 - **A workbook whose save was refused can be saved as a copy from the page it is drawn in** (`HostedEditor.copy`): the edits on the
   screen as a new file beside it, or in the folder the page names, with the pictures, charts and shapes of the version opened. The
   page offered Reload alone, which gives the edits up.

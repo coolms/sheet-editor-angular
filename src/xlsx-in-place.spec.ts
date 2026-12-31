@@ -7,8 +7,10 @@ import { NgxsModule, Store } from '@ngxs/store';
 import { of } from 'rxjs';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
 import {
-    ConfirmDialogService, EDITOR_HOST, HostedSaveRefused, NativeDialogService, ToastService, UserCalendarPreferencesService, type HostedEditor, type HostedFileAddress,
+    ConfirmDialogService, EDITOR_HOST, EDITOR_PLACES, HostedSaveRefused, NativeDialogService, ToastService, UserCalendarPreferencesService,
+    type EditorPlace, type EditorPlaceWidth, type EditorPlaces, type HostedEditor, type HostedFileAddress, type WorkbookPlace,
 } from '@coolms/ui-angular';
+import { SHEET_DOCUMENT_MIME } from './sheet-document.constants';
 import type { SheetCellDto } from './sheet-document.model';
 import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
 import { isAboutSize, tooLargeToSave } from './workbook-size';
@@ -209,15 +211,20 @@ describe('The sheet editor edits an .xlsx in place', () => {
         const NOT_OPENED = 'This file was not opened because of a problem with the server or the connection. The file is unchanged. Try again.';
         let httpMock: HttpTestingController;
         let copyName: string | null;
+        let places: EditorPlaces | null;
+        let node: object;
 
         const sheet = (a1: string) => ({ version: 1, sheets: { S: { cells: { A1: { value: a1 } } } } });
 
         beforeEach(() => {
             copyName = 'Budget (copy)';
+            places = null;
+            node = { id: 'the-id', path: '/docs/Budget.xlsx', name: 'Budget.xlsx', mimeType: XLSX_MIME };
             TestBed.configureTestingModule({
                 imports: [HttpClientTestingModule, SheetEditorDialogComponent, NgxsModule.forRoot([AppConfigState])],
                 providers: [
-                    { provide: DIALOG_DATA, useValue: { node: { path: '/docs/Budget.xlsx', name: 'Budget.xlsx', mimeType: XLSX_MIME } } },
+                    { provide: DIALOG_DATA, useFactory: () => ({ node }) },
+                    { provide: EDITOR_PLACES, useFactory: () => places },
                     { provide: DialogRef, useValue: { close: (): void => {} } },
                     { provide: NativeDialogService, useValue: { input: () => Promise.resolve(copyName), confirm: () => Promise.resolve(true) } },
                     { provide: ConfirmDialogService, useValue: { confirmDiscard: () => of(true) } },
@@ -393,6 +400,240 @@ describe('The sheet editor edits an .xlsx in place', () => {
                 const copy = httpMock.expectOne(r => 'POST' === r.method);
                 expect(copy.request.body.sheet.activeSheet).toBe('Lease');
                 copy.flush({ contentHash: 'c1' });
+            });
+        });
+
+        describe('the place where the person left it', () => {
+            const rows = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => ['A' + (i + 1), { value: 'r' + (i + 1) }]));
+            const BOOK = {
+                version: 1, sheetStates: { Kept: 'hidden' },
+                sheets: { Costs: { cells: rows(300) }, Rent: { cells: rows(300), freeze: 'B3' }, Kept: { cells: rows(3) } },
+            };
+            let kept: (place: WorkbookPlace | null) => void;
+            let asked: [string, string][];
+            let told: WorkbookPlace[];
+
+            beforeEach(() => {
+                [asked, told] = [[], []];
+                places = {
+                    before: <P extends EditorPlace>(file: string, width: EditorPlaceWidth) => {
+                        asked.push([file, width]);
+
+                        return new Promise<P | null>(resolve => { kept = place => resolve(place as P | null); });
+                    },
+                    now: (_file, _width, place) => { told.push(place as WorkbookPlace); },
+                };
+            });
+
+            /** The editor is there and has asked; the content has not come. */
+            const begun = async (): Promise<ReturnType<typeof open>> => {
+                const fixture = open();
+                // As the element stands on a page: a line's own, with no width.
+                fixture.nativeElement.style.display = 'inline';
+                await new Promise(done => setTimeout(done));
+
+                return fixture;
+            };
+            const frames = async (fixture: ReturnType<typeof open>): Promise<void> => {
+                for (let i = 0; i < 4; i++) {
+                    fixture.detectChanges();
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+                }
+                fixture.detectChanges();
+            };
+            const read = (book: object = BOOK): void => httpMock.expectOne(READ).flush({ sheet: book, contentHash: 'v1', source: 'part', losses: [] });
+            const pane = (fixture: ReturnType<typeof open>): HTMLElement => fixture.nativeElement.querySelector('.sheet-editor__body');
+            const cell = (fixture: ReturnType<typeof open>, ref: string): HTMLInputElement | null => fixture.nativeElement.querySelector(`input[aria-label="${ref}"]`);
+            const front = (fixture: ReturnType<typeof open>): string => fixture.nativeElement.querySelector('[role="tab"][aria-selected="true"]').textContent.trim();
+            const at = (fixture: ReturnType<typeof open>): unknown[] => [front(fixture), fixture.componentInstance['activeRef'](), Math.round(pane(fixture).scrollTop), fixture.componentInstance['zoom']()];
+            /** The usual row of a workbook that states none. */
+            const ROW = 20;
+
+            async function opened(place: WorkbookPlace | null, book?: object): Promise<ReturnType<typeof open>> {
+                const fixture = await begun();
+                kept(place);
+                read(book);
+                await frames(fixture);
+
+                return fixture;
+            }
+
+            it('is asked for beside the content, and gone to before the sheet is seen elsewhere', async () => {
+                const fixture = await begun();
+                expect(asked).toEqual([['the-id', 'wide']]);
+                kept({ sheet: 'Costs', cell: 'A44', corner: 'B41', zoom: 150 });
+                read({ ...BOOK, activeSheet: 'Rent' });
+                await new Promise(done => setTimeout(done));
+                fixture.detectChanges();
+                expect(front(fixture), 'at the first drawing').toBe('Costs');
+                await frames(fixture);
+                expect(at(fixture)).toEqual(['Costs', 'A44', 40 * ROW * 1.5, 1.5]);
+                expect(document.activeElement, 'the keys are in it').toBe(cell(fixture, 'A44'));
+                expect(pane(fixture).scrollLeft).toBeGreaterThan(0);
+                expect(told, 'being put back is no move').toEqual([]);
+                expect(fixture.componentInstance['dirty'](), 'and no change').toBe(false);
+            });
+
+            it('is the first row seen below the frozen ones, and comes back to the same', async () => {
+                const fixture = await opened({ sheet: 'Rent', cell: 'A31', corner: 'B31', zoom: 100 });
+                expect(at(fixture)).toEqual(['Rent', 'A31', 28 * ROW, 1]);
+                cell(fixture, 'A32')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                cell(fixture, 'A32')!.focus({ preventScroll: true });
+                await frames(fixture);
+                expect(told.at(-1)).toEqual({ sheet: 'Rent', cell: 'A32', corner: 'B31', zoom: 100 });
+            });
+
+            it('is gone to also when it comes after the first drawing, unless the person has moved', async () => {
+                const late = await begun();
+                read();
+                await frames(late);
+                expect(at(late), 'the control').toEqual(['Costs', 'A1', 0, 1]);
+                kept({ sheet: 'Rent', cell: 'A9' });
+                await frames(late);
+                expect(at(late)).toEqual(['Rent', 'A9', 0, 1]);
+                expect(document.activeElement).toBe(cell(late, 'A9'));
+                late.destroy();
+
+                for (const move of [new PointerEvent('pointerdown', { bubbles: true }), new WheelEvent('wheel', { bubbles: true }), new KeyboardEvent('keydown', { key: 'Shift', bubbles: true })]) {
+                    const fixture = await begun();
+                    read();
+                    await frames(fixture);
+                    pane(fixture).dispatchEvent(move);
+                    kept({ sheet: 'Rent', cell: 'A9' });
+                    await frames(fixture);
+                    expect(at(fixture), move.type).toEqual(['Costs', 'A1', 0, 1]);
+                    fixture.destroy();
+                }
+            });
+
+            it('passes over what the file no longer has, and uses the rest', async () => {
+                for (const [place, there] of [
+                    [null, ['Costs', 'A1', 0, 1]],
+                    [{}, ['Costs', 'A1', 0, 1]],
+                    [{ sheet: 'Gone', cell: 'A9', corner: 'A5', zoom: 120 }, ['Costs', 'A1', 0, 1.2]],
+                    [{ sheet: 'Kept', cell: 'A2' }, ['Costs', 'A1', 0, 1]],
+                    [{ sheet: 'Rent', zoom: 80 }, ['Rent', 'A1', 0, 0.8]],
+                    [{ cell: 'A7' }, ['Costs', 'A7', 0, 1]],
+                    [{ sheet: 'Rent', corner: 'A1', cell: 'A4' }, ['Rent', 'A4', 0, 1]],
+                ] as const) {
+                    const fixture = await opened(place);
+                    expect(at(fixture), JSON.stringify(place)).toEqual(there);
+                    fixture.destroy();
+                }
+                const fixture = await opened({ sheet: 'Costs', cell: 'A3', corner: 'A2' }, { version: 1, sheets: { Costs: { cells: rows(9), hiddenRows: [3] } } });
+                expect(at(fixture)[1], 'its row is hidden now').toBe('A1');
+            });
+
+            /** The height of the sheet from this row on: a browser cannot scroll to the row with less than a window of it. */
+            const below = (fixture: ReturnType<typeof open>, row: number): number =>
+                fixture.componentInstance['totalHeight']() - fixture.componentInstance['offsetOf'](row);
+
+            it('is reached also below the rows the sheet had at first', async () => {
+                const fixture = await opened({ sheet: 'Costs', cell: 'A2990', corner: 'A2980' });
+                expect(at(fixture)).toEqual(['Costs', 'A2990', 2979 * ROW, 1]);
+                expect(below(fixture, 2980), 'a window of rows').toBeGreaterThanOrEqual(window.innerHeight);
+            });
+
+            it('has a window of rows below it also where the rows at the end are hidden', async () => {
+                // Longer than the 1,000 rows every sheet has: else blank ones fill the window.
+                const hiddenRows = Array.from({ length: 1180 }, (_, index) => index + 21);
+                const fixture = await opened({ sheet: 'Costs', cell: 'A12', corner: 'A10' }, { version: 1, sheets: { Costs: { cells: { ...rows(12), A1200: { value: 'end' } }, hiddenRows } } });
+                expect(at(fixture)).toEqual(['Costs', 'A12', 9 * ROW, 1]);
+                expect(below(fixture, 10)).toBeGreaterThanOrEqual(window.innerHeight);
+            });
+
+            it('is told as the person moves: the cell, the sheet, the scroll and the zoom, in whole numbers', async () => {
+                const fixture = await opened(null);
+                expect(told, 'not by the opening').toEqual([]);
+
+                cell(fixture, 'A3')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                cell(fixture, 'A3')!.focus();
+                await frames(fixture);
+                expect(told.at(-1)).toEqual({ sheet: 'Costs', cell: 'A3', corner: 'A1', zoom: 100 });
+
+                pane(fixture).scrollTop = 20 * ROW + 5;
+                await frames(fixture);
+                expect(told.at(-1)!.corner).toBe('A21');
+
+                fixture.componentInstance['zoomTo'](1.125);
+                await frames(fixture);
+                expect(told.at(-1)!.zoom).toBe(113);
+
+                Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]')).find(tab => 'Rent' === tab.textContent!.trim())!.click();
+                await frames(fixture);
+                expect(told.at(-1)).toEqual({ sheet: 'Rent', cell: 'A1', corner: 'B3', zoom: 113 });
+                expect(fixture.componentInstance['dirty']()).toBe(false);
+            });
+
+            it('is told of a workbook open for reading too', async () => {
+                const fixture = await begun();
+                kept({ sheet: 'Rent' });
+                httpMock.expectOne(READ).flush({ sheet: BOOK, contentHash: 'v1', source: 'part', losses: [], readOnlyReason: 'You may only read this.' });
+                await frames(fixture);
+                expect(front(fixture)).toBe('Rent');
+                pane(fixture).dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+                pane(fixture).scrollTop = 10 * ROW;
+                await frames(fixture);
+                expect(told.at(-1)).toMatchObject({ sheet: 'Rent', corner: 'B13' });
+            });
+
+            it('is gone to also when the person pressed something while the file was being opened', async () => {
+                for (const move of [new PointerEvent('pointerdown', { bubbles: true }), new WheelEvent('wheel', { bubbles: true }), new KeyboardEvent('keydown', { key: 'Shift', bubbles: true })]) {
+                    const fixture = await begun();
+                    fixture.nativeElement.querySelector('.sheet-editor').dispatchEvent(move);
+                    kept({ sheet: 'Rent', cell: 'A9' });
+                    read();
+                    await frames(fixture);
+                    expect(at(fixture), move.type).toEqual(['Rent', 'A9', 0, 1]);
+                    expect(told, move.type).toEqual([]);
+                    fixture.destroy();
+                }
+            });
+
+            it('is asked for again by Reload, and is the one the person was at', async () => {
+                const fixture = await opened({ sheet: 'Costs', cell: 'A4' });
+                const tab = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[role="tab"]')).find(one => 'Rent' === one.textContent!.trim())!;
+                tab.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                tab.click();
+                await frames(fixture);
+                const last = told.at(-1)!;
+                expect(last.sheet).toBe('Rent');
+                told.length = 0;
+
+                (fixture.componentInstance as unknown as { reload(): void }).reload();
+                await frames(fixture);
+                expect(asked).toHaveLength(2);
+                kept(last);
+                read();
+                await frames(fixture);
+                expect(front(fixture)).toBe('Rent');
+                expect(told).toEqual([]);
+            });
+
+            it('is told no more once a copy is edited in place of the file', async () => {
+                const fixture = await opened(null);
+                const person = async (ref: string): Promise<void> => {
+                    cell(fixture, ref)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                    cell(fixture, ref)!.focus({ preventScroll: true });
+                    await frames(fixture);
+                };
+                await person('A4');
+                expect(told.at(-1)?.cell, 'the control').toBe('A4');
+
+                void (fixture.componentInstance as unknown as { saveAsCopy(): Promise<void> }).saveAsCopy();
+                await frames(fixture);
+                httpMock.expectOne(request => request.url.startsWith('/api/v1/document/xlsx/copy')).flush({ contentHash: 'c1' }, { status: 201, statusText: 'Created' });
+                await frames(fixture);
+                told.length = 0;
+                await person('A6');
+                expect(told).toEqual([]);
+            });
+
+            it('is none of a file that is no Office workbook', async () => {
+                node = { id: 'the-id', path: '/docs/Budget.dsheet', name: 'Budget.dsheet', mimeType: SHEET_DOCUMENT_MIME };
+                await begun();
+                httpMock.match(() => true);
+                expect(asked).toEqual([]);
             });
         });
 
