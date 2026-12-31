@@ -11,6 +11,10 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **The grid covers its window before anything is scrolled**: a wide window showed columns up to Z and nothing beside them until
+  the first scroll. It is covered, with a margin, on opening, on another sheet, when the window or the room beside a panel changes,
+  and when it is zoomed out. A row or a column that is selected whole stays so as the grid grows.
+- The bar at the bottom no longer says how many rows and columns are drawn (`1000 × 26`): it was the size of the grid and not of what the sheet holds.
 - **A text that a formula gives is shown as it is**: `TEXT(1234.5,"0.00")` showed 1234.5 and `LEFT("00712",3)` showed 7, as the
   text was drawn as a number once more. The number format of the cell says nothing about a text, as in Excel.
 - **A press exactly on the line between two cells chooses the cell**: it chose none, and what was typed next was lost.
