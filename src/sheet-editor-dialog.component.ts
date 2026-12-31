@@ -2975,8 +2975,8 @@ export class SheetEditorDialogComponent {
 
         const value = cell.formula === undefined ? undefined : this.evaluated().get(ref);
         if (cell.formula !== undefined && (value === undefined || value.kind === 'unresolved')) return cellToInput(cell);
-        // Digits kept as text stay as they were typed, whatever the number format.
-        if (cell.formula === undefined && 'text' === this.kindAt(ref)) return cellToInput(cell);
+        // Digits kept as text stay as they were typed, and as a formula gives them, whatever the number format.
+        if ('text' === this.kindAt(ref)) return value === undefined ? cellToInput(cell) : displayValue(value);
 
         // A computed value wears the cell's format too: a SUM under
         // `#,##0.00` shows as money, exactly as it will in the document.
