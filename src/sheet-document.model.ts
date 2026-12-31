@@ -13,7 +13,7 @@
 import { typedLook, type FormatAt } from './formula/typed-look';
 import type { ConditionalDto } from './conditional';
 import { finishedFormula } from './formula/finish';
-import { parseDateInput, SHORT_DATE, SHORT_DATE_TIME } from './number-format';
+import { asNumber, editForm, type NumberSigns, parseDateInput, POINT, SHORT_DATE, SHORT_DATE_TIME, typedNumber } from './number-format';
 
 export interface SheetCellDto {
     /** Literal content. May carry DTMPL tokens. Mutually exclusive with `formula`. */
@@ -455,6 +455,19 @@ export function cellToInput(cell: SheetCellDto | undefined): string {
     return cell.formula !== undefined ? '=' + cell.formula : (cell.value ?? '');
 }
 
+/** Whether what a cell holds is a number, as the save writes it: whatever reads as one is, 007 too, unless the cell is formatted as text. */
+export const holdsNumber = (cell: SheetCellDto | undefined): boolean => undefined === cell?.valueType
+    ? '@' !== cell?.numberFormat && null !== asNumber(cell?.value ?? '')
+    : 'number' === cell.valueType;
+
+/** A cell as the person at the keyboard types it: a formula as it is, a date in its format, a number in their signs. */
+export function cellAsTyped(cell: SheetCellDto | undefined, shownIn: ShownIn = itsOwn, signs: NumberSigns = POINT): string {
+    const raw = cellToInput(cell);
+
+    return undefined === cell || undefined !== cell.formula
+        ? raw : editForm(raw, shownIn(cell.numberFormat), holdsNumber(cell) ? signs : POINT);
+}
+
 /**
  * The reverse, preserving everything the grid does not edit.
  *
@@ -464,7 +477,8 @@ export function cellToInput(cell: SheetCellDto | undefined): string {
  * emptied cell keeps the document sparse, which is how the backend writes it.
  *
  * `shownIn` gives the code a cell is typed in for the person at the keyboard, where that is not the one it stores;
- * `formatAt` the format of the cells a formula points at, which one without a format of its own takes after.
+ * `formatAt` the format of the cells a formula points at, which one without a format of its own takes after; `signs` are
+ * the ones the person types numbers with, null for a text no one typed: as a file holds it, and not read for a number.
  * `dateIn` reads a full date typed into a cell that has no format, which makes it a date shown in the person's own
  * format. Only what is typed into a cell is read so: pasted and replaced text comes without it and stays as it is.
  */
@@ -473,6 +487,7 @@ export function inputToCell(
     previous: SheetCellDto | undefined,
     shownIn: ShownIn = itsOwn,
     formatAt?: FormatAt,
+    signs: NumberSigns | null = null,
     dateIn?: (text: string) => number | null,
 ): SheetCellDto | null {
     const text = raw;
@@ -497,7 +512,7 @@ export function inputToCell(
     }
 
     if (text.startsWith('=')) {
-        const formula = finishedFormula(text.slice(1));
+        const formula = finishedFormula(text.slice(1), ',' === signs?.decimal, previous?.formula);
 
         // One that ends in the middle stays in the cell as the text it is, to be gone on with: as a formula it would
         // make the whole workbook one that Excel calls damaged.
@@ -514,8 +529,13 @@ export function inputToCell(
     const serial = parseDateInput(text, shownIn(kept.numberFormat));
     const day = serial === null && isGeneral(kept.numberFormat) ? dateIn?.(text) ?? null : null;
     if (day !== null) return { ...kept, value: String(day), numberFormat: SHORT_DATE };
+    if (serial !== null) return { value: String(serial), ...kept };
+    const number = null === signs || '@' === kept.numberFormat ? null : typedNumber(text, signs);
+    if (null === number) return { value: text, ...kept };
+    // Typed with signs between its thousands it is shown with them, as in Excel: 102 090 095 does not become 102090095.
+    const look = number.grouped && undefined === kept.numberFormat ? { numberFormat: number.value.includes('.') ? '#,##0.00' : '#,##0' } : {};
 
-    return { value: serial === null ? text : String(serial), ...kept };
+    return { value: number.value, ...kept, ...look };
 }
 
 /** Whether a number format says nothing about what the cell holds. */
@@ -2101,7 +2121,8 @@ export function offsetFormula(formula: string, rows: number, columns: number, wr
  *
  * `into` says which rows the lines go to and how wide, where that is not line under line at the block's own size: past
  * the hidden rows, or the block again and again over a larger selection. `fromRows` are the rows they were
- * copied from; each formula moves by the way of its own cell.
+ * copied from; each formula moves by the way of its own cell. `signs` are the ones its numbers are written with, null
+ * for cells of this workbook, which are taken as they are.
  */
 export function withPastedBlock(
     sheet: SheetDto,
@@ -2111,6 +2132,7 @@ export function withPastedBlock(
     shownIn: ShownIn = itsOwn,
     into?: { readonly rows: readonly number[]; readonly columns: number },
     fromRows?: readonly number[],
+    signs: NumberSigns | null = null,
 ): SheetDto {
     const corner = parseRef(at);
     if (!corner || 0 === block.length) return sheet;
@@ -2129,7 +2151,7 @@ export function withPastedBlock(
             const text = null !== offset && raw.startsWith('=')
                 ? '=' + offsetFormula(raw.slice(1), down, offset.columns + column - column % wide)
                 : raw;
-            putCell(cells, sheet, ref, inputToCell(text, cellIn(sheet, ref), shownIn));
+            putCell(cells, sheet, ref, inputToCell(text, cellIn(sheet, ref), shownIn, undefined, signs));
         }
     });
 

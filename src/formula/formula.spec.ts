@@ -8,7 +8,7 @@
  * compute something plausible instead of failing.
  */
 import type { SheetCellDto, SheetDocumentDto, SheetDto } from '../sheet-document.model';
-import { dateToSerial, momentToSerial } from '../number-format';
+import { dateToSerial, formatCellValue, momentToSerial, signsOf } from '../number-format';
 import { inputToCell } from '../sheet-document.model';
 import { countsTheSame, sameRowsAway } from './counted';
 import { evaluateCell, evaluateFormula, evaluateSheet } from './evaluate';
@@ -125,8 +125,37 @@ describe('a typed formula as a workbook can hold it', () => {
         '"abc', 'IF(A1="x', "'Q1!A1", '{1,2', 'A1}', 'T[a', 'A1,', '()', 'A1*()', '1,5', '1,5*A1', '2*1;5',
         'SUM(1,5;2)', 'SUM(2;1,5)', 'IF(A1>1,5;1;2)', 'IF(SUM(1,5;2)>1,1,2)', 'SUM(1,5;2',
         'IF(A1>0;SUM(1,5);0)', 'IF(MAX(1,5)>2;1;A1)', '(1,5)*2', 'SUM((1,5))', '2*((1,5)+1)', 'SUM(', 'SUM()', 'sum(  )', '_xlfn.CONCAT()',
+        'A1,5', 'A1, 5', 'A1,1.5', 'A1,-5', '(A1,5)*2', 'SUM((A1,5))',
     ])('makes no formula of %j', typed => {
         expect(finishedFormula(typed)).toBeNull();
+    });
+
+    /** Typed by a person whose numbers have a decimal comma. Without a semicolon, commas between arguments stay the file's. */
+    it.each([
+        ['SUM(1,5;2)', 'SUM(1.5,2)'], ['SUM(2;1,5', 'SUM(2,1.5)'], ['IF(A1>1,5;1;2)', 'IF(A1>1.5,1,2)'], ['A1*1,5', 'A1*1.5'], ['1,5', '1.5'],
+        ['(1,5+2)*2', '(1.5+2)*2'], ['SUM(A1,5;2)', 'SUM(A1,5,2)'], ['SUM({1,5;2,5};1,5)', 'SUM({1,5;2,5},1.5)'],
+        ['"1,5;"&A1', '"1,5;"&A1'], ['ROUND(A1,2)', 'ROUND(A1,2)'], ['SUM(1,5)', 'SUM(1,5)'], ['SQRT(2,5)+MAX(B1;B2)', 'SQRT(2.5)+MAX(B1,B2)'],
+        ['SQRT(2,5)', 'SQRT(2.5)'], ['ABS(A1*1,5)+ROUND(A1,2)', 'ABS(A1*1.5)+ROUND(A1,2)'], ['ROUND(SQRT(2,5),2)', 'ROUND(SQRT(2.5),2)'],
+    ])('takes a decimal comma where it is one: %s', (typed, stored) => {
+        expect(finishedFormula(typed, true)).toBe(stored);
+        expect(finishedFormula(stored, true), 'and leaves it alone from then on').toBe(stored);
+    });
+
+    it.each([
+        'SUM(1,5,2;3)', 'A1,5', 'A1*1,', 'SUM(A1,B1;1,5)', 'SUM(1,5;2)+ROUND(A1,2)', 'IFERROR(VLOOKUP(A1,E1:F9,2,0);"")', 'IF(A1>10,5)+MAX(B1;B2)',
+        'ROUND(100/3,2)+MAX(B1;B2)', 'MAX(B1;B2)+ROUND(100/3,2', 'LOG(100,10)+MAX(B1;B2)', 'FOO(1,5)+MAX(B1;B2)',
+    ])('makes no formula of %s with one either', typed => {
+        expect(finishedFormula(typed, true)).toBeNull();
+    });
+
+    /** The cell shows its formula with the file's commas, and a semicolon typed into it does not make numbers of them. */
+    it.each([
+        ['VLOOKUP(A1,E1:F9,2,0)', 'IFERROR(VLOOKUP(A1,E1:F9,2,0);"")', null], ['IF(A1>100,20)', 'IF(A1>100,20;1)', null],
+        ['IF(A1>100,20)', 'IF(A1>50,20;1)', null], ['IF(A1>100,20)', 'IF(A1>50,5;1)', 'IF(A1>50.5,1)'], ['LOG(100, 10)', 'IFERROR(LOG(100, 10);0)', 'IFERROR(LOG(100, 10),0)'],
+        ['ROUND(A1,2)', 'IFERROR(ROUND(A1,2);0)', 'IFERROR(ROUND(A1,2),0)'], ['LOG(100,10)', 'LOG(100,10)*1,5', 'LOG(100,10)*1.5'],
+        ['SUM(1.5,2)', 'SUM(1,7;2)', 'SUM(1.7,2)'], ['ROUND(A1,2)', 'SUM(1,5;3)', 'SUM(1.5,3)'], ['IF(A1="1,5",2)', 'SUM(1,5;3)', 'SUM(1.5,3)'],
+    ])('with %s in the cell, %s becomes %s', (had, typed, stored) => {
+        expect(finishedFormula(typed, true, had)).toBe(stored);
     });
 
     /** Read by Excel, and much of it not by the engine here. Refusing one of these would lose it. */
@@ -134,7 +163,7 @@ describe('a typed formula as a workbook can hold it', () => {
         '-A1', '+A1', '--A1', '-(-A1)', 'A1=-1', 'A1<>""', 'A1<=B1', 'A1>=-B1', '2^-1', '50%', '50%%', 'A1%*2', '-2^2', '1.5E+3', '.5+A1',
         'TRUE()', 'TODAY()', 'PI()*2', 'FOO()', 'my.name()', '\u0421\u0423\u041c\u041c(A1)', '\u0421\u0423\u041c\u041c()', 'A1#', '@A1:A3', 'SUM(A1#)', '#REF!', '#DIV/0!', 'IFERROR(A1,#N/A)',
         'B:C', '5:6', '$A$1:$B$3', 'SUM(B:B)', 'A1:B3 B2:C4', '(A1,B1)', '(5:6,7:8)', 'LAMBDA(x,y,x+y)(1,5)', 'SUM({1;2},1,5)', 'A1,B1', 'IF(A1,,2)', 'IF(A1,)', 'OFFSET(A1,,1)', 'SUM(A1:INDEX(B:B,3))',
-        'Table1[[#This Row],[a b]]', 'SUM(Table1[Sum (net)])', '[1]Sheet1!A1', "'[a b.xlsx]Q1'!A1", "'it''s'!A1", '"say ""hi"" "', '{1,2;3,4}', '5:6,7:8', '$5:$6,A1', 'A1,B1:B2',
+        'Table1[[#This Row],[a b]]', 'SUM(Table1[Sum (net)])', '[1]Sheet1!A1', "'[a b.xlsx]Q1'!A1", "'it''s'!A1", '"say ""hi"" "', '{1,2;3,4}', '5:6,7:8', '$5:$6,A1', 'A1,B1:B2', 'A1,5:6', 'A1, 15:16', 'SUM(A1,5)',
         '{var:l.price}*2', 'A1*{var:rate}', '{var:a}{var:b}', 'LET(x,1,x+1)', 'LAMBDA(x,x+1)(2)', 'LAMBDA(5)()', 'SUM({"}",1})', 'SUM(1,5,2)', 'ROUND(1,5)', '_xlfn.CONCAT(A1)',
     ])('leaves %s as it was typed', typed => {
         expect(finishedFormula(typed)).toBe(typed);
@@ -492,6 +521,68 @@ describe('replacing text', () => {
 
     it('leaves the text alone rather than looping on an empty search', () => {
         expect(shown('SUBSTITUTE("abc", "", "x")')).toBe('abc');
+    });
+});
+
+/** What the real Excel shows under a Russian region: a comma before the decimals, a space between the thousands. */
+describe('a formula read by a person with a decimal comma', () => {
+    const said = (formula: string, choice = 'space-comma'): string =>
+        displayValue(evaluateSheet(doc({ A1: { formula }, B1: { value: '1.5' } }), 'Sheet1', undefined, signsOf(choice)).get('A1')!);
+
+    it.each([
+        ['TEXT(1234.5,"0,00")', '1234,50'], ['TEXT(1234.5,"0.00")', '#VALUE!'], ['TEXT(1234.5,"#,##0.00")', '#VALUE!'], ['TEXT(1234.5,"# ##0,00")', '1\u00A0234,50'],
+        ['TEXT(1234.5,"0,0%")', '123450,0%'], ['TEXT(1234.5,"0,00;(0,00)")', '1234,50'], ['TEXT(1234.5,"General")', '1234,5'], ['TEXT(1234.5,"@")', '1234,5'],
+        ['TEXT("1,5","0,00")', '1,50'], ['TEXT(45103.5,"dd.mm.yyyy")', '26.06.2023'], ['TEXT(45103.5,"hh:mm")', '12:00'], ['TEXT(45103.5,"ss.00")', '#VALUE!'],
+        ['1234.5&""', '1234,5'], ['"m "&B1', 'm 1,5'], ['CONCATENATE(1.5,"x")', '1,5x'], ['LEFT(1234.5,6)', '1234,5'], ['LEN(0.5)', '3'], ['SUBSTITUTE(1.5,",","#")', '1#5'],
+    ])('gives for %s what Excel shows, %s', (formula, shows) => {
+        expect(said(formula)).toBe(shows);
+    });
+
+    /** Eight cells asked in the real Excel: numbers and texts that read as them, 1 235 with the space of the person's own signs. */
+    const cells = {
+        C1: { value: '1.5' }, C2: { formula: '"1,5"' }, C4: { value: '1235' }, C5: { formula: '"1\u00A0235"' }, C6: { value: 'abc' }, C7: { value: '2' }, C8: { value: '1234.5' },
+    };
+    const over = (formula: string, choice = 'space-comma'): string => {
+        const value = evaluateSheet(doc({ A1: { formula }, ...cells }), 'Sheet1', undefined, signsOf(choice)).get('A1')!;
+
+        return 'number' === value.kind ? formatCellValue(displayValue(value), undefined, undefined, signsOf(choice)) : displayValue(value);
+    };
+
+    it.each([
+        ['VALUE(TEXT(C8,"0,00"))', '1234,5'], ['TEXT(C8,"0,00")*2', '2469'], ['--TEXT(C8,"0,00")', '1234,5'], ['LEFT(C8,6)*1', '1234,5'], ['VALUE(C8&"")', '1234,5'],
+        ['SUM(C8&"",1)', '1235,5'], ['ROUND(TEXT(C8,"0,00"),0)', '1235'], ['C2+1', '2,5'], ['C5+1', '1236'], ['"1,5E3"*1', '1500'], ['"-1\u00A0234,5"*1', '-1234,5'],
+        ['"1 23"*1', '#VALUE!'], ['COUNT("1,5")', '1'], ['MOD("7,5",2)', '1,5'], ['POWER("1,5",2)', '2,25'], ['MID("abcdef","2,0",2)', 'bc'], ['MAX("1,5",1)', '1,5'],
+        ['IF("1,5"=1.5,1,0)', '0'], ['"1,5"%', '0,015'],
+    ])('reads a text as the number it stands for: %s is %s', (formula, shows) => {
+        expect(over(formula)).toBe(shows);
+    });
+
+    it.each([
+        ['COUNTIF(C1:C8,">1,5")', '3'], ['COUNTIF(C1:C8,">"&C1)', '3'], ['COUNTIF(C1:C8,">="&C8)', '2'], ['COUNTIF(C1:C8,"1,5")', '2'], ['COUNTIF(C1:C8,"=1,5")', '2'],
+        ['COUNTIF(C1:C8,1.5)', '2'], ['COUNTIF(C1:C8,"1235")', '2'], ['SUMIF(C1:C8,">"&C1)', '2471,5'], ['SUMIFS(C1:C8,C1:C8,">1,5",C1:C8,"<1235")', '1236,5'],
+        ['MATCH("1,5",C1:C8,0)', '2'], ['MATCH("1,5"*1,C1:C8,0)', '1'],
+    ])('reads the number of a condition: %s is %s', (formula, shows) => {
+        expect(over(formula)).toBe(shows);
+    });
+
+    it.each(['space-comma', 'point-comma', 'comma-point', 'apostrophe-point'])('gives back the number it made a text of, with %s', (choice) => {
+        const { decimal, thousands } = signsOf(choice);
+        const [plain, grouped] = [`"0${decimal}00"`, `"#${thousands}##0"`];
+        const back = [`VALUE(TEXT(C8,${plain}))`, `--TEXT(C8,${plain})`, 'LEFT(C8,6)*1', 'VALUE(C8&"")'];
+        expect(back.map(formula => over(formula, choice))).toEqual(back.map(() => `1234${decimal}5`));
+        expect(over(`TEXT(C8,${grouped})*1`, choice), 'with a sign between the thousands').toBe('1235');
+        expect(over(`IF(VALUE(TEXT(C8,${grouped}))>1000,1,0)`, choice)).toBe('1');
+        expect(over('COUNTIF(C1:C8,">"&C8)', choice), 'a condition made of a number').toBe('1');
+    });
+
+    it('still reads a text with a point where the point parts no thousands', () => {
+        expect([over('"1.5"*2'), over('COUNTIF(C1:C8,">1.5")'), over('"1.234"*1', 'point-comma')]).toEqual(['3', '3', '1234']);
+    });
+
+    it('keeps an ordinary space after the digits, and reads the signs of the other regions', () => {
+        expect(said('TEXT(1234.5,"0 ""kg""")')).toBe('1235 kg');
+        expect([said('TEXT(1234.5,"#.##0,00")', 'point-comma'), said(`TEXT(1234.5,"#'##0.00")`, 'apostrophe-point')]).toEqual(['1.234,50', `1'234.50`]);
+        expect([said('TEXT(1234.5,"#,##0.00")', 'comma-point'), said('1234.5&""', 'comma-point')]).toEqual(['1,234.50', '1234.5']);
     });
 });
 

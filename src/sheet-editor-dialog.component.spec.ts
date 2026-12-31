@@ -33,11 +33,12 @@ const prefs = {
     reset(): void { this.pages = {}; this.writes = []; },
 };
 
-/** The person's date format and clock, as their profile gives them. */
+/** The person's date format, clock and number signs, as their profile gives them. */
 const calendar = {
     dateFormat: signal('yyyy-MM-dd'),
     dateFormatChosen: signal(true),
     timeFormat: signal<'12h' | '24h'>('24h'),
+    numberFormat: signal('comma-point'),
     ensureLoaded: vi.fn(() => of(null)),
 };
 
@@ -154,6 +155,7 @@ describe('SheetEditorDialogComponent', () => {
         prefs.reset();
         calendar.dateFormat.set('yyyy-MM-dd');
         calendar.dateFormatChosen.set(true);
+        calendar.numberFormat.set('comma-point');
         calendar.ensureLoaded.mockClear();
 
         // The manifest is what turns a node path into a content URL; without it
@@ -510,6 +512,20 @@ describe('SheetEditorDialogComponent', () => {
                 expect(cellInput(fixture, 'H4')!.value, 'and the 5th of March it is, in the form told since').toBe('03/05/2026');
             });
 
+            it('reads a number being typed in the signs it was begun in, when the person\'s are told late', () => {
+                const fixture = open({ cells: { A1: { value: '2' }, B1: { value: '1234.5' } } }, calibri);
+                const input = go(fixture, 'A1');
+                input.value = '1.234';
+                input.dispatchEvent(new Event('input'));
+                fixture.detectChanges();
+                calendar.numberFormat.set('point-comma');
+                fixture.detectChanges();
+                expect(input.value, 'the typed text stays').toBe('1.234');
+                input.dispatchEvent(new Event('blur'));
+                go(fixture, 'A2');
+                expect(['A1', 'B1'].map(ref => cellInput(fixture, ref)!.value), 'a little more than one, in the signs told since').toEqual(['1,234', '1234,5']);
+            });
+
             it('shows a formula about a date as a date', () => {
                 calendar.dateFormat.set('dd.MM.yyyy');
                 const fixture = open(purchases(), calibri);
@@ -618,6 +634,140 @@ describe('SheetEditorDialogComponent', () => {
                     const { cells } = await typed(open(purchases(), calibri), { A6: '26.06.2023', A7: '2023-06-26' });
                     expect([cells['A6'], cells['A7']]).toEqual([{ value: '26.06.2023' }, { value: '45103', numberFormat: 'mm-dd-yy' }]);
                 });
+            });
+
+            it('shows, edits and takes numbers in the signs of the person\'s region, and saves them as a file has them', () => {
+                calendar.numberFormat.set('space-comma');
+                const fixture = open(purchases(), calibri);
+                const shows = (ref: string): string => cellInput(fixture, ref)!.value;
+                expect([shows('D1'), shows('D2'), shows('E3'), shows('B3'), shows('C2')]).toEqual(['178,6', '0,72', '6', '412', 'Bolt N 102 090 09']);
+
+                const price = go(fixture, 'D3');
+                expect(price.value).toBe('40,26');
+                typeInto(fixture, price, '1 234,56');
+                typeInto(fixture, go(fixture, 'D2'), '773.79');
+                typeInto(fixture, go(fixture, 'A9'), '=E3*1,25');
+                typeInto(fixture, go(fixture, 'A10'), '=TEXT(1.1;"0,00")');
+                go(fixture, 'A12');
+                expect([shows('D3'), shows('D2'), shows('A9'), shows('A10')]).toEqual(['1\u00A0234,56', '773,79', '7,5', '1,10']);
+
+                calendar.numberFormat.set('comma-point');
+                fixture.detectChanges();
+                expect([shows('D3'), shows('D2'), shows('A9')], 'another profile, the same workbook').toEqual(['1,234.56', '773.79', '7.5']);
+
+                saveButton(fixture).click();
+                const save = httpMock.expectOne(CONTENT_URL);
+                const { D1, D2, D3, A9 } = JSON.parse(save.request.body.content).sheets.S.cells;
+                expect([D1.value, D2.value, D3.value, D3.numberFormat, A9.formula]).toEqual(['178.6', '773.79', '1234.56', '#,##0.00', 'E3*1.25']);
+                save.flush({ contentHash: 'x' });
+            });
+
+            it('lists the values of a filter as the person writes them, and keeps a choice when their signs change', () => {
+                calendar.numberFormat.set('space-comma');
+                calendar.dateFormat.set('dd.MM.yyyy');
+                const fixture = open({
+                    autoFilter: 'A1:A7',
+                    cells: {
+                        A1: { value: 'Price' }, A2: { value: '178.6' }, A3: { formula: 'A2*10' }, A4: { value: '178.6', valueType: 'text' }, A5: { value: 'M11x1.5' },
+                        A6: { value: '45103', numberFormat: 'mm-dd-yy' }, A7: { formula: 'A6+1', numberFormat: 'mm-dd-yy' },
+                    },
+                }, calibri);
+                const labels = (): string[] => fixture.componentInstance['filterValues']('A').map(option => option.label);
+                expect(labels()).toEqual(['178,6', '1786', 'M11x1.5', '26.06.2023', '27.06.2023']);
+
+                const [first] = fixture.componentInstance['filterValues']('A');
+                fixture.componentInstance['toggleFilterValue']('A', first.value);
+                calendar.numberFormat.set('comma-point');
+                fixture.detectChanges();
+                expect(labels()[0]).toBe('178.6');
+                expect(fixture.componentInstance['filterValues']('A').map(option => option.shown)).toEqual([false, true, true, true, true]);
+            });
+
+            it('passes over a cell without storing it in other signs', () => {
+                calendar.numberFormat.set('point-comma');
+                const fixture = open({ cells: { A1: { value: '1.234' }, A2: { value: '1.234', valueType: 'text' }, A3: { value: '87.299999999999997' } } }, calibri);
+                for (const ref of ['A1', 'A2', 'A3', 'A4']) {
+                    const input = go(fixture, ref);
+                    input.dispatchEvent(new Event('change'));
+                    input.dispatchEvent(new Event('blur'));
+                    fixture.detectChanges();
+                }
+                expect(['A1', 'A2', 'A3'].map(ref => cellInput(fixture, ref)!.value)).toEqual(['1,234', '1.234', '87,3']);
+                expect(saveButton(fixture).disabled, 'nothing was changed').toBe(true);
+            });
+
+            it('copies numbers out in the person\'s signs, and pastes its own cells as they are held', () => {
+                calendar.numberFormat.set('point-comma');
+                const fixture = open({ cells: { A1: { value: '1.234' }, B1: { formula: 'A1*1.5' } } }, calibri);
+                const send = (kind: string, data: DataTransfer): unknown => fixture.nativeElement.querySelector('.sheet-editor__body')
+                    .dispatchEvent(new ClipboardEvent(kind, { clipboardData: data, bubbles: true, cancelable: true }));
+                const held = (ref: string): unknown => fixture.componentInstance['doc']()!.sheets['S'].cells[ref];
+                go(fixture, 'A1');
+                const taken = new DataTransfer();
+                send('copy', taken);
+                expect(taken.getData('text/plain')).toBe('1,234');
+                go(fixture, 'A2');
+                send('paste', taken);
+                fixture.detectChanges();
+                expect(held('A2'), 'one and a quarter, not a thousand').toEqual({ value: '1.234' });
+
+                const other = new DataTransfer();
+                other.setData('text/plain', '1.234\t12,5');
+                go(fixture, 'A3');
+                send('paste', other);
+                fixture.detectChanges();
+                expect([held('A3'), held('B3')]).toEqual([{ value: '1234', numberFormat: '#,##0' }, { value: '12.5' }]);
+            });
+
+            it.each([
+                ['comma-point', { value: '1234', numberFormat: '#,##0' }],
+                ['space-comma', { value: '1.234' }],
+            ])('keeps a text of digits a text when its cell is copied here, and reads it from another program (%s)', (choice, read) => {
+                calendar.numberFormat.set(choice);
+                const fixture = open({ cells: { A1: { value: '1,234' } } }, calibri);
+                const send = (kind: string, data: DataTransfer): unknown => fixture.nativeElement.querySelector('.sheet-editor__body')
+                    .dispatchEvent(new ClipboardEvent(kind, { clipboardData: data, bubbles: true, cancelable: true }));
+                const held = (ref: string): unknown => fixture.componentInstance['doc']()!.sheets['S'].cells[ref];
+                go(fixture, 'A1');
+                const taken = new DataTransfer();
+                send('copy', taken);
+                go(fixture, 'C3');
+                send('paste', taken);
+                fixture.detectChanges();
+                expect(held('C3'), 'as it stands in A1').toEqual({ value: '1,234' });
+
+                const other = new DataTransfer();
+                other.setData('text/plain', '1,234\tx');
+                go(fixture, 'C5');
+                send('paste', other);
+                fixture.detectChanges();
+                expect([held('C5'), held('D5')]).toEqual([read, { value: 'x' }]);
+            });
+
+            it('stores an option of a list in a cell as the list has it, whatever the person\'s signs', () => {
+                calendar.numberFormat.set('point-comma');
+                const fixture = open({ cells: {}, validations: { A2: { type: 'list', values: ['1.234', '1.5'] } } }, calibri);
+                const pick = (option: number): unknown => {
+                    fixture.nativeElement.querySelector('button[aria-label="Options for A2"]')
+                        .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                    fixture.detectChanges();
+                    document.querySelectorAll<HTMLElement>('[role="listbox"] .sheet-editor__option')[option].click();
+                    fixture.detectChanges();
+
+                    return fixture.componentInstance['doc']()!.sheets['S'].cells['A2'];
+                };
+                expect([pick(1), pick(0)]).toEqual([{ value: '1.5' }, { value: '1.234' }]);
+
+                typeInto(fixture, go(fixture, 'A2'), '1.234');
+                go(fixture, 'A4');
+                expect(fixture.componentInstance['doc']()!.sheets['S'].cells['A2'], 'typed, it is a thousand and more').toEqual({ value: '1234', numberFormat: '#,##0' });
+            });
+
+            it('reads and shows what a rule compares with in the person\'s signs', () => {
+                calendar.numberFormat.set('space-comma');
+                const fixture = open({ cells: { A1: { value: '1' } } }, calibri);
+                expect(fixture.componentInstance['typedIntoRule']('1,5', 'A1')).toBe('1.5');
+                expect(fixture.componentInstance['comparedWith']('1.5')).toBe('1,5');
             });
 
             it('keeps the bold part of a text bold', () => {

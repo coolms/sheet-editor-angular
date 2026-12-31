@@ -16,9 +16,18 @@
  * is usually a token full of braces and colons, and a regex over that is a
  * mistake waiting to be made by someone who did not know they were writing one.
  */
+import { type NumberSigns, POINT } from './number-format';
 import {
-    cellToInput, columnToIndex, inputToCell, parseRef, putCell, type SheetDto,
+    cellAsTyped, columnToIndex, inputToCell, parseRef, putCell, type SheetDto, type ShownIn,
 } from './sheet-document.model';
+
+/** How the person at the keyboard types dates and numbers: what is looked for is typed so, and so is what replaces it. */
+export interface TypedBy {
+    readonly shownIn: ShownIn;
+    readonly signs: NumberSigns;
+}
+
+const AS_STORED: TypedBy = { shownIn: code => code, signs: POINT };
 
 export interface FindOptions {
     /** Off by default, as every editor's find box is. */
@@ -52,12 +61,13 @@ export function findMatches(
     query: string,
     options: FindOptions = {},
     hidden: ReadonlySet<number> = new Set(),
+    { shownIn, signs }: TypedBy = AS_STORED,
 ): string[] {
     if (!sheet || '' === query) return [];
 
     const found: { ref: string; row: number; column: number }[] = [];
     for (const [ref, cell] of Object.entries(sheet.cells)) {
-        if (!matchesQuery(cellToInput(cell), query, options)) continue;
+        if (!matchesQuery(cellAsTyped(cell, shownIn, signs), query, options)) continue;
         const at = parseRef(ref);
         if (at && !hidden.has(at.row)) found.push({ ref, row: at.row, column: columnToIndex(at.column) });
     }
@@ -131,13 +141,14 @@ export function withReplacedIn(
     query: string,
     replacement: string,
     options: FindOptions = {},
+    { shownIn, signs }: TypedBy = AS_STORED,
 ): SheetDto {
-    const before = cellToInput(sheet.cells[ref]);
+    const before = cellAsTyped(sheet.cells[ref], shownIn, signs);
     const after = replaceIn(before, query, replacement, options);
     if (after === before) return sheet;
 
     const cells = { ...sheet.cells };
-    putCell(cells, sheet, ref, inputToCell(after, cells[ref]));
+    putCell(cells, sheet, ref, inputToCell(after, cells[ref], shownIn, undefined, signs));
 
     return { ...sheet, cells };
 }
@@ -155,22 +166,23 @@ export function withReplacedAll(
     replacement: string,
     options: FindOptions = {},
     hidden: ReadonlySet<number> = new Set(),
+    by: TypedBy = AS_STORED,
 ): { sheet: SheetDto; count: number } {
-    const matches = findMatches(sheet, query, options, hidden);
+    const matches = findMatches(sheet, query, options, hidden, by);
     if (0 === matches.length) return { sheet, count: 0 };
 
     const cells = { ...sheet.cells };
     let count = 0;
 
     for (const ref of matches) {
-        const before = cellToInput(cells[ref]);
+        const before = cellAsTyped(cells[ref], by.shownIn, by.signs);
         const after = replaceIn(before, query, replacement, options);
         if (after === before) continue;
 
         // Through `inputToCell`, so a replaced formula is still a formula, a
         // replaced date still lands as a serial, and the cell's formatting
         // survives -- a replacement changes TEXT, not the look of the table.
-        putCell(cells, sheet, ref, inputToCell(after, cells[ref]));
+        putCell(cells, sheet, ref, inputToCell(after, cells[ref], by.shownIn, undefined, by.signs));
         count += 1;
     }
 

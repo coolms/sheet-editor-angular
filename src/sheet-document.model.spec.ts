@@ -172,6 +172,12 @@ describe('sheet document model', () => {
             expect(cellToInput(half!), 'to be gone on with').toBe('=A1+');
         });
 
+        it('leaves what was typed as text where a comma may be the one of the formula the cell had', () => {
+            const comma = { decimal: ',' as const, thousands: '.' };
+            expect(inputToCell('=IF(A1>100,20;1)', { formula: 'IF(A1>100,20)' }, undefined, undefined, comma)).toEqual({ value: '=IF(A1>100,20;1)' });
+            expect(inputToCell('=IF(A1>100,20;1)', undefined, undefined, undefined, comma)).toEqual({ formula: 'IF(A1>100.20,1)' });
+        });
+
         /**
          * THE one that matters. The number format is the author's TYPE
          * DECLARATION -- `@` is what keeps an order number like `00412`
@@ -219,13 +225,13 @@ describe('sheet document model', () => {
 
         it('makes a date of a full one typed into a cell without a format, and keeps the look of the cell', () => {
             const dateIn = (text: string): number | null => ('26.06.2023' === text ? 45103 : null);
-            const typed = (previous?: SheetCellDto): SheetCellDto | null => inputToCell('26.06.2023', previous, undefined, undefined, dateIn);
+            const typed = (previous?: SheetCellDto): SheetCellDto | null => inputToCell('26.06.2023', previous, undefined, undefined, null, dateIn);
             const date = { value: '45103', numberFormat: 'mm-dd-yy' };
             expect(typed()).toEqual(date);
             for (const general of ['', 'General', 'GENERAL']) expect(typed({ value: 'x', numberFormat: general, bold: true }), general).toEqual({ ...date, bold: true });
             expect(typed({ numberFormat: '@' }), 'a cell set to text').toEqual({ value: '26.06.2023', numberFormat: '@' });
             expect(typed({ numberFormat: '#,##0.00' }), 'any other format').toEqual({ value: '26.06.2023', numberFormat: '#,##0.00' });
-            expect(inputToCell('1.2.3', undefined, undefined, undefined, dateIn)).toEqual({ value: '1.2.3' });
+            expect(inputToCell('1.2.3', undefined, undefined, undefined, null, dateIn)).toEqual({ value: '1.2.3' });
         });
 
         it('reads a date in the format its cell is shown in, and keeps the one it stores', () => {
@@ -235,6 +241,15 @@ describe('sheet document model', () => {
 
             const sheet: SheetDto = { cells: { A1: { numberFormat: 'mm-dd-yy' } } };
             expect(withPastedBlock(sheet, 'A1', [['05.03.2026']], null, shownIn).cells['A1']).toEqual(cell);
+        });
+
+        it('reads a number only in the signs it is told: a text of the file stays a text', () => {
+            const texts = ['1,234', '12,345,678', '-1,234.5', '1,5', '1.234', '1234.5'];
+            for (const text of texts) expect(inputToCell(text, undefined), text).toEqual({ value: text });
+            expect(withPastedBlock({ cells: {} }, 'A1', [texts]).cells).toEqual(Object.fromEntries(texts.map((value, at) => [`${'ABCDEF'[at]}1`, { value }])));
+
+            const typed = { thousands: ',', decimal: '.' as const };
+            expect(inputToCell('1,234', undefined, undefined, undefined, typed)).toEqual({ value: '1234', numberFormat: '#,##0' });
         });
 
         it('keeps text that is not a date in a date cell', () => {

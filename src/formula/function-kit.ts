@@ -2,10 +2,10 @@
  * What the functions of a formula are built of: how a function is described,
  * how it reads its arguments, and how a criterion and a lookup compare.
  */
-import { dateToSerial, parseDateInput, serialToDate, type DateParts } from '../number-format';
+import { dateToSerial, type NumberSigns, parseDateInput, serialToDate, typedNumber, type DateParts } from '../number-format';
 import type { FormulaNode } from './ast';
 import {
-    BLANK, bool, comparesTrue, err, isUnsettled, num, propagate, toBoolean, toNumber, toText,
+    BLANK, bool, comparesTrue, err, isUnsettled, num, propagate, toBoolean, type toNumber, toText,
     type CellValue,
 } from './values';
 
@@ -26,6 +26,12 @@ export const FUNCTION_CATEGORIES: readonly FunctionCategory[] =
 export interface FunctionContext {
     /** One value: a range collapses to its first cell, as a scalar context does. */
     evaluate(node: FormulaNode): CellValue;
+    /** The signs of the person who looks: a number made a text has them, and TEXT reads its code in them. */
+    readonly signs: NumberSigns;
+    /** A value as text, in those signs. */
+    text(value: CellValue): string;
+    /** A value as a number, its text read in those signs; or the error that explains why not. */
+    number(value: CellValue): ReturnType<typeof toNumber>;
     /** Every value: a range spreads, a scalar yields one. */
     spread(node: FormulaNode): readonly CellValue[];
     /**
@@ -146,7 +152,7 @@ export function numbersIn(args: readonly FormulaNode[], ctx: FunctionContext): n
                 if (v.kind === 'number') out.push(v.value);
                 continue;
             }
-            const n = toNumber(v);
+            const n = ctx.number(v);
             if (!n.ok) return n.value;
             out.push(n.value);
         }
@@ -223,7 +229,7 @@ export function unary(
             const v = ctx.evaluate(args[0]);
             const stop = propagate(v);
             if (stop) return stop;
-            const n = toNumber(v);
+            const n = ctx.number(v);
 
             return n.ok ? apply(n.value) : n.value;
         },
@@ -248,7 +254,7 @@ export function textual(
             const stop = propagate(v);
             if (stop) return stop;
 
-            return apply(toText(v));
+            return apply(ctx.text(v));
         },
     };
 }
@@ -300,7 +306,7 @@ export const digitsOf = (args: readonly FormulaNode[], ctx: FunctionContext): nu
     const v = ctx.evaluate(args[1]);
     const stop = propagate(v);
     if (stop) return stop;
-    const n = toNumber(v);
+    const n = ctx.number(v);
 
     return n.ok ? Math.trunc(n.value) : n.value;
 };
@@ -316,7 +322,7 @@ export function rounder(name: string, summary: string, mode: 'half' | 'up' | 'do
             const v = ctx.evaluate(args[0]);
             const stop = propagate(v);
             if (stop) return stop;
-            const n = toNumber(v);
+            const n = ctx.number(v);
             if (!n.ok) return n.value;
             const digits = digitsOf(args, ctx);
             if (typeof digits !== 'number') return digits;
@@ -369,10 +375,10 @@ function sameText(wanted: string): (said: string) => boolean {
 /** A date that reads one way only: `2026-01-31` or `31.01.2026`. With slashes it is one day here and another there. */
 const PLAIN_DATE = /^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\.\d{1,2}\.\d{4})$/u;
 
-/** Text that reads as a number, or as a date, which is one; or null. */
-const numberIn = (said: string): number | null => {
+/** Text that reads as a number in the person's signs, or as a date, which is one; or null. */
+const numberIn = (said: string, signs: NumberSigns): number | null => {
     const trimmed = said.trim();
-    const n = '' === trimmed ? Number.NaN : Number(trimmed);
+    const n = '' === trimmed ? Number.NaN : Number(typedNumber(trimmed, signs)?.value ?? trimmed);
     if (Number.isFinite(n)) return n;
 
     return PLAIN_DATE.test(trimmed) ? parseDateInput(trimmed, 'dd.mm.yyyy') : null;
@@ -393,7 +399,7 @@ const ORDERED: Readonly<Record<string, (sign: number) => boolean>> = {
  * whatever is not the value it names. Equality to a number is met by text that
  * reads as that number.
  */
-export function matcherFor(criterion: CellValue): (candidate: CellValue) => boolean {
+export function matcherFor(criterion: CellValue, signs: NumberSigns): (candidate: CellValue) => boolean {
     const parsed = criterion.kind === 'text' ? CRITERION.exec(criterion.value) : null;
     const op = parsed?.[1] ?? '=';
     const rest = (parsed?.[2] ?? '').trim();
@@ -404,7 +410,7 @@ export function matcherFor(criterion: CellValue): (candidate: CellValue) => bool
         return op === '=' ? (c) => c.kind === 'blank' : (c) => op === '<>' && c.kind !== 'blank';
     }
 
-    const number = parsed ? numberIn(rest) : criterion.kind === 'number' ? criterion.value : criterion.kind === 'blank' ? 0 : null;
+    const number = parsed ? numberIn(rest, signs) : criterion.kind === 'number' ? criterion.value : criterion.kind === 'blank' ? 0 : null;
     const flag = parsed && /^(?:TRUE|FALSE)$/iu.test(rest) ? 'TRUE' === rest.toUpperCase() : criterion.kind === 'boolean' ? criterion.value : null;
     const ordered = ORDERED[op];
     if (ordered) {
@@ -421,7 +427,7 @@ export function matcherFor(criterion: CellValue): (candidate: CellValue) => bool
 
     const text = sameText(rest);
     const same = number !== null
-        ? (c: CellValue): boolean => (c.kind === 'number' ? c.value : c.kind === 'text' ? numberIn(c.value) : null) === number
+        ? (c: CellValue): boolean => (c.kind === 'number' ? c.value : c.kind === 'text' ? numberIn(c.value, signs) : null) === number
         : flag !== null ? (c: CellValue): boolean => c.kind === 'boolean' && c.value === flag
             : (c: CellValue): boolean => c.kind === 'text' && text(c.value);
 
@@ -432,6 +438,7 @@ export function matcherFor(criterion: CellValue): (candidate: CellValue) => bool
 interface RangeFacts {
     waiting?: CellValue | null;
     places?: ReadonlyMap<string, readonly number[]>;
+    likes?: ReadonlyMap<number, readonly number[]>;
     first?: readonly CellValue[];
 }
 
@@ -451,11 +458,10 @@ export function waiting(values: readonly CellValue[]): CellValue | null {
     return facts.waiting !== undefined ? facts.waiting : (facts.waiting = values.find(isUnsettled) ?? null);
 }
 
-/** A text whatever its case, a number, or a number or text that reads as one: what cells are found by. */
+/** A text whatever its case, or a number: what cells are found by. */
 const placeKey = {
     text: (said: string): string => `t${said.toUpperCase()}`,
     number: (n: number): string => `n${n}`,
-    likeNumber: (n: number): string => `l${n}`,
 };
 
 /** Where in a range each text and each number stands. */
@@ -468,29 +474,39 @@ function placesIn(values: readonly CellValue[]): ReadonlyMap<string, readonly nu
         if (known) known.push(at); else places.set(key, [at]);
     };
     values.forEach((v, at) => {
-        if (v.kind === 'number') {
-            add(placeKey.number(v.value), at);
-            add(placeKey.likeNumber(v.value), at);
-        } else if (v.kind === 'text') {
-            add(placeKey.text(v.value), at);
-            const n = numberIn(v.value);
-            if (n !== null) add(placeKey.likeNumber(n), at);
-        }
+        if (v.kind === 'number') add(placeKey.number(v.value), at);
+        else if (v.kind === 'text') add(placeKey.text(v.value), at);
     });
 
     return (facts.places = places);
 }
 
-/** The key a criterion finds its cells by, or null where each has to be looked at. */
-function keyOf(criterion: CellValue): string | null {
-    if (criterion.kind === 'number') return placeKey.likeNumber(criterion.value);
+/** Where in a range each number stands, and each text that reads as one in the signs of whoever looks: of one sheet worked out for one person. */
+function likesIn(values: readonly CellValue[], signs: NumberSigns): ReadonlyMap<number, readonly number[]> {
+    const facts = factsOf(values);
+    if (facts.likes) return facts.likes;
+    const likes = new Map<number, number[]>();
+    values.forEach((v, at) => {
+        const n = v.kind === 'number' ? v.value : v.kind === 'text' ? numberIn(v.value, signs) : null;
+        if (n === null) return;
+        const known = likes.get(n);
+        if (known) known.push(at); else likes.set(n, [at]);
+    });
+
+    return (facts.likes = likes);
+}
+
+/** What finds the cells of a criterion at once, or null where each has to be looked at. */
+function finderFor(criterion: CellValue, signs: NumberSigns): ((values: readonly CellValue[]) => readonly number[]) | null {
+    const like = (n: number) => (values: readonly CellValue[]): readonly number[] => likesIn(values, signs).get(n) ?? [];
+    if (criterion.kind === 'number') return like(criterion.value);
     if (criterion.kind !== 'text') return null;
     const parsed = CRITERION.exec(criterion.value);
     const rest = (parsed?.[2] ?? '').trim();
     if ((parsed?.[1] ?? '=') !== '=' || '' === rest || /[*?~]|^(?:TRUE|FALSE)$/iu.test(rest)) return null;
-    const n = numberIn(rest);
+    const n = numberIn(rest, signs);
 
-    return n === null ? placeKey.text(rest) : placeKey.likeNumber(n);
+    return n === null ? (values) => placesIn(values).get(placeKey.text(rest)) ?? [] : like(n);
 }
 
 /**
@@ -512,12 +528,12 @@ export function pickedWhere(
         const stop = propagate(criterion) ?? waiting(tested);
         if (stop) return stop;
         if (tested.length !== from.length) return err('#VALUE!');
-        const key: string | null = left === null ? keyOf(criterion) : null;
-        if (key !== null) {
-            left = placesIn(tested).get(key) ?? [];
+        const finder: ReturnType<typeof finderFor> = left === null ? finderFor(criterion, ctx.signs) : null;
+        if (finder !== null) {
+            left = finder(tested);
             continue;
         }
-        const matches = matcherFor(criterion);
+        const matches = matcherFor(criterion, ctx.signs);
         if (left === null) {
             const all: number[] = [];
             for (let at = 0; at < tested.length; at++) if (matches(tested[at])) all.push(at);
@@ -596,7 +612,7 @@ export function numberArgs(
         const v = ctx.evaluate(args[i]);
         const stop = propagate(v);
         if (stop) return stop;
-        const n = toNumber(v);
+        const n = ctx.number(v);
         if (!n.ok) return n.value;
         out.push(n.value);
     }
@@ -613,7 +629,7 @@ export function dateArg(
     const v = ctx.evaluate(args[index]);
     const stop = propagate(v);
     if (stop) return stop;
-    const n = toNumber(v);
+    const n = ctx.number(v);
     if (!n.ok) return n.value;
 
     return serialToDate(n.value) ?? err('#NUM!');
@@ -649,7 +665,7 @@ export function shiftMonths(
 ): CellValue {
     const date = dateArg(args, ctx, 0);
     if (!('year' in date)) return date;
-    const months = toNumber(ctx.evaluate(args[1]));
+    const months = ctx.number(ctx.evaluate(args[1]));
     if (!months.ok) return months.value;
 
     const total = date.year * 12 + (date.month - 1) + Math.trunc(months.value);
