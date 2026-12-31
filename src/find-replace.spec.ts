@@ -9,6 +9,7 @@
 import {
     findMatches, matchesQuery, nextMatch, replaceIn, withReplacedAll, withReplacedIn,
 } from './find-replace';
+import { signsOf } from './number-format';
 import type { SheetDto } from './sheet-document.model';
 
 const SHEET: SheetDto = {
@@ -169,5 +170,28 @@ describe('replacing across a sheet', () => {
         const next = withReplacedIn({ cells: { A1: { value: 'gone' } } }, 'A1', 'gone', '', { wholeCell: true });
 
         expect(next.cells['A1']).toBeUndefined();
+    });
+});
+
+/** What is looked for is what is seen: 773,79 and 26/06/2023, not what the file holds for them. */
+describe('numbers and dates as the person types them', () => {
+    const sheet: SheetDto = {
+        cells: {
+            A1: { value: '773.79' }, A2: { value: '1.5', valueType: 'text' }, A3: { value: '45103', numberFormat: 'dd/mm/yyyy' },
+            A4: { formula: 'A1*1.5' },
+        },
+    };
+    const by = { shownIn: (code: string | undefined) => code, signs: signsOf('space-comma') };
+
+    it('finds a number by its comma, a text and a formula as they are written', () => {
+        expect(findMatches(sheet, '773,79', {}, undefined, by)).toEqual(['A1']);
+        expect(findMatches(sheet, '1.5', {}, undefined, by)).toEqual(['A2', 'A4']);
+        expect(findMatches(sheet, '26/06', {}, undefined, by)).toEqual(['A3']);
+        expect(findMatches(sheet, '451', {}, undefined, by), 'not the number behind a date').toEqual([]);
+    });
+
+    it('replaces in them, and they stay a number and a date', () => {
+        expect(withReplacedIn(sheet, 'A1', '3,79', '4,5', {}, by).cells['A1']).toEqual({ value: '774.5' });
+        expect(withReplacedAll(sheet, '26/06', '27/06', {}, undefined, by).sheet.cells['A3']).toEqual({ value: '45104', numberFormat: 'dd/mm/yyyy' });
     });
 });

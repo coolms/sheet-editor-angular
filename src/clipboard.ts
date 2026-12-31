@@ -12,7 +12,7 @@
  * with quotes too, so the common case is exactly the text the author sees.
  */
 import {
-    cellToInput, indexToColumn, parseRange, type SheetDto,
+    cellToInput, indexToColumn, parseRange, type SheetCellDto, type SheetDto,
 } from './sheet-document.model';
 
 const NEEDS_QUOTING = /[\t\r\n]/;
@@ -30,9 +30,15 @@ function quote(value: string): string {
  * one too. Copying the computed values instead would quietly turn a table of
  * formulas into a table of numbers, which is a different document.
  *
- * The rows in `hidden` are left out: what is copied is what is seen.
+ * The rows in `hidden` are left out: what is copied is what is seen. `said` gives the text of one cell, where another
+ * program is to read it in the person's signs.
  */
-export function copiedCells(sheet: SheetDto, range: string, hidden: ReadonlySet<number> = new Set()): string[][] {
+export function copiedCells(
+    sheet: SheetDto,
+    range: string,
+    hidden: ReadonlySet<number> = new Set(),
+    said: (cell: SheetCellDto | undefined) => string = cellToInput,
+): string[][] {
     const box = parseRange(range.includes(':') ? range : `${range}:${range}`);
     if (!box) return [];
 
@@ -40,7 +46,7 @@ export function copiedCells(sheet: SheetDto, range: string, hidden: ReadonlySet<
     for (const row of rowsShown(box.top, box.bottom, hidden)) {
         const line: string[] = [];
         for (let column = box.left; column <= box.right; column++) {
-            line.push(cellToInput(sheet.cells[indexToColumn(column) + row]));
+            line.push(said(sheet.cells[indexToColumn(column) + row]));
         }
         block.push(line);
     }

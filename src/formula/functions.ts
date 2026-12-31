@@ -25,14 +25,14 @@
  * approximate match is the standing example: it is a footgun, and changing it
  * would be a worse one.
  */
-import { dateToSerial, formatCellValue } from '../number-format';
+import { codeInSigns, dateToSerial, formatCellValue, typedNumber } from '../number-format';
 import {
     collect, conditionsIn, dateArg, datePart, digitsOf, firstColumn, FUNCTION_CATEGORIES, inCategory, matchIndex, numberArgs, numbersOf, numeric,
     pickedWhere, predicate, rounder, shiftMonths, textual, unary, valuesOf, waiting, type FormulaFunction, type FunctionCategory,
 } from './function-kit';
 import { MORE_FUNCTIONS, UNOFFERED_FUNCTIONS } from './more-functions';
 import {
-    BLANK, bool, err, isError, isUnsettled, num, propagate, text, toBoolean, toNumber, toText,
+    BLANK, bool, err, isError, isUnsettled, num, propagate, text, toBoolean, toText,
 } from './values';
 
 export { FUNCTION_CATEGORIES, type FormulaFunction, type FunctionCategory, type FunctionContext } from './function-kit';
@@ -59,8 +59,8 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             signature: 'MOD(number, divisor)',
             summary: 'The remainder after division.',
             call(args, ctx) {
-                const a = toNumber(ctx.evaluate(args[0]));
-                const b = toNumber(ctx.evaluate(args[1]));
+                const a = ctx.number(ctx.evaluate(args[0]));
+                const b = ctx.number(ctx.evaluate(args[1]));
                 if (!a.ok) return a.value;
                 if (!b.ok) return b.value;
                 if (b.value === 0) return err('#DIV/0!');
@@ -77,8 +77,8 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             signature: 'POWER(number, exponent)',
             summary: 'The number raised to a power.',
             call(args, ctx) {
-                const a = toNumber(ctx.evaluate(args[0]));
-                const b = toNumber(ctx.evaluate(args[1]));
+                const a = ctx.number(ctx.evaluate(args[0]));
+                const b = ctx.number(ctx.evaluate(args[1]));
                 if (!a.ok) return a.value;
                 if (!b.ok) return b.value;
                 const result = a.value ** b.value;
@@ -134,7 +134,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                         if (isUnsettled(value)) return value;
                         if (value.kind === 'error' || value.kind === 'blank') continue;
                         // Of cells only numbers count; written into the formula TRUE and "3" are numbers too.
-                        if (value.kind === 'number' || (!asCells && toNumber(value).ok)) ++count;
+                        if (value.kind === 'number' || (!asCells && ctx.number(value).ok)) ++count;
                     }
                 }
 
@@ -302,7 +302,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 const values = collect(args, ctx);
                 if (!Array.isArray(values)) return values;
 
-                return text(values.map(toText).join(''));
+                return text(values.map(one => ctx.text(one)).join(''));
             },
         },
         textual('LEN', 'LEN(text)', 'How many characters the text has.',
@@ -327,7 +327,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 const count = digitsOf([args[0], ...(args[1] ? [args[1]] : [])], ctx);
                 if (typeof count !== 'number') return count;
 
-                return text([...toText(v)].slice(0, args[1] === undefined ? 1 : count).join(''));
+                return text([...ctx.text(v)].slice(0, args[1] === undefined ? 1 : count).join(''));
             },
         },
         {
@@ -342,7 +342,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 if (stop) return stop;
                 const count = digitsOf([args[0], ...(args[1] ? [args[1]] : [])], ctx);
                 if (typeof count !== 'number') return count;
-                const chars = [...toText(v)];
+                const chars = [...ctx.text(v)];
                 const n = args[1] === undefined ? 1 : count;
 
                 return text(n <= 0 ? '' : chars.slice(Math.max(0, chars.length - n)).join(''));
@@ -358,12 +358,12 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 const v = ctx.evaluate(args[0]);
                 const stop = propagate(v);
                 if (stop) return stop;
-                const start = toNumber(ctx.evaluate(args[1]));
-                const count = toNumber(ctx.evaluate(args[2]));
+                const start = ctx.number(ctx.evaluate(args[1]));
+                const count = ctx.number(ctx.evaluate(args[2]));
                 if (!start.ok) return start.value;
                 if (!count.ok) return count.value;
                 if (start.value < 1) return err('#VALUE!');
-                const chars = [...toText(v)];
+                const chars = [...ctx.text(v)];
 
                 return text(chars.slice(start.value - 1, start.value - 1 + Math.max(0, count.value)).join(''));
             },
@@ -380,9 +380,18 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 const stop = propagate(value, code);
                 if (stop) return stop;
 
+                // The code is in the signs of whoever looks, as in Excel: there "0,00" has two decimals in one region,
+                // and "0.00" is no code. A file keeps the letters, so one workbook can show either to two people.
+                const { signs } = ctx;
+                const said = toText(code);
+                if ('@' === said) return text(ctx.text(value));
+                const read = codeInSigns(said, signs);
+                if (null === read) return err('#VALUE!');
+                const digits = 'text' === value.kind ? typedNumber(value.value, signs)?.value ?? value.value : toText(value);
+
                 // The same renderer the GRID uses, which is the point: what
                 // TEXT produces is what the cell beside it shows.
-                return text(formatCellValue(toText(value), toText(code)));
+                return text(formatCellValue(digits, read, undefined, signs));
             },
         },
         {
@@ -398,16 +407,16 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 const stop = propagate(source, find, replace);
                 if (stop) return stop;
 
-                const haystack = toText(source);
-                const needle = toText(find);
-                const with_ = toText(replace);
+                const haystack = ctx.text(source);
+                const needle = ctx.text(find);
+                const with_ = ctx.text(replace);
                 // Replacing nothing would loop forever on an empty needle, and a
                 // spreadsheet answers with the text untouched.
                 if (needle === '') return text(haystack);
 
                 if (args[3] === undefined) return text(haystack.split(needle).join(with_));
 
-                const nth = toNumber(ctx.evaluate(args[3]));
+                const nth = ctx.number(ctx.evaluate(args[3]));
                 if (!nth.ok) return nth.value;
                 const wanted = Math.trunc(nth.value);
                 if (wanted < 1) return err('#VALUE!');
@@ -460,7 +469,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
 
                 let type = 1;
                 if (args[1] !== undefined) {
-                    const t = toNumber(ctx.evaluate(args[1]));
+                    const t = ctx.number(ctx.evaluate(args[1]));
                     if (!t.ok) return t.value;
                     type = Math.trunc(t.value);
                 }
@@ -516,7 +525,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             call(args, ctx) {
                 const key = ctx.evaluate(args[0]);
                 const rows = ctx.grid(args[1]);
-                const index = toNumber(ctx.evaluate(args[2]));
+                const index = ctx.number(ctx.evaluate(args[2]));
                 if (!index.ok) return index.value;
 
                 //  Absent, `sorted` is TRUE -- an approximate match. That is a
@@ -553,7 +562,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             call(args, ctx) {
                 const key = ctx.evaluate(args[0]);
                 const rows = ctx.grid(args[1]);
-                const index = toNumber(ctx.evaluate(args[2]));
+                const index = ctx.number(ctx.evaluate(args[2]));
                 if (!index.ok) return index.value;
 
                 let sorted = true;
@@ -591,7 +600,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
 
                 let type = 1;
                 if (args[2] !== undefined) {
-                    const t = toNumber(ctx.evaluate(args[2]));
+                    const t = ctx.number(ctx.evaluate(args[2]));
                     if (!t.ok) return t.value;
                     type = Math.sign(Math.trunc(t.value));
                 }
@@ -609,7 +618,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
             summary: 'The cell at a position in the range, counting from one.',
             call(args, ctx) {
                 const rows = ctx.grid(args[0]);
-                const first = toNumber(ctx.evaluate(args[1]));
+                const first = ctx.number(ctx.evaluate(args[1]));
                 if (!first.ok) return first.value;
 
                 let row = Math.trunc(first.value);
@@ -623,7 +632,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                         row = 1;
                     }
                 } else {
-                    const second = toNumber(ctx.evaluate(args[2]));
+                    const second = ctx.number(ctx.evaluate(args[2]));
                     if (!second.ok) return second.value;
                     column = Math.trunc(second.value);
                 }
@@ -663,7 +672,7 @@ const FUNCTIONS: readonly FormulaFunction[] = [
                 const v = ctx.evaluate(args[0]);
                 const stop = propagate(v);
                 if (stop) return stop;
-                const n = toNumber(v);
+                const n = ctx.number(v);
 
                 return n.ok ? num(n.value) : n.value;
             },

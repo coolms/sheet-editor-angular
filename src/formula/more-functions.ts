@@ -13,7 +13,7 @@ import {
     waiting, wildcardWithin, type FormulaFunction, type FunctionContext, type FunctionSpec,
 } from './function-kit';
 import {
-    BLANK, bool, comparesTrue, err, isError, num, propagate, text, toBoolean, toNumber, toText, unresolved,
+    BLANK, bool, comparesTrue, err, isError, num, propagate, text, toBoolean, toText, unresolved,
     type CellValue,
 } from './values';
 
@@ -144,11 +144,11 @@ function finder(name: string, summary: string, find: (within: string, wanted: st
             if (stop) return stop;
             const start = args[2] === undefined ? [1] : numberArgs(args, ctx, 2, 1);
             if (!Array.isArray(start)) return start;
-            const chars = [...toText(within)];
+            const chars = [...ctx.text(within)];
             const from = Math.trunc(start[0]) - 1;
             if (from < 0 || from > chars.length) return err('#VALUE!');
             const rest = chars.slice(from).join('');
-            const at = find(rest, toText(wanted));
+            const at = find(rest, ctx.text(wanted));
 
             return at < 0 ? err('#VALUE!') : num(from + [...rest.slice(0, at)].length + 1);
         },
@@ -415,7 +415,7 @@ export const MORE_FUNCTIONS: readonly FormulaFunction[] = [
             call(args, ctx) {
                 const values = args.map((arg) => ctx.evaluate(arg));
 
-                return propagate(...values) ?? text(values.map(toText).join(''));
+                return propagate(...values) ?? text(values.map(one => ctx.text(one)).join(''));
             },
         },
         {
@@ -427,9 +427,9 @@ export const MORE_FUNCTIONS: readonly FormulaFunction[] = [
                 if (!skip.ok) return skip.value;
                 const values = collect(args.slice(2), ctx);
                 if (!Array.isArray(values)) return values;
-                const said = values.map(toText);
+                const said = values.map(value => ctx.text(value));
 
-                return propagate(between) ?? text((skip.value ? said.filter((one) => '' !== one) : said).join(toText(between)));
+                return propagate(between) ?? text((skip.value ? said.filter((one) => '' !== one) : said).join(ctx.text(between)));
             },
         },
         finder('FIND', 'Where a text stands in another, counting from one; capitals count.', (within, wanted) => within.indexOf(wanted)),
@@ -447,9 +447,9 @@ export const MORE_FUNCTIONS: readonly FormulaFunction[] = [
                 if (!Array.isArray(place)) return place;
                 const [start, count] = place.map(Math.trunc);
                 if (start < 1 || count < 0) return err('#VALUE!');
-                const chars = [...toText(whole)];
+                const chars = [...ctx.text(whole)];
 
-                return text(chars.slice(0, start - 1).join('') + toText(put) + chars.slice(start - 1 + count).join(''));
+                return text(chars.slice(0, start - 1).join('') + ctx.text(put) + chars.slice(start - 1 + count).join(''));
             },
         },
         textual('PROPER', 'PROPER(text)', 'The text with a capital at the start of each word.',
@@ -462,7 +462,7 @@ export const MORE_FUNCTIONS: readonly FormulaFunction[] = [
                 if (stop) return stop;
                 const times = numberArgs(args, ctx, 1, 1);
                 if (!Array.isArray(times)) return times;
-                const said = toText(one);
+                const said = ctx.text(one);
                 const n = Math.trunc(times[0]);
 
                 // 32,767 characters are what a cell holds.
@@ -586,7 +586,7 @@ export const MORE_FUNCTIONS: readonly FormulaFunction[] = [
                 const searched = ctx.spread(args[1]);
                 const stop = propagate(key) ?? waiting(searched);
                 if (stop) return stop;
-                const modes = [args[4], args[5]].map((arg) => (arg === undefined ? null : toNumber(ctx.evaluate(arg))));
+                const modes = [args[4], args[5]].map((arg) => (arg === undefined ? null : ctx.number(ctx.evaluate(arg))));
                 for (const mode of modes) if (mode && !mode.ok) return mode.value;
                 const [match, order] = modes.map((mode) => (mode?.ok ? mode.value : 0));
                 const results = ctx.grid(args[2]);

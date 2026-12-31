@@ -11,6 +11,17 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **Numbers have the signs of the person's region**: 1 234,56, 1.234,56, 1,234.56 or 1'234.56, as their profile says, in the
+  cells, in the cell being edited, in the lists of a filter, in the rules for colours and in what is copied. They are typed,
+  pasted, found and replaced the same way. The file keeps its numbers as before, whoever saves it, and a cell copied in
+  the workbook or an option picked in a cell is taken as it stands.
+- **A number typed with signs between its thousands is a number** and is shown with them. It was a text no sum counted.
+- **A formula writes numbers in the signs of whoever looks, and `TEXT` reads its code in them**, as in Excel: with a decimal comma
+  `TEXT(1234.5,"0,00")` is 1234,50 and `TEXT(1234.5,"0.00")` is `#VALUE!`. The file keeps the formula letter for letter. A text is read as a
+  number in the same signs: `"1,5"*2` is 3, `VALUE(TEXT(A1,"0,00"))` is the number of A1, and `COUNTIF(A1:A9,">1,5")` counts.
+- **A formula typed with semicolons takes a decimal comma** where the person's numbers have one: `=SUM(1,5;2)`.
+- **A comma outside a function joins two ranges, and a number is none**: `=A1,5` was taken as a formula; it stays a text now.
+- **Find and Replace read a date as it is shown**, not as the number behind it.
 - **A text that a formula gives is shown as it is**: `TEXT(1234.5,"0.00")` showed 1234.5 and `LEFT("00712",3)` showed 7, as the
   text was drawn as a number once more. The number format of the cell says nothing about a text, as in Excel.
 - **A press exactly on the line between two cells chooses the cell**: it chose none, and what was typed next was lost.

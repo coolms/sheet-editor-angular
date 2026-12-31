@@ -16,6 +16,7 @@
  * it; `SUM` must treat it as nothing rather than as zero-the-number, which
  * happens to be the same result but for a reason worth keeping straight.
  */
+import { type NumberSigns, POINT, typedNumber } from '../number-format';
 
 /** The error codes this engine emits, spelled as a spreadsheet spells them. */
 export type FormulaError =
@@ -90,8 +91,11 @@ export function propagate(...values: readonly CellValue[]): CellValue | null {
  * Text coerces when it LOOKS like a number, which is what a spreadsheet does
  * with `="5"+1`. Anything else is `#VALUE!` rather than `NaN`, because `NaN`
  * spreads silently and an error does not.
+ *
+ * The text is read in `signs`, those a formula writes a number with: what TEXT or `&` made comes back as the number it was.
+ * A text with a point, as a file has it, is read too where the point parts no thousands; Excel takes "1.5" for a date there.
  */
-export function toNumber(v: CellValue): { ok: true; value: number } | { ok: false; value: CellValue } {
+export function toNumber(v: CellValue, signs: NumberSigns = POINT): { ok: true; value: number } | { ok: false; value: CellValue } {
     switch (v.kind) {
         case 'number':
             return { ok: true, value: v.value };
@@ -102,7 +106,7 @@ export function toNumber(v: CellValue): { ok: true; value: number } | { ok: fals
         case 'text': {
             const trimmed = v.value.trim();
             // An empty TEXT is no zero, unlike an empty cell: `=""+1` is #VALUE!.
-            const n = trimmed === '' ? Number.NaN : Number(trimmed);
+            const n = trimmed === '' ? Number.NaN : Number(typedNumber(trimmed, signs)?.value ?? trimmed);
 
             return Number.isFinite(n)
                 ? { ok: true, value: n }
@@ -113,13 +117,13 @@ export function toNumber(v: CellValue): { ok: true; value: number } | { ok: fals
     }
 }
 
-/** Text, as a spreadsheet renders a value inside `&` or `CONCAT`. */
-export function toText(v: CellValue): string {
+/** Text, as a spreadsheet renders a value inside `&` or `CONCAT`: a number with the decimal sign of the person who looks, where it is given. */
+export function toText(v: CellValue, decimal = '.'): string {
     switch (v.kind) {
         case 'text':
             return v.value;
         case 'number':
-            return formatNumber(v.value);
+            return formatNumber(v.value).replace('.', decimal);
         case 'boolean':
             return v.value ? 'TRUE' : 'FALSE';
         case 'blank':

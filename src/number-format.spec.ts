@@ -8,7 +8,7 @@
  */
 import {
     codeFor, dateToSerial, editForm, fifteenDigits, followsThePerson, formatCellValue, generalValue, isDateFormat, parseDateInput,
-    serialToDate, typedFullDate,
+    serialToDate, signsOf, typedFullDate, typedNumber,
 } from './number-format';
 
 describe('date serials', () => {
@@ -360,3 +360,63 @@ describe('General fitted to the column, as Excel does', () => {
     });
 });
 
+/** The four choices of a person's profile. A file has one way, and none of them changes it. */
+describe('the signs of the person who looks', () => {
+    const CHOICES = ['space-comma', 'point-comma', 'comma-point', 'apostrophe-point'];
+
+    it('draws a number with them, and does not break it over two lines', () => {
+        expect(CHOICES.map(one => formatCellValue('1234567.891', '#,##0.00', undefined, signsOf(one))))
+            .toEqual(['1\u00A0234\u00A0567,89', '1.234.567,89', '1,234,567.89', "1'234'567.89"]);
+        expect(CHOICES.map(one => formatCellValue('773.79', undefined, undefined, signsOf(one)))).toEqual(['773,79', '773,79', '773.79', '773.79']);
+        expect(formatCellValue('773.79', undefined, undefined, signsOf('no such choice'))).toBe('773.79');
+    });
+
+    it.each([
+        ['0.125', '0.0%', '12,5%'],
+        ['-1234.5', '#,##0.00;(#,##0.00)', '(1\u00A0234,50)'],
+        ['1234.5', '"EUR" #,##0.00', 'EUR 1\u00A0234,50'],
+        ['123456789012345', undefined, '1,23457E+14'],
+        ['1.5', '# ?/?', '1,5'],
+        ['45103', 'dd.mm.yyyy', '26.06.2023'],
+        ['1.5', '@', '1.5'],
+        ['v. 1.5', undefined, 'v. 1.5'],
+    ])('draws %s in the format %s as %s', (value, code, shown) => {
+        expect(formatCellValue(value, code, undefined, signsOf('space-comma'))).toBe(shown);
+    });
+
+    it('edits a number with its decimal sign and nothing between the thousands', () => {
+        expect(editForm('1234.5', '#,##0.00', signsOf('space-comma'))).toBe('1234,5');
+        expect(editForm('1.5', '@', signsOf('space-comma')), 'digits kept as text').toBe('1.5');
+        expect(editForm('v. 1.5', undefined, signsOf('space-comma'))).toBe('v. 1.5');
+    });
+
+    it.each([
+        ['space-comma', [
+            ['773,79', '773.79'], ['-0,5', '-0.5'], [',5', '.5'], ['1,5e3', '1.5e3'], ['1 234,56', '1234.56'], ['1\u00A0234\u202F567', '1234567'],
+            ['-1 234.5', '-1234.5'], ['102 090 095', '102090095'],
+        ]],
+        ['point-comma', [['1.234', '1234'], ['1.234.567,8', '1234567.8'], ['12,5', '12.5']]],
+        ['comma-point', [['1,234', '1234'], ['-1,234,567.8', '-1234567.8']]],
+        ['apostrophe-point', [["1'234.5", '1234.5'], ['1\u2019234', '1234']]],
+    ] as [string, [string, string][]][])('reads a number typed with them: %s', (choice, typed) => {
+        for (const [text, value] of typed) expect(typedNumber(text, signsOf(choice))?.value, text).toBe(value);
+    });
+
+    /** What is kept as it was typed: a number a file writes the same way, and what is no number. */
+    it.each([
+        // The point of another program; a zero or a plus in front would be lost; groups that are none; a date; two signs of two regions.
+        ['space-comma', ['773.79', '12', '090 095', '+420 601 123 456', '06 115 405', '1 23,4', '1 2345', '26.06.2023', '1,234.5', '5,', ',', '', 'v. 1,5']],
+        ['point-comma', ['12.5', '0.123', '1234.567', '1.23.456', '1,234.5', '1 234']],
+        ['comma-point', ['773.79', '773,79', '1,23,4', '1,2345', '0,123']],
+        ['apostrophe-point', ["'12", "1'23", '1,5']],
+    ] as [string, string[]][])('keeps the rest as it is typed: %s', (choice, typed) => {
+        for (const text of typed) expect(typedNumber(text, signsOf(choice)), text).toBeNull();
+    });
+
+    it('reads back exactly what a cell shows while it is edited', () => {
+        for (const choice of CHOICES) for (const value of ['87.299999999999997', '1.234', '-0.5', '1.5E-7', '007', '1234', '0.123']) {
+            const [signs, shown] = [signsOf(choice), editForm(value, undefined, signsOf(choice))];
+            expect(typedNumber(shown, signs)?.value ?? shown, `${choice} ${shown}`).toBe(value);
+        }
+    });
+});

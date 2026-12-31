@@ -23,7 +23,9 @@ import type { FunctionCategory } from './formula/function-kit';
 import {
     definedNamesOf, nameProblem, scopedRange, withDefinedName, withoutDefinedName,
 } from './defined-names';
-import { asNumber, codeFor, editForm, followsThePerson, formatCellValue, momentToSerial, SHORT_DATE, typedFullDate } from './number-format';
+import {
+    codeFor, editForm, followsThePerson, formatCellValue, momentToSerial, type NumberSigns, SHORT_DATE, signsOf, typedFullDate,
+} from './number-format';
 import { type Face, loadFaces, offeredFamilies } from './font-families';
 import { asNewSheets, originsOf, withLineMoved, withMoved, withSheetNamed, type SheetOrigins } from './line-origins';
 import { isAboutSize, NO_LIMITS, tooLargeToSave, type SaveLimits } from './workbook-size';
@@ -31,7 +33,7 @@ import {
     isEditedAsXlsx, isOriginRefused, savedLines, xlsxContentUrl, xlsxCopyUrl, xlsxLossLines, type XlsxRead, type XlsxSaved,
 } from './xlsx-content';
 import {
-    findMatches, nextMatch, withReplacedAll, withReplacedIn, type FindOptions,
+    findMatches, nextMatch, withReplacedAll, withReplacedIn, type FindOptions, type TypedBy,
 } from './find-replace';
 import {
     comparedProblem, CONDITIONAL_WHENS, type ConditionalDto, conditionalsAt, needsSecondValue, needsValue, ruleLooks,
@@ -56,7 +58,9 @@ import {
     borderStateIn,
     cellIn,
     DEFAULT_BORDER_COLOUR,
+    cellAsTyped,
     cellToInput,
+    holdsNumber,
     columnToIndex,
     columnWidthFromPx,
     columnWidthOf,
@@ -232,6 +236,7 @@ interface BegunIn {
     readonly ref: string;
     readonly date: string;
     readonly time: '12h' | '24h';
+    readonly signs: NumberSigns;
 }
 
 /** Where a sheet was left: its cell with the cursor, and how far it was scrolled. */
@@ -270,7 +275,7 @@ const NOT_OPENED = 'This file was not opened because of a problem with the serve
 /** Whether an answer is about the file itself: not one that the person is signed out, or that the server was too slow or too busy. */
 const refusesTheFile = (err: unknown): boolean => isRefusal(err) && ![401, 408, 429].includes((err as HttpErrorResponse).status);
 
-/** What a filter's list calls a cell: its text, or what its formula gives. */
+/** What a filter tells a cell by: its text, or what its formula gives, the same for whoever looks. */
 function listedAs(sheet: SheetDto | undefined, ref: string, values: ReadonlyMap<string, CellValue>): string {
     const cell = sheet?.cells[ref];
     const value = undefined === cell?.formula ? undefined : values.get(ref);
@@ -2021,6 +2026,8 @@ export class SheetEditorDialogComponent {
     private readonly unsaved    = inject(UnsavedChangesService);
     private readonly destroyRef = inject(DestroyRef);
     private readonly injector   = inject(Injector);
+    /** The person's own date format, clock and number signs. */
+    private readonly person     = inject(UserCalendarPreferencesService);
     private readonly host       = inject(ElementRef<HTMLElement>);
 
     readonly node = this.data.node;
@@ -2873,6 +2880,8 @@ export class SheetEditorDialogComponent {
         // a closed editor stops voting.
         this.destroyRef.onDestroy(this.unsaved.watch(this, () => this.dirty()));
         this.tellHost();
+        // Before anything can be typed: 773,79 is a number or a text by what the person's profile says.
+        this.person.ensureLoaded().subscribe(() => { this.personTold = true; });
         this.load();
         this.tellPlaces();
         // Measured again when the edits rest: the line goes as soon as the workbook fits.
@@ -2882,10 +2891,6 @@ export class SheetEditorDialogComponent {
             if (this.saveLimits() === NO_LIMITS) return;
             const timer = setTimeout(() => this.measure(), SheetEditorDialogComponent.MEASURE_AFTER_MS);
             onCleanup(() => clearTimeout(timer));
-        });
-        // What is typed first may be a date: asked for while it was typed, the person's format came after a quick Enter.
-        effect(() => {
-            if (null !== this.doc() && !this.readOnly()) untracked(() => this.askCalendar());
         });
         // Names for the font select. Memoised across dialog opens, so this is
         // one fetch per tab and usually none at all.
@@ -2936,14 +2941,14 @@ export class SheetEditorDialogComponent {
         const away = this.chosenAway();
         if (!doc || 0 === away.size || !countsWithoutFiltered(doc)) return this.unfiltered();
 
-        return evaluateSheet(withRowsFiltered(doc, away), this.activeSheet(), this.today());
+        return evaluateSheet(withRowsFiltered(doc, away), this.activeSheet(), this.today(), this.signs());
     });
 
     /** The same as if nothing were chosen in a filter: what its lists offer. */
     private readonly unfiltered = computed<ReadonlyMap<string, CellValue>>(() => {
         const doc = this.counted();
 
-        return doc ? evaluateSheet(doc, this.activeSheet(), this.today()) : new Map();
+        return doc ? evaluateSheet(doc, this.activeSheet(), this.today(), this.signs()) : new Map();
     });
 
     /** A workbook shows today where it asks for it, as in Excel; in a template that is the day the document is made. */
@@ -2984,6 +2989,7 @@ export class SheetEditorDialogComponent {
             value === undefined ? cellToInput(cell) : displayValue(value),
             this.shownIn(cell.numberFormat),
             characters,
+            this.signs(),
         );
     }
 
@@ -2992,10 +2998,8 @@ export class SheetEditorDialogComponent {
         const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
         const value = cell?.formula === undefined ? undefined : this.evaluated().get(ref);
         if (value !== undefined && value.kind !== 'unresolved') return 'blank' === value.kind ? 'number' : value.kind;
-        if (cell?.valueType !== undefined) return cell.valueType;
 
-        // As the save writes it: whatever reads as a number is one, 007 too, unless the cell is formatted as text.
-        return '@' !== cell?.numberFormat && null !== asNumber(cell?.value ?? '') ? 'number' : 'text';
+        return cell?.valueType ?? (holdsNumber(cell) ? 'number' : 'text');
     }
 
     /** The width of a cell's column in Excel's characters (its default, 8.43, when the sheet states none). */
@@ -3015,13 +3019,12 @@ export class SheetEditorDialogComponent {
      * The edit form of a date is still the date -- a spreadsheet's formula bar
      * shows `21/08/2026`, and nobody wants to type a serial -- while a number
      * under `#,##0.00` edits as `1234.5` and displays as `1,234.50`, which is
-     * also what Excel does.
+     * also what Excel does. Both in the signs of the person who looks.
      */
     private editTextFor(ref: string): string {
         const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
-        const raw = cellToInput(cell);
 
-        return cell?.formula !== undefined ? raw : editForm(raw, this.typedIn(ref, cell?.numberFormat));
+        return cellAsTyped(cell, code => this.typedIn(ref, code), this.typedSigns(ref));
     }
 
     /**
@@ -3029,44 +3032,39 @@ export class SheetEditorDialogComponent {
      * person's format can be told while a date is being typed: what was typed would be gone, or its day read as the month.
      */
     private typedIn(ref: string, code: string | undefined): string | undefined {
-        const begun = this.begunIn;
+        const begun = this.begunAt(ref);
 
-        return (this.editing || this.comingBack) && ref === begun?.ref && followsThePerson(code) ? codeFor(code, begun.date, begun.time) : this.shownIn(code);
+        return null !== begun && followsThePerson(code) ? codeFor(code, begun.date, begun.time) : this.shownIn(code);
+    }
+
+    /** The signs a cell is typed with, by the same rule: 1.234 is a thousand and more in one region and little more than one in another. */
+    private typedSigns(ref: string): NumberSigns {
+        return this.begunAt(ref)?.signs ?? this.signs();
+    }
+
+    private begunAt(ref: string): BegunIn | null {
+        return (this.editing || this.comingBack) && ref === this.begunIn?.ref ? this.begunIn : null;
     }
 
     private begunIn: BegunIn | null = null;
     /** The edited cell is being brought back into view. */
     private comingBack = false;
 
-    /** The person's own date format and clock, asked for by a cell shown in them and by a workbook opened to be edited. */
-    private calendar?: UserCalendarPreferencesService;
-    /** The calendar was answered. Until then, and where the answer failed, it has a default nobody chose. */
-    private calendarTold = false;
-
-    private askCalendar(): UserCalendarPreferencesService {
-        if (undefined === this.calendar) {
-            const calendar = this.calendar = untracked(() => this.injector.get(UserCalendarPreferencesService));
-            // Not while the grid is being drawn: the answer moves what the drawing reads.
-            queueMicrotask(() => calendar.ensureLoaded().subscribe(() => { this.calendarTold = true; }));
-        }
-
-        return this.calendar;
-    }
+    /** The person's formats were answered. Until then, and where the answer failed, there is a default nobody chose. */
+    private personTold = false;
 
     /** A full date typed into a cell without a format, in the date format in force for the person or the ISO form. */
-    private readonly dateIn = (text: string): number | null => {
-        const calendar = this.askCalendar();
-
-        return typedFullDate(text, this.calendarTold && calendar.dateFormatChosen() ? calendar.dateFormat() : null);
-    };
+    private readonly dateIn = (text: string): number | null =>
+        typedFullDate(text, this.personTold && this.person.dateFormatChosen() ? this.person.dateFormat() : null);
 
     /** The code a cell is shown and typed in: the short date in the person's date format, any other as it is. */
-    private readonly shownIn = (code: string | undefined): string | undefined => {
-        if (!followsThePerson(code)) return code;
-        const calendar = this.askCalendar();
+    private readonly shownIn = (code: string | undefined): string | undefined =>
+        codeFor(code, this.person.dateFormat(), this.person.timeFormat());
 
-        return codeFor(code, calendar.dateFormat(), calendar.timeFormat());
-    };
+    /** The signs the person's numbers are shown and typed with. A file, a formula and what is saved keep the point. */
+    private readonly signs = computed<NumberSigns>(() => signsOf(this.person.numberFormat()));
+
+    private readonly typedBy = computed<TypedBy>(() => ({ shownIn: this.shownIn, signs: this.signs() }));
 
     /**
      * The hover text: the formula behind the result, why a result is missing
@@ -3457,7 +3455,7 @@ export class SheetEditorDialogComponent {
         if (!untouched) {
             const { value, selectionStart, selectionEnd } = input;
             const before = this.doc();
-            this.edit(ref, value, this.dateIn);
+            this.edit(ref, value, undefined, this.dateIn);
             if (before !== this.doc()) this.typedStep = this.baseline;
             const stored = this.editTextFor(ref);
             // Nothing new to store means nothing is drawn anew, and the cell would go on showing what was typed.
@@ -3516,7 +3514,8 @@ export class SheetEditorDialogComponent {
         this.editing = false;
     }
 
-    protected edit(ref: string, raw: string, dateIn?: (text: string) => number | null): void {
+    /** `signs` are the ones it was typed with, null for what was picked and not typed; `dateIn` reads a full date where one was typed. */
+    protected edit(ref: string, raw: string, signs: NumberSigns | null = this.typedSigns(ref), dateIn?: (text: string) => number | null): void {
         const sheets = this.doc()?.sheets, sheet = sheets?.[this.activeSheet()];
         if (!sheets || !sheet) return;
 
@@ -3524,7 +3523,7 @@ export class SheetEditorDialogComponent {
         const formatAt = (at: string, name = this.activeSheet()): string | undefined =>
             Object.hasOwn(sheets, name) ? cellIn(sheets[name], at)?.numberFormat : undefined;
         const was = cellIn(sheet, ref);
-        putCell(next.cells, sheet, ref, inputToCell(raw, was, code => this.typedIn(ref, code), formatAt, dateIn));
+        putCell(next.cells, sheet, ref, inputToCell(raw, was, code => this.typedIn(ref, code), formatAt, signs, dateIn));
         // Leaving a cell tells of it twice, and what is stored need not read as it was typed.
         if (sameCell(sheet.cells[ref] ?? {}, next.cells[ref] ?? {})) return;
         unfitRows(next, [parseRef(ref)?.row ?? 0]);
@@ -4013,11 +4012,8 @@ export class SheetEditorDialogComponent {
     private get editing(): boolean { return this.editingNow(); }
     private set editing(on: boolean) {
         if (on && !this.editing) {
-            this.begunIn = undefined === this.calendar
-                ? null : { ref: this.activeRef(), date: this.calendar.dateFormat(), time: this.calendar.timeFormat() };
+            this.begunIn = { ref: this.activeRef(), date: this.person.dateFormat(), time: this.person.timeFormat(), signs: this.signs() };
             this.typedStep = null;
-            // What is typed may be a date, and is read in the person's format.
-            this.askCalendar();
         }
         this.editingNow.set(on);
         if (on) return;
@@ -4570,7 +4566,8 @@ export class SheetEditorDialogComponent {
         // A hidden row is neither copied nor, with a cut, emptied unseen.
         const hidden = this.hiddenRows();
         const block = copiedCells(sheet, range, hidden);
-        const text = clipboardTextOf(block);
+        // Another program reads the numbers in the person's signs. Dates go out as their numbers, as they always have.
+        const text = clipboardTextOf(copiedCells(sheet, range, hidden, cell => cellAsTyped(cell, () => undefined, this.signs())));
         event.clipboardData?.setData('text/plain', text);
         event.preventDefault();
         const box = parseRange(range.includes(':') ? range : `${range}:${range}`);
@@ -4611,7 +4608,9 @@ export class SheetEditorDialogComponent {
         // Over whole lines the block goes in once: filling them would write to the end of the grid.
         const into = pasteLayout(this.takesWholeLines() ? at : selected, block, this.hiddenRows());
 
-        this.mutateCells(sheet => withPastedBlock(sheet, at, block, offset, this.shownIn, into, own?.rows));
+        // The cells copied here are taken as they are: a text 1,234 stays one. What another program wrote is read as if it were typed.
+        const signs = null === own ? this.signs() : null;
+        this.mutateCells(sheet => withPastedBlock(sheet, at, block, offset, this.shownIn, into, own?.rows, signs));
         // The block takes the place of what was being typed, and the cell keeps the focus without being edited.
         this.editing = false;
 
@@ -5758,7 +5757,7 @@ export class SheetEditorDialogComponent {
         const [doc, rules] = [this.counted(), this.rulesOfSheet()];
 
         return doc && rules
-            ? ruleLooks(rules, sheetValues(withRowsFiltered(doc, this.chosenAway()), this.activeSheet(), this.today(), this.evaluated()))
+            ? ruleLooks(rules, sheetValues(withRowsFiltered(doc, this.chosenAway()), this.activeSheet(), this.today(), this.evaluated(), this.signs()))
             : null;
     });
 
@@ -5766,14 +5765,14 @@ export class SheetEditorDialogComponent {
     private comparedWith(value: string | undefined): string {
         const code = this.doc()?.sheets[this.activeSheet()]?.cells[this.activeRef()]?.numberFormat;
 
-        return undefined === value || value.startsWith('=') ? value ?? '' : editForm(value, this.shownIn(code));
+        return undefined === value || value.startsWith('=') ? value ?? '' : editForm(value, this.shownIn(code), this.signs());
     }
 
     /** What was typed into a rule, as a cell of that range would hold it: a date as its number, a formula with its last bracket, yes and no as such. */
     private typedIntoRule(typed: string, range: string): string {
         if (/^(true|false)$/i.test(typed.trim())) return `=${typed.trim().toUpperCase()}`;
         const numberFormat = this.doc()?.sheets[this.activeSheet()]?.cells[range.split(':')[0]]?.numberFormat;
-        const cell = inputToCell(typed.trim(), undefined === numberFormat ? undefined : { numberFormat }, this.shownIn);
+        const cell = inputToCell(typed.trim(), undefined === numberFormat ? undefined : { numberFormat }, this.shownIn, undefined, this.signs());
 
         return cell?.formula !== undefined ? `=${cell.formula}` : cell?.value ?? '';
     }
@@ -5874,6 +5873,7 @@ export class SheetEditorDialogComponent {
         this.findQuery(),
         { matchCase: this.matchCase(), wholeCell: this.wholeCell() },
         this.hiddenRows(),
+        this.typedBy(),
     ));
 
     protected findCount(): number {
@@ -5976,7 +5976,7 @@ export class SheetEditorDialogComponent {
         const query = this.findQuery();
         const replacement = this.replaceWith();
         const options = this.findOptions();
-        this.mutateCells(sheet => withReplacedIn(sheet, at, query, replacement, options));
+        this.mutateCells(sheet => withReplacedIn(sheet, at, query, replacement, options, this.typedBy()));
 
         this.findNext();
     }
@@ -5986,7 +5986,7 @@ export class SheetEditorDialogComponent {
         const replacement = this.replaceWith();
         const options = this.findOptions();
 
-        this.mutateCells(sheet => withReplacedAll(sheet, query, replacement, options, this.hiddenRows()).sheet);
+        this.mutateCells(sheet => withReplacedAll(sheet, query, replacement, options, this.hiddenRows(), this.typedBy()).sheet);
     }
 
     // ---- Undo and redo -----------------------------------------------------
@@ -6269,10 +6269,10 @@ export class SheetEditorDialogComponent {
         this.openOptionsRef.set(null);
     }
 
-    /** Pick an option, which is an ordinary edit -- undo and save see it. */
+    /** Pick an option, which is an ordinary edit -- undo and save see it. The words are the file's: read as typed, 1.234 can be a thousand and more. */
     protected chooseOption(ref: string, value: string): void {
         this.closeOptions();
-        this.edit(ref, value);
+        this.edit(ref, value, null);
     }
 
     protected toggleCheckbox(ref: string, checked: boolean): void {
@@ -6540,7 +6540,7 @@ export class SheetEditorDialogComponent {
         if (!doc) return new Map();
 
         return rowsChosenAway(doc, this.filterChoices(), this.originsNow(), (sheet, name) => {
-            const values = name === this.activeSheet() ? this.unfiltered() : evaluateSheet(doc, name, this.today());
+            const values = name === this.activeSheet() ? this.unfiltered() : evaluateSheet(doc, name, this.today(), this.signs());
 
             return ref => listedAs(sheet, ref, values);
         });
@@ -6558,6 +6558,15 @@ export class SheetEditorDialogComponent {
      */
     private displayAt(ref: string): string {
         return listedAs(this.doc()?.sheets[this.activeSheet()], ref, this.unfiltered());
+    }
+
+    /** The same as its list says it: a number in the person's signs and a date in their format. */
+    private listedLabel(ref: string): string {
+        const cell = this.doc()?.sheets[this.activeSheet()]?.cells[ref];
+        const value = undefined === cell?.formula ? undefined : this.unfiltered().get(ref);
+        if (undefined === value || 'unresolved' === value.kind) return cellAsTyped(cell, code => this.shownIn(code), this.signs());
+
+        return 'number' === value.kind ? editForm(displayValue(value), this.shownIn(cell?.numberFormat), this.signs()) : displayValue(value);
     }
 
     /** The choices of a column of the sheet on screen. */
@@ -6643,7 +6652,7 @@ export class SheetEditorDialogComponent {
             const value = this.displayAt(column + row);
             if (seen.has(value)) continue;
             seen.add(value);
-            out.push({ value, label: '' === value ? '(blank)' : value, shown: !excluded.has(value) });
+            out.push({ value, label: '' === value ? '(blank)' : this.listedLabel(column + row), shown: !excluded.has(value) });
         }
 
         return out;

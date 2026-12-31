@@ -29,7 +29,13 @@ describe('SheetEditorDialogComponent -- drawn in a host page', () => {
                 { provide: DIALOG_DATA, useValue: { node: { path: '/docs/.templates/invoice.dsheet', name: 'invoice.dsheet', mimeType: 'application/x-coolms-sheet+json' } } },
                 { provide: EDITOR_HOST, useValue: host },
                 { provide: UserPreferencesService, useValue: { getPageState: () => null, setPageState: (): void => {} } },
-                { provide: UserCalendarPreferencesService, useValue: { dateFormat: signal('yyyy-MM-dd'), dateFormatChosen: signal(true), timeFormat: signal('24h'), ensureLoaded: () => of(null) } },
+                {
+                    provide: UserCalendarPreferencesService,
+                    useValue: {
+                        dateFormat: signal('yyyy-MM-dd'), dateFormatChosen: signal(true), timeFormat: signal('24h'), numberFormat: signal('comma-point'),
+                        ensureLoaded: () => of(null),
+                    },
+                },
             ],
         });
         TestBed.inject(Store).reset({

@@ -105,6 +105,90 @@ export function momentToSerial(at: Date): number {
     return dateToSerial(at.getFullYear(), at.getMonth() + 1, at.getDate()) + (at.getHours() * 3600 + at.getMinutes() * 60 + at.getSeconds()) / 86_400;
 }
 
+/** The signs a person writes numbers with. A file has its own, {@link POINT}, whoever saves it. */
+export interface NumberSigns {
+    readonly thousands: string;
+    readonly decimal: '.' | ',';
+}
+
+/** The signs of a file, of a formula and of a number format's code. */
+export const POINT: NumberSigns = { thousands: ',', decimal: '.' };
+
+/** The choices of the profile. The space is one that does not break a number over two lines. */
+const SIGNS: ReadonlyMap<string, NumberSigns> = new Map([
+    ['space-comma', { thousands: '\u00A0', decimal: ',' }],
+    ['point-comma', { thousands: '.', decimal: ',' }],
+    ['comma-point', POINT],
+    ['apostrophe-point', { thousands: "'", decimal: '.' }],
+]);
+
+export const signsOf = (choice: string): NumberSigns => SIGNS.get(choice) ?? POINT;
+
+/** What may be typed for the sign between thousands. */
+const BETWEEN: ReadonlyMap<string, string> = new Map([
+    ['\u00A0', '[ \\u00A0\\u202F]'],
+    ['.', '\\.'],
+    [',', ','],
+    ["'", "['\\u2019]"],
+]);
+
+/**
+ * A number typed in the person's signs as a file holds it, or null when the text is to be kept as it is: no number in
+ * these signs, or one that a file writes the same way. `grouped` when it had signs between its thousands.
+ *
+ * With a decimal comma a point is read as one too, unless it parts the thousands there: 773.79 from another program is
+ * the number it was. Thousands are parted in their places only, and never with a zero or a plus in front: 1,23,4 is
+ * no number, and 090 095 and +420 601 123 456 would lose what they begin with.
+ */
+export function typedNumber(text: string, signs: NumberSigns): { readonly value: string; readonly grouped: boolean } | null {
+    const typed = text.trim();
+    const between = BETWEEN.get(signs.thousands) ?? ',';
+    const before = '.' === signs.decimal ? '\\.' : '.' === signs.thousands ? ',' : '[.,]';
+    const parted = new RegExp(`^(-?[1-9]\\d{0,2}(?:${between}\\d{3})+)(?:${before}(\\d+))?$`).exec(typed);
+    if (null !== parted) {
+        const [, whole = '', decimals] = parted;
+
+        return { value: whole.replace(new RegExp(between, 'g'), '') + (undefined === decimals ? '' : `.${decimals}`), grouped: true };
+    }
+    if (',' !== signs.decimal || !/^[+-]?\d*,\d+(?:e[+-]?\d+)?$/i.test(typed)) return null;
+
+    return { value: typed.replace(',', '.'), grouped: false };
+}
+
+/** A number written as a file has it, in the person's signs. */
+const inSigns = (plain: string, signs: NumberSigns): string => plain.replace('.', signs.decimal);
+
+/**
+ * The code of a number format that a person wrote in their own signs, as a file has it, or null where it is no code in them.
+ *
+ * TEXT reads its code so: with a decimal comma "0,00" has two decimals and "0.00" is refused. Between two digits either space
+ * parts the thousands of a person who has the one that does not break; behind the last one only that one does, which shows
+ * the number in thousands, and an ordinary space stays a space, as in "0 kg". A date takes any sign between its parts.
+ */
+export function codeInSigns(code: string, signs: NumberSigns): string | null {
+    if ('.' === signs.decimal && ',' === signs.thousands) return code;
+    const read = sections(code).map(section => sectionInSigns(section, signs));
+
+    return read.includes(null) ? null : read.join(';');
+}
+
+function sectionInSigns(section: string, signs: NumberSigns): string | null {
+    // What stands for itself: quoted words, a character after a backslash, a gap or a filling, and what is in brackets.
+    const parts = section.match(/"[^"]*"?|[\\_*][^]|\[[^\]]*\]?|[^]/g) ?? [];
+    if (!parts.some(part => /^[0#?]$/.test(part))) return section;
+    const between = new RegExp(`^${BETWEEN.get(signs.thousands) ?? ','}$`);
+    let read = '';
+    for (const [at, part] of parts.entries()) {
+        const after = /^[0#?]$/.test(parts[at - 1] ?? '');
+        if (part === signs.decimal) read += '.';
+        else if (after && between.test(part) && (part === signs.thousands || /^[0#?]$/.test(parts[at + 1] ?? ''))) read += ',';
+        else if ('.' === part) return null;
+        else read += ',' === part ? '\\,' : part;
+    }
+
+    return read;
+}
+
 /** The pieces a format code is made of. */
 type Piece =
     | { kind: 'literal'; text: string }
@@ -314,7 +398,7 @@ function renderDate(list: readonly Piece[], parts: DateParts): string | null {
 }
 
 /** Render a number against the `0`, `#`, `.` and `,` placeholders. */
-function renderNumber(list: readonly Piece[], value: number): string | null {
+function renderNumber(list: readonly Piece[], value: number, signs: NumberSigns): string | null {
     const patterns = list.filter((p) => p.kind === 'token');
 
     // Exactly ONE numeric pattern. Two of them means a second grammar inside
@@ -350,9 +434,9 @@ function renderNumber(list: readonly Piece[], value: number): string | null {
     const minimumDigits = (integerPart.match(/0/g) ?? []).length;
     if (whole.length < minimumDigits) whole = whole.padStart(minimumDigits, '0');
     if (whole === '0' && minimumDigits === 0) whole = '';
-    if (grouped) whole = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    if (grouped) whole = whole.replace(/\B(?=(\d{3})+(?!\d))/g, signs.thousands);
 
-    const body = whole + (fraction === '' ? '' : '.' + fraction);
+    const body = whole + (fraction === '' ? '' : signs.decimal + fraction);
     const sign = scaled < 0 ? '-' : '';
 
     // Put the rendered number where the placeholders were, keeping the literals
@@ -413,13 +497,13 @@ export const GENERAL_MAX_CHARS = 11;
  * fitted to the column: as many decimals as fit, and scientific (1.23457E+11) once even the whole part does not; at
  * most {@link GENERAL_MAX_CHARS} characters. Anything that is not a number stands as it is.
  */
-export function generalValue(value: string, widthChars?: number): string {
+export function generalValue(value: string, widthChars?: number, signs: NumberSigns = POINT): string {
     const number = asNumber(value);
     if (number === null) return value;
     const shown = fifteenDigits(number);
     const limit = Math.max(1, Math.min(GENERAL_MAX_CHARS, Math.floor(widthChars ?? GENERAL_MAX_CHARS)));
 
-    return fitGeneral(shown, limit);
+    return inSigns(fitGeneral(shown, limit), signs);
 }
 
 /** `number` in at most `limit` characters, as Excel's General shows it. */
@@ -447,14 +531,16 @@ function fitGeneral(number: number, limit: number): string {
  * A stored value as its number format says it looks.
  *
  * Returns the value UNCHANGED whenever it cannot do better: no format, a text
- * format, a value that is not a number, or a code outside the subset above.
+ * format, a value that is not a number, or a code outside the subset above. A
+ * number it cannot format still has the person's decimal sign.
  */
-export function formatCellValue(value: string, code: string | undefined, widthChars?: number): string {
+export function formatCellValue(value: string, code: string | undefined, widthChars?: number, signs: NumberSigns = POINT): string {
     if (code === '@') return value;
-    if (code === undefined || code === '' || code === 'General') return generalValue(value, widthChars);
+    if (code === undefined || code === '' || code === 'General') return generalValue(value, widthChars, signs);
 
     const stored = asNumber(value);
     if (stored === null) return value;
+    const plain = inSigns(value, signs);
     const number = fifteenDigits(stored);
 
     // Positive; negative; zero; text -- Excel's four, and a code may give one,
@@ -466,7 +552,7 @@ export function formatCellValue(value: string, code: string | undefined, widthCh
         : (number === 0 && parts.length > 2 ? parts[2] : parts[0]);
 
     const list = pieces(chosen ?? '');
-    if (!list) return value;
+    if (!list) return plain;
 
     const tokens = list.filter((p) => p.kind === 'token').map((p) => p.text).join('');
     const hasDate = DATE_CHARS.test(tokens);
@@ -474,20 +560,20 @@ export function formatCellValue(value: string, code: string | undefined, widthCh
 
     // Both at once is a grammar this does not read; neither means the section is
     // pure literal text, which IS the answer -- `;;;"paid"` renders "paid".
-    if (hasDate && hasNumber) return value;
+    if (hasDate && hasNumber) return plain;
     if (!hasDate && !hasNumber) return list.map((p) => (p.kind === 'literal' ? p.text : '')).join('');
 
     if (hasDate) {
         const date = serialToDate(number);
 
-        return date === null ? value : (renderDate(list, date) ?? value);
+        return date === null ? plain : (renderDate(list, date) ?? plain);
     }
 
     // A negative section renders the magnitude: the section carries its own
     // sign, as `#,##0.00;(#,##0.00)` does with brackets.
     const magnitude = number < 0 && parts.length > 1 ? Math.abs(number) : number;
 
-    return renderNumber(list, magnitude) ?? value;
+    return renderNumber(list, magnitude, signs) ?? plain;
 }
 
 /**
@@ -497,10 +583,13 @@ export function formatCellValue(value: string, code: string | undefined, widthCh
  * `46255`. The serial is the truth on disk and nobody wants to type one, so the
  * edit form of a date is the date -- and {@link parseDateInput} turns it back.
  * Every other format edits as the value it stores, which is what Excel does
- * with `1234.5` under `#,##0.00`.
+ * with `1234.5` under `#,##0.00` -- in the person's decimal sign, and without
+ * one between the thousands.
  */
-export function editForm(value: string, code: string | undefined): string {
-    return isDateFormat(code) ? formatCellValue(value, code) : value;
+export function editForm(value: string, code: string | undefined, signs: NumberSigns = POINT): string {
+    if (isDateFormat(code)) return formatCellValue(value, code, undefined, signs);
+
+    return '@' === code || null === asNumber(value) ? value : inSigns(value, signs);
 }
 
 /**

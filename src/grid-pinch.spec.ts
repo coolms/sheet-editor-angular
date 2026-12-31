@@ -4,8 +4,9 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DIALOG_DATA } from '@angular/cdk/dialog';
 import { NgxsModule, Store } from '@ngxs/store';
+import { of } from 'rxjs';
 import { AppConfigState, UserPreferencesService } from '@coolms/core-angular';
-import { EDITOR_HOST } from '@coolms/ui-angular';
+import { EDITOR_HOST, UserCalendarPreferencesService } from '@coolms/ui-angular';
 import { SheetEditorDialogComponent } from './sheet-editor-dialog.component';
 import { XLSX_MIME } from './xlsx-content';
 
@@ -24,6 +25,10 @@ describe('SheetEditorDialogComponent -- two fingers on the grid', () => {
                 { provide: DIALOG_DATA, useValue: { node: { path: '/docs/a.xlsx', name: 'a.xlsx', mimeType: XLSX_MIME } } },
                 { provide: EDITOR_HOST, useValue: { readOnly: signal(false), changed: vi.fn(), refused: vi.fn(), register: vi.fn() } },
                 { provide: UserPreferencesService, useValue: { getPageState: () => null, setPageState: (): void => {} } },
+                {
+                    provide: UserCalendarPreferencesService,
+                    useValue: { dateFormat: signal('yyyy-MM-dd'), timeFormat: signal('24h'), numberFormat: signal('comma-point'), ensureLoaded: () => of(null) },
+                },
             ],
         });
         TestBed.inject(Store).reset({ appConfig: { loaded: true, config: { manifest: { vfs: { fileContentUrl: 'https://api.test/vfs/content?path={path}' } } } } });

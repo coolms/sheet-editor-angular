@@ -18,6 +18,7 @@
  * `#CYCLE!` for every cell on the loop.
  */
 import { columnToIndex, indexToColumn, LAST_LINE, type MergeBox, parseRef, rowsFilterHides, type SheetCellDto, type SheetDocumentDto } from '../sheet-document.model';
+import { type NumberSigns, POINT } from '../number-format';
 import type { BinaryOperator, FormulaNode } from './ast';
 import type { CellBox, FunctionContext, Grid } from './function-kit';
 import { lookupFunction } from './functions';
@@ -41,6 +42,8 @@ export interface EvaluationOptions {
     readonly maxDepth?: number;
     /** The time for `TODAY` and `NOW` as a serial number; absent in a template, where it is not known yet. */
     readonly now?: number;
+    /** The signs of the person who looks; those of a file when there is nobody. */
+    readonly signs?: NumberSigns;
 }
 
 const CIRCLE = err('#CYCLE!');
@@ -186,7 +189,7 @@ class Evaluator {
         if (cell.resultOf === undefined) return true;
         if (STILL === this.options.now) return cell.resultOf === this.readBy(cell.formula ?? '', sheetName, this.at ?? '');
 
-        return cell.resultOf === (this.still ??= new Evaluator(this.doc, { ...this.options, now: STILL })).noted(cell.formula ?? '', sheetName, this.at ?? '');
+        return cell.resultOf === (this.still ??= new Evaluator(this.doc, { ...this.options, now: STILL, signs: POINT })).noted(cell.formula ?? '', sheetName, this.at ?? '');
     }
 
     /** What a formula of this cell reads in this workbook, in short; nothing for one that reads none of it. */
@@ -384,7 +387,7 @@ class Evaluator {
         const asked = inArray ? this.arrayIn(node.args[0], sheetName) : [[this.node(node.args[0], sheetName)]];
         let at = 0;
         if (1 === asked.length && 1 === asked[0].length) {
-            const said = 'IF' === node.name ? toBoolean(asked[0][0]) : toNumber(asked[0][0]);
+            const said = 'IF' === node.name ? toBoolean(asked[0][0]) : this.number(asked[0][0]);
             at = !said.ok ? 0 : typeof said.value === 'boolean' ? (said.value ? 1 : 2) : Math.max(0, Math.trunc(said.value));
         }
         const taken = 0 === at || node.args[at] === undefined ? node : this.cellsOf(node.args[at], sheetName, inArray);
@@ -523,14 +526,14 @@ class Evaluator {
             case 'unary': {
                 const { op } = node;
 
-                return overAll([this.arrayIn(node.operand, sheetName)], ([v]) => signed(op, v));
+                return overAll([this.arrayIn(node.operand, sheetName)], ([v]) => signed(op, v, this.options.signs));
             }
             case 'percent':
-                return overAll([this.arrayIn(node.operand, sheetName)], ([v]) => hundredth(v));
+                return overAll([this.arrayIn(node.operand, sheetName)], ([v]) => hundredth(v, this.options.signs));
             case 'binary': {
                 const { op } = node;
 
-                return overAll([this.arrayIn(node.left, sheetName), this.arrayIn(node.right, sheetName)], ([a, b]) => combined(op, a, b));
+                return overAll([this.arrayIn(node.left, sheetName), this.arrayIn(node.right, sheetName)], ([a, b]) => combined(op, a, b, this.options.signs));
             }
             case 'call': {
                 const { name, args } = node;
@@ -602,6 +605,16 @@ class Evaluator {
         }
     }
 
+    /** A value as the text a formula makes of it. */
+    private text(value: CellValue): string {
+        return toText(value, this.options.signs?.decimal);
+    }
+
+    /** A value as the number a formula reads in it. */
+    private number(value: CellValue): ReturnType<typeof toNumber> {
+        return toNumber(value, this.options.signs);
+    }
+
     /**
      * What a function reads its arguments with, in the sheet the CALL sits in,
      * which is not always the evaluator's own when a formula crosses sheets.
@@ -610,6 +623,9 @@ class Evaluator {
         const own = this.at === null ? null : parseRef(this.at);
 
         return {
+            signs: this.options.signs ?? POINT,
+            text: value => this.text(value),
+            number: value => this.number(value),
             evaluate: (n) => this.node(n, sheetName),
             spread: (n) => this.spreadIn(n, sheetName),
             grid: (n) => this.gridIn(n, sheetName),
@@ -666,13 +682,13 @@ class Evaluator {
             }
 
             case 'unary':
-                return signed(node.op, this.node(node.operand, sheetName));
+                return signed(node.op, this.node(node.operand, sheetName), this.options.signs);
 
             case 'percent':
-                return hundredth(this.node(node.operand, sheetName));
+                return hundredth(this.node(node.operand, sheetName), this.options.signs);
 
             case 'binary':
-                return combined(node.op, this.node(node.left, sheetName), this.node(node.right, sheetName));
+                return combined(node.op, this.node(node.left, sheetName), this.node(node.right, sheetName), this.options.signs);
 
             case 'call':
                 return called(node.name, node.args, this.contextIn(sheetName));
@@ -712,19 +728,19 @@ function overAll(grids: readonly Grid[], work: (values: readonly CellValue[]) =>
 }
 
 /** A number with its sign, `+` leaving it as it is. */
-function signed(op: '-' | '+', v: CellValue): CellValue {
+function signed(op: '-' | '+', v: CellValue, signs?: NumberSigns): CellValue {
     const stop = propagate(v);
     if (stop) return stop;
     if (op === '+') return v;
-    const n = toNumber(v);
+    const n = toNumber(v, signs);
 
     return n.ok ? num(-n.value) : n.value;
 }
 
-function hundredth(v: CellValue): CellValue {
+function hundredth(v: CellValue, signs?: NumberSigns): CellValue {
     const stop = propagate(v);
     if (stop) return stop;
-    const n = toNumber(v);
+    const n = toNumber(v, signs);
 
     return n.ok ? num(n.value / 100) : n.value;
 }
@@ -739,19 +755,19 @@ function given(said: string, kind: SheetCellDto['valueType']): CellValue {
     return literalValue(said);
 }
 
-/** Two values and what stands between them. */
-function combined(op: BinaryOperator, left: CellValue, right: CellValue): CellValue {
+/** Two values and what stands between them; `signs` are those of a number that becomes a text, and of a text read as a number. */
+function combined(op: BinaryOperator, left: CellValue, right: CellValue, signs?: NumberSigns): CellValue {
     const stop = propagate(left, right);
     if (stop) return stop;
 
-    if (op === '&') return text(toText(left) + toText(right));
+    if (op === '&') return text(toText(left, signs?.decimal) + toText(right, signs?.decimal));
 
     if (op === '=' || op === '<>' || op === '<' || op === '>' || op === '<=' || op === '>=') {
         return compareValues(op, left, right);
     }
 
-    const a = toNumber(left);
-    const b = toNumber(right);
+    const a = toNumber(left, signs);
+    const b = toNumber(right, signs);
     if (!a.ok) return a.value;
     if (!b.ok) return b.value;
 
@@ -863,12 +879,13 @@ export function evaluateSheet(
     doc: SheetDocumentDto,
     sheet: string,
     now?: number,
+    signs?: NumberSigns,
 ): ReadonlyMap<string, CellValue> {
     const out = new Map<string, CellValue>();
     const cells = doc.sheets[sheet]?.cells;
     if (!cells) return out;
 
-    const evaluator = new Evaluator(doc, { sheet, now });
+    const evaluator = new Evaluator(doc, { sheet, now, signs });
     for (const [ref, cell] of Object.entries(cells)) {
         if (cell.formula !== undefined) {
             out.set(ref, evaluator.value(ref));
@@ -894,8 +911,9 @@ export function sheetValues(
     sheet: string,
     now?: number,
     known: ReadonlyMap<string, CellValue> = new Map(),
+    signs?: NumberSigns,
 ): SheetValues {
-    const evaluator = new Evaluator(doc, { sheet, now });
+    const evaluator = new Evaluator(doc, { sheet, now, signs });
     evaluator.remember(known);
     const parsed = new Map<string, ReturnType<typeof parseFormula>>();
 
