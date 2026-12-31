@@ -1069,7 +1069,7 @@ const FUNCTIONS_OFFERED: readonly OfferedFunction[] = functionsByCategory().flat
                                         @let paint = paintAt(ref);
                                         @let span = spanAt(ref);
                                         <td class="sheet-editor__cell" #cellEl
-                                            (mousedown)="keepSelected(ref, $any($event))"
+                                            (mousedown)="pressCell(ref, $any($event))"
                                             (contextmenu)="openContextMenu(ref, $any($event))"
                                             [class.sheet-editor__cell--bold]="paint.bold"
                                             [class.sheet-editor__cell--link]="null !== linkAt(ref)"
@@ -2878,6 +2878,10 @@ export class SheetEditorDialogComponent {
             const timer = setTimeout(() => this.measure(), SheetEditorDialogComponent.MEASURE_AFTER_MS);
             onCleanup(() => clearTimeout(timer));
         });
+        // What is typed first may be a date: asked for while it was typed, the person's format came after a quick Enter.
+        effect(() => {
+            if (null !== this.doc() && !this.readOnly()) untracked(() => this.askCalendar());
+        });
         // Names for the font select. Memoised across dialog opens, so this is
         // one fetch per tab and usually none at all.
         void offeredFamilies().then((families) => this.fontFamilies.set(families));
@@ -3029,7 +3033,7 @@ export class SheetEditorDialogComponent {
     /** The edited cell is being brought back into view. */
     private comingBack = false;
 
-    /** The person's own date format and clock, asked for by a cell shown in them and by the first cell typed in. */
+    /** The person's own date format and clock, asked for by a cell shown in them and by a workbook opened to be edited. */
     private calendar?: UserCalendarPreferencesService;
     /** The calendar was answered. Until then, and where the answer failed, it has a default nobody chose. */
     private calendarTold = false;
@@ -5568,9 +5572,21 @@ export class SheetEditorDialogComponent {
         this.contextRef.set(ref);
     }
 
-    /** A press of the right button on a selected cell would give it the focus, and that makes the selection this cell alone. */
-    protected keepSelected(ref: string, event: MouseEvent): void {
+    /**
+     * A press of the right button on a selected cell would give it the focus, and that makes the selection this cell alone.
+     *
+     * A press on the cell's own line meets no field: it would choose nothing, and what is typed next would be lost. It is given
+     * to the field of the cell as if it had been pressed there, and the focus follows unless the field refused it.
+     */
+    protected pressCell(ref: string, event: MouseEvent): void {
         if (2 === event.button && this.isInSelection(ref)) event.preventDefault();
+        if (0 !== event.button || event.target !== event.currentTarget || !(event.target instanceof HTMLElement)) return;
+        const field = event.target.querySelector<HTMLElement>('input, textarea');
+        if (null === field) return;
+        event.preventDefault();
+        const { button, buttons, clientX, clientY, shiftKey, ctrlKey, metaKey, altKey } = event;
+        const press = new MouseEvent('mousedown', { cancelable: true, button, buttons, clientX, clientY, shiftKey, ctrlKey, metaKey, altKey });
+        if (field.dispatchEvent(press)) field.focus({ preventScroll: true });
     }
 
     protected closeContextMenu(): void {

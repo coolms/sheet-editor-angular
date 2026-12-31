@@ -11,6 +11,9 @@ predate this file would be a worse record than not having them.
 
 ## Unreleased
 
+- **A press exactly on the line between two cells chooses the cell**: it chose none, and what was typed next was lost.
+- **The first date typed after a workbook is opened is a date, however quickly it is typed**: the person's date format was asked
+  for while the first cell was typed, and a date left before the answer stayed text. It is asked for at the opening.
 - **A workbook opens where the person left it**: the sheet, the cell, how far it was scrolled and the zoom, for reading as for
   editing, on a phone and in a wide window each its own. Where the application remembers places (`EDITOR_PLACES`); it is kept
   for the person and never in the file, so it is no change. Somebody who moves before the place is known stays where they are.
